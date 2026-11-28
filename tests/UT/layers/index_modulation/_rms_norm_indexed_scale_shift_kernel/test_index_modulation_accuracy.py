@@ -9,11 +9,10 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Small-shape accuracy for rms_norm_indexed_scale_shift against a CPU FP32 golden."""
+"""Host-side validation and device dispatch for indexed RMSNorm."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import importlib.util
-import os
 from pathlib import Path
 import sys
 import types
@@ -21,22 +20,7 @@ import types
 import pytest
 import torch
 
-# Support namespace-package imports and direct script execution.
-# pylint: disable=relative-beyond-top-level
-if __package__:
-    from .index_modulation_accuracy_common import EPS, call_dut, compare, golden, init_device, make_inputs
-else:
-    from index_modulation_accuracy_common import EPS, call_dut, compare, golden, init_device, make_inputs
-
-
-@pytest.fixture(name="device", scope="module")
-def fixture_device():
-    if os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU":
-        pytest.skip("Kernel accuracy requires an NPU")
-    if os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
-        pytest.fail("Unset ASCEND_RT_VISIBLE_DEVICES; small-shape tests use physical NPU 0")
-    pytest.importorskip("torch_npu")
-    return init_device(0)
+from tests.ops.layers.index_modulation.index_modulation_accuracy_common import EPS, make_inputs
 
 
 @pytest.mark.parametrize("rows", [0, 2], ids=["empty-rows", "nonempty-rows"])
@@ -90,7 +74,8 @@ def forbid_launch(monkeypatch, dut):
 
 
 @pytest.mark.parametrize("launch_fails", [False, True])
-def test_launch_device_context(contract_dut, monkeypatch, launch_fails):
+@pytest.mark.parametrize("device_name", ["Ascend910B", "Ascend950"])
+def test_launch_device_context(contract_dut, monkeypatch, launch_fails, device_name):
     """Check dispatch and restoration on CPU, including a kernel launch error."""
     active_device = 0
     target = types.SimpleNamespace(type="npu", index=1)
@@ -125,10 +110,25 @@ def test_launch_device_context(contract_dut, monkeypatch, launch_fails):
             if launch_fails:
                 raise RuntimeError("simulated launch failure")
 
-    # Input validation is covered separately; isolate device dispatch here.
+    # The plugin can be installed on 910B, or absent on 950. Both use Triton.
+    def unexpected_native(*args):
+        pytest.fail("The Triton fallback must not launch the AscendC kernel")
+
+    def get_device_name(device):
+        assert device_name == "Ascend910B", "An absent native op needs no device query for Triton"
+        assert active_device == device.index
+        return device_name
+
+    native = unexpected_native if device_name == "Ascend910B" else None
+    monkeypatch.setattr(contract_dut.torch.ops.mindiesd, "eagle_rms_norm_indexed_scale_shift", native, raising=False)
     monkeypatch.setattr(contract_dut, "_check_inputs", lambda *args: None)
     monkeypatch.setattr(contract_dut.torch, "empty", lambda *args, **kwargs: output)
-    monkeypatch.setattr(contract_dut.torch, "npu", types.SimpleNamespace(device=device_context), raising=False)
+    monkeypatch.setattr(
+        contract_dut.torch,
+        "npu",
+        types.SimpleNamespace(device=device_context, get_device_name=get_device_name),
+        raising=False,
+    )
     monkeypatch.setattr(contract_dut, "_get_num_vector_cores", core_count)
     monkeypatch.setattr(contract_dut, "_rms_norm_indexed_scale_shift_kernel", Kernel())
     if launch_fails:
@@ -221,3 +221,73 @@ def test_reject_cpu_execution(contract_dut, monkeypatch):
     forbid_launch(monkeypatch, contract_dut)
     with pytest.raises(ValueError, match="NPU"):
         contract_dut.rms_norm_indexed_scale_shift(*inputs, EPS)
+
+
+@pytest.mark.parametrize("launch_fails", [False, True])
+def test_a5_dispatch_without_triton(contract_dut, monkeypatch, launch_fails):
+    """A5 dispatch uses the input device and restores the caller even on failure."""
+    active = 0
+    target = types.SimpleNamespace(type="npu", index=1)
+    tensor = types.SimpleNamespace(shape=(2, 5376), device=target)
+    tensor.contiguous = lambda: tensor
+    output = object()
+    calls = []
+
+    @contextmanager
+    def device_context(device):
+        nonlocal active
+        previous = active
+        active = device.index
+        try:
+            yield
+        finally:
+            active = previous
+
+    def native(*args):
+        assert active == 1
+        calls.append(args)
+        if launch_fails:
+            raise RuntimeError("simulated Eagle failure")
+        return output
+
+    monkeypatch.setattr(contract_dut, "_check_inputs", lambda *args: None)
+    monkeypatch.setattr(contract_dut.torch.ops.mindiesd, "eagle_rms_norm_indexed_scale_shift", native, raising=False)
+    monkeypatch.setattr(contract_dut, "_HAS_TRITON", False)
+
+    def get_device_name(device):
+        assert active == device.index == 1
+        return "Ascend950"
+
+    npu = types.SimpleNamespace(device=device_context, get_device_name=get_device_name)
+    monkeypatch.setattr(contract_dut.torch, "npu", npu, raising=False)
+    forbid_launch(monkeypatch, contract_dut)
+    x = types.SimpleNamespace(shape=tensor.shape, device=target)
+    args = (x, tensor, tensor, tensor, tensor, EPS)
+    if launch_fails:
+        with pytest.raises(RuntimeError, match="simulated Eagle failure"):
+            contract_dut.rms_norm_indexed_scale_shift(*args)
+    else:
+        assert contract_dut.rms_norm_indexed_scale_shift(*args) is output
+    assert calls == [args]
+    assert active == 0
+
+
+@pytest.mark.parametrize("device_name", ["Ascend950", "Ascend910B"])
+def test_empty_rows_without_either_backend(contract_dut, monkeypatch, device_name):
+    empty = torch.empty((0, 16), dtype=torch.bfloat16)
+    tensor = types.SimpleNamespace(
+        shape=empty.shape, device=types.SimpleNamespace(type="npu"), new_empty=empty.new_empty
+    )
+    npu = types.SimpleNamespace(device=lambda _: nullcontext(), get_device_name=lambda _: device_name)
+    monkeypatch.setattr(contract_dut.torch, "npu", npu, raising=False)
+    monkeypatch.setattr(contract_dut, "_check_inputs", lambda *args: None)
+    monkeypatch.setattr(contract_dut, "_HAS_TRITON", False)
+    monkeypatch.setattr(contract_dut.torch.ops.mindiesd, "eagle_rms_norm_indexed_scale_shift", None, raising=False)
+    forbid_launch(monkeypatch, contract_dut)
+    args = (tensor, tensor, tensor, tensor, tensor, EPS)
+    if device_name == "Ascend950":
+        result = contract_dut.rms_norm_indexed_scale_shift(*args)
+        assert result.shape == empty.shape and result.dtype == empty.dtype and result.is_contiguous()
+    else:
+        with pytest.raises(RuntimeError, match="requires triton"):
+            contract_dut.rms_norm_indexed_scale_shift(*args)

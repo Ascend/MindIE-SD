@@ -24,6 +24,7 @@ REGISTRATIONS = {
     "sparse_block_estimate": ("ascend910b", "ascend910_93", "ascend950"),
     "eagle_ffn": ("ascend950",),
     "eagle_hadamard_quant": ("ascend950",),
+    "eagle_rms_norm_indexed_scale_shift": ("ascend950",),
     "quant_four_over_six_a5": ("ascend950",),
     "sigmoid_mul_dynamic_mx_quant": ("ascend950",),
     "quant_flash_attn": ("ascend950",),

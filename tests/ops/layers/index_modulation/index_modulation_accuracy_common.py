@@ -13,8 +13,10 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 import math
 import os
+from pathlib import Path
 import random
 
 import torch
@@ -35,13 +37,25 @@ _TOLERANCES = {
 }
 
 
-def init_device(device_id):
+def init_device(device_id, *, require_950=False):
     """Validate device id and set_device before any NPU init."""
     if device_id < 0 or os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
         raise ValueError("Use a nonnegative physical device ID; unset ASCEND_RT_VISIBLE_DEVICES")
+    # CANN reads its vendor paths at initialization. Locate the installed package
+    # without importing MindIE-SD, which can query the NPU before set_device.
+    package = find_spec("mindiesd")
+    if package is None or package.origin is None:
+        raise RuntimeError("Install the MindIE-SD package before running device tests")
+    vendor = str(Path(package.origin).parent / "ops" / "vendors" / "aie_ascendc")
+    paths = os.environ.get("ASCEND_CUSTOM_OPP_PATH", "").split(os.pathsep)
+    if vendor not in paths:
+        os.environ["ASCEND_CUSTOM_OPP_PATH"] = os.pathsep.join([vendor, *filter(None, paths)])
     import torch_npu  # noqa: F401
 
     torch.npu.set_device(device_id)
+    model = torch.npu.get_device_name(device_id)
+    if require_950 and not model.lower().startswith("ascend950"):
+        raise RuntimeError(f"Indexed RMSNorm acceptance requires Ascend 950, got {model} on NPU {device_id}")
     return f"npu:{device_id}"
 
 

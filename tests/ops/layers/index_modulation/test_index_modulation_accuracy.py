@@ -11,12 +11,7 @@
 
 """Small-shape accuracy for rms_norm_indexed_scale_shift against a CPU FP32 golden."""
 
-from contextlib import contextmanager
-import importlib.util
 import os
-from pathlib import Path
-import sys
-import types
 
 import pytest
 import torch
@@ -24,9 +19,25 @@ import torch
 # Support namespace-package imports and direct script execution.
 # pylint: disable=relative-beyond-top-level
 if __package__:
-    from .index_modulation_accuracy_common import EPS, call_dut, compare, golden, make_inputs
+    from .index_modulation_accuracy_common import (
+        EPS,
+        call_dut,
+        check_output_contract,
+        compare,
+        golden,
+        log_inputs,
+        make_inputs,
+    )
 else:
-    from index_modulation_accuracy_common import EPS, call_dut, compare, golden, make_inputs
+    from index_modulation_accuracy_common import (
+        EPS,
+        call_dut,
+        check_output_contract,
+        compare,
+        golden,
+        log_inputs,
+        make_inputs,
+    )
 
 
 @pytest.fixture(name="device", scope="module")
@@ -127,34 +138,6 @@ def test_empty_rows(device):
     assert torch.equal(out.cpu(), expected), "Empty output must match the empty golden"
 
 
-@pytest.fixture(name="contract_dut")
-def fixture_contract_dut(monkeypatch):
-    """Load real host validation without initializing Triton or the NPU package."""
-    utils_name = "_index_modulation_contract.triton_utils"
-    utils = types.ModuleType(utils_name)
-    utils._HAS_TRITON = True
-    utils.triton = types.SimpleNamespace(jit=lambda function: function)
-    utils.tl = types.SimpleNamespace(constexpr=object)
-    runtime = types.ModuleType("triton.runtime")
-    runtime.driver = types.SimpleNamespace()
-    monkeypatch.setitem(sys.modules, utils_name, utils)
-    monkeypatch.setitem(sys.modules, "triton.runtime", runtime)
-    path = Path(__file__).resolve().parents[4] / "mindiesd/layers/index_modulation.py"
-    spec = importlib.util.spec_from_file_location("_index_modulation_contract.index_modulation", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def forbid_launch(monkeypatch, dut):
-    def unexpected(*args, **kwargs):
-        pytest.fail("Invalid inputs must be rejected before allocation, device query or launch")
-
-    monkeypatch.setattr(dut.torch, "empty", unexpected)
-    monkeypatch.setattr(dut, "_get_num_vector_cores", unexpected)
-    monkeypatch.setattr(dut, "_rms_norm_indexed_scale_shift_kernel", unexpected, raising=False)
-
-
 @pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
 @pytest.mark.parametrize("distribution", ["uniform", "normal"])
 @pytest.mark.parametrize("hidden_size", [5376])
@@ -176,3 +159,44 @@ def test_chunked_tables(device, index_dtype, distribution, hidden_size):
 def test_width_boundaries(device, distribution, hidden_size):
     inputs = make_inputs(3, hidden_size, 3, torch.bfloat16, device, distribution)
     compare(call_dut(*inputs).cpu(), golden(*(value.cpu() for value in inputs)))
+
+
+@pytest.mark.parametrize("distribution", ["uniform", "normal"])
+@pytest.mark.parametrize(
+    "entry_name,rows,hidden,groups,index_dtype",
+    [
+        ("public", 513, 65, 3, torch.int32),
+        ("facade", 113, 5376, 12, torch.int64),
+        ("layer", 2, 8192, 3, torch.int32),
+    ],
+)
+def test_a5_native_dispatch_accuracy(device, monkeypatch, entry_name, rows, hidden, groups, index_dtype, distribution):
+    from tests.ops.device_support import require_support
+    from mindiesd import fused_ops, rms_norm_indexed_scale_shift
+    from mindiesd.layers import index_modulation
+
+    require_support("eagle_rms_norm_indexed_scale_shift")
+    inputs = make_inputs(
+        rows, hidden, groups, torch.bfloat16, device, distribution, index_dtype=index_dtype, strided=True
+    )
+    log_inputs(*inputs, eps=EPS)
+    expected = golden(*(value.cpu() for value in inputs), eps=EPS)
+    native = torch.ops.mindiesd.eagle_rms_norm_indexed_scale_shift
+    calls = []
+
+    def traced(*args):
+        assert args[0] is inputs[0]
+        assert all(value.is_contiguous() for value in args[1:-1])
+        calls.append(True)
+        return native(*args)
+
+    monkeypatch.setattr(torch.ops.mindiesd, "eagle_rms_norm_indexed_scale_shift", traced)
+    entry = {
+        "public": rms_norm_indexed_scale_shift,
+        "facade": fused_ops.rms_norm_indexed_scale_shift,
+        "layer": index_modulation.rms_norm_indexed_scale_shift,
+    }[entry_name]
+    actual = entry(*inputs, eps=EPS)
+    assert calls == [True]
+    check_output_contract(actual, inputs)
+    compare(actual.cpu(), expected)

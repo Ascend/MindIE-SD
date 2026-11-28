@@ -135,9 +135,30 @@ def rms_norm_indexed_scale_shift(
     row gaps and storage offsets are allowed. indices is int32/int64 [N], with
     arbitrary stride and caller-guaranteed values in [0,K). eps must remain
     finite and positive in FP32. Returns a new contiguous tensor without
-    modifying inputs. Requires Triton on Ascend; inference only.
+    modifying inputs. Inference only. Ascend 950 uses the native kernel when
+    registered. Other supported configurations use Triton.
     """
     _check_inputs(x, weight, shift, scale, indices, eps)
+    if x.device.type == "npu":
+        native = getattr(torch.ops.mindiesd, "eagle_rms_norm_indexed_scale_shift", None)
+        # A5 can also return an empty output when neither backend is installed.
+        if native is not None or (x.shape[0] == 0 and not _HAS_TRITON):
+            with torch.npu.device(x.device):
+                if torch.npu.get_device_name(x.device).lower().startswith("ascend950"):
+                    if x.shape[0] == 0:
+                        return x.new_empty(x.shape)
+                    return native(
+                        x,
+                        weight.contiguous(),
+                        shift.contiguous(),
+                        scale.contiguous(),
+                        indices.contiguous(),
+                        eps,
+                    )
+    return _triton_rms_norm_indexed_scale_shift(x, weight, shift, scale, indices, eps)
+
+
+def _triton_rms_norm_indexed_scale_shift(x, weight, shift, scale, indices, eps):
     if not _HAS_TRITON:
         raise RuntimeError("rms_norm_indexed_scale_shift requires triton")
     if x.device.type != "npu":
