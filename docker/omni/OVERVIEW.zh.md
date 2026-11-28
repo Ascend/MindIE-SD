@@ -306,7 +306,7 @@ Wan2.2 dummy weight verification PASSED
 - 基础镜像标签仅提供 `linux/amd64`（x86_64）架构。
 - 实测 Ascend 950PR 环境不存在 `/dev/devmm_svm` 设备（910B/A3 环境存在该设备）。上文运行命令已相应移除该设备映射；若自行编写启动命令，请勿挂载该设备，否则 `docker run` 会因设备缺失直接报错。
 - 运行命令中的 `/dev/davinciN` 设备映射需按实际卡数调整：实测单卡 950PR 环境仅存在 `/dev/davinci0`，直接照抄多卡示例中的 `davinci1`~`davinci3` 会因设备不存在而启动失败。
-- 基础镜像默认 `SOC_VERSION=ascend950dt_9582`（对应 950DT），在 Ascend 950PR 实机上经运行时自动适配可正常使用。
+- 基础镜像默认 `SOC_VERSION=Ascend950dt_9582`（对应 950DT），在 Ascend 950PR 实机上经运行时自动适配可正常使用。
 - 宿主机需安装与 CANN 9.1.0 配套的 NPU 驱动（实测 25.7.rc1.10）及 Ascend Docker Runtime，并按上文挂载驱动库与设备文件。
 - 本仓正式 tag 命名（如 `v3.1.0-...-950-...-py3.12`）与昇腾镜像仓库实际发布 tag（`v3.1.0-A5-ubuntu22.04-py3.11`，镜像内 Python 实为 3.12.13）存在差异，镜像拉取请以[昇腾镜像仓库](https://www.hiascend.com/developer/ascendhub/detail/7c3b1b7c5151469a98ac08b868dab45f)页面为准，两者对应关系待维护者确认（见 [issue #267](https://gitcode.com/Ascend/MindIE-SD/issues/267)）。
 - 在无法运行容器 runtime 的受限环境（例如禁止创建 namespace 的开发容器）中，可通过 `skopeo copy` 拉取镜像、`umoci unpack` 解包并 `chroot` 进入 rootfs 的方式完成镜像内容与基础功能的等价验证，完整记录参见 [issue #267](https://gitcode.com/Ascend/MindIE-SD/issues/267)。
