@@ -18,6 +18,8 @@ Ascend 910B 的输入契约如下：
 
 算子保留 `npu_quant_matmul(..., bias=bias, output_dtype=torch.float16)` 后接 `npu_swiglu(..., dim=-1)` 的数值边界：先乘通道和 token scale，再加 bias；每个投影通道舍入到 FP16，提升到 FP32 计算 SwiGLU，最后输出舍入到 FP16。去掉中间舍入会改变计算。这是已量化投影的融合契约，INT8 量化本身与原浮点 linear 并不等价。
 
+M 不超过 256 时，入口调用原生量化矩阵乘和 SwiGLU，保留 CANN 的 scale 相乘顺序。更大的 M 使用融合内核。设备回归用例覆盖小 M 及边界形状。
+
 必须从同一版本重新构建 plugin 和 `eagle_quant_batch_matmul_swiglu` OPP。仅更新 plugin 不会更新已安装 kernel。用物理卡号执行独立设备测试：
 
 ```shell

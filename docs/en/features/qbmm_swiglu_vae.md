@@ -18,6 +18,8 @@ All inputs must share one NPU. N must be positive and even; NZ weights additiona
 
 The operator preserves the numerical boundary of `npu_quant_matmul(..., bias=bias, output_dtype=torch.float16)` followed by `npu_swiglu(..., dim=-1)`: add the bias after channel and token scaling, round each projected channel to FP16, promote to FP32 for SwiGLU, then round the result to FP16. Removing the intermediate rounding changes the computation. This contract describes fusion of an already quantized projection; INT8 quantization itself is not equivalent to the original floating-point linear.
 
+For M up to 256, the entry calls the native quantized matmul and SwiGLU to retain CANN's scale multiplication order. Larger M uses the fused kernel. Small-M and boundary cases are included in the device regression suite.
+
 Rebuild both the plugin and the `eagle_quant_batch_matmul_swiglu` OPP from the same revision. A plugin alone does not update the installed kernel. Run the standalone device tests with a physical device ID:
 
 ```shell

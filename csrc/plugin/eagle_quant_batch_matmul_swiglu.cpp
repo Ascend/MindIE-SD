@@ -2,6 +2,7 @@
 #include <string_view>
 #include "torch_npu/csrc/framework/utils/OpAdapter.h"
 #include "torch_npu/csrc/core/npu/NPUFormat.h"
+#include "torch_npu/csrc/aten/CustomFunctions.h"
 #include "pytorch_npu_helper.h"
 #include "eagle_quant_batch_matmul_swiglu.h"
 
@@ -95,6 +96,13 @@ at::Tensor RunQbmmSwiglu(const at::Tensor &x1, const at::Tensor &x2, const at::T
     auto batchB = x2.numel() / (k * n);
     TORCH_CHECK((batchA == 1 || batchA == batch) && (batchB == 1 || batchB == batch),
         "only equal batches or whole-matrix broadcasting are supported");
+    if (vae && m <= 256) {
+        const auto activation = transpose_x1 ? x1.transpose(-2, -1) : x1;
+        const auto projection_weight = transpose_x2 ? x2.transpose(-2, -1) : x2;
+        auto projected = at_npu::native::custom_ops::npu_quant_matmul(
+            activation, projection_weight, scale, offset, pertoken_scale, bias, static_cast<int64_t>(output_dtype));
+        return at_npu::native::custom_ops::npu_swiglu(projected, -1);
+    }
     shape[rank - 1] = n / 2;
     at::Tensor out = at_npu::native::empty_with_format(shape, x1.options().dtype(output_dtype), ACL_FORMAT_ND);
     int64_t dtype = static_cast<int64_t>(ConvertToAclDataType(output_dtype));

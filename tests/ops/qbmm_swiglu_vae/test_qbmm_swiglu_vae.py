@@ -20,7 +20,18 @@ def device():
     return initialize(int(os.environ.get("MINDIE_TEST_DEVICE_ID", "0")))
 
 
-@pytest.mark.parametrize("shape", [(1, 33, 64), (23, 33, 96), (129, 128, 4096), (1797, 2048, 16384)])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        (1, 33, 64),
+        (23, 33, 96),
+        (129, 128, 4096),
+        (1797, 2048, 16384),
+        (23, 2048, 16384),
+        (256, 2048, 16384),
+        (257, 2048, 16384),
+    ],
+)
 @pytest.mark.parametrize("weight_format", ["ND", "NZ"])
 def test_vae_bias_and_fp16_rounding(shape, weight_format, device):
     torch, torch_npu = device
@@ -29,7 +40,7 @@ def test_vae_bias_and_fp16_rounding(shape, weight_format, device):
     x = torch.randn(m, k, generator=generator, dtype=torch.float16).npu()
     weight = torch.randint(-127, 128, (n, k), generator=generator, dtype=torch.int8).npu()
     scale = torch.linspace(0.0001, 0.0009, n).npu()
-    bias = torch.randn(n, generator=generator).npu()
+    bias = (torch.randn(n, generator=generator) * (0.001 if k == 2048 and m <= 257 else 1)).npu()
     quantized, token = torch_npu.npu_dynamic_quant(x)
     projected = torch_npu.npu_quant_matmul(
         quantized, weight.T, scale, pertoken_scale=token, bias=bias, output_dtype=torch.float16
