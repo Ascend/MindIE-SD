@@ -18,6 +18,9 @@ env:
 jobs:
   recommend_only:
     name: CPU precision shadow recommendation
+    env:
+      PRECISION_REPO: ${{ inputs.PRECISION_REPO }}
+      BASELINE_URL: ${{ inputs.BASELINE_URL }}
     select: always
     continue-on-error: true
     runs-on: [self-hosted, default, x86, cpu=2]
