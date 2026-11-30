@@ -31,12 +31,12 @@ def test_vae_bias_and_fp16_rounding(shape, weight_format, device):
     scale = torch.linspace(0.0001, 0.0009, n).npu()
     bias = torch.randn(n, generator=generator).npu()
     quantized, token = torch_npu.npu_dynamic_quant(x)
-    if weight_format == "NZ":
-        weight = torch_npu.npu_format_cast(weight, 29)
     projected = torch_npu.npu_quant_matmul(
         quantized, weight.T, scale, pertoken_scale=token, bias=bias, output_dtype=torch.float16
     )
     expected = torch_npu.npu_swiglu(projected, dim=-1)
+    if weight_format == "NZ":
+        weight = torch_npu.npu_format_cast(weight, 29)
     for _ in range(3):
         actual = torch.ops.mindiesd.eagle_quant_batch_matmul_swiglu_vae(
             quantized, weight, scale, bias=bias, pertoken_scale=token, transpose_x2=True
