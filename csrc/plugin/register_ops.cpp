@@ -47,6 +47,10 @@ TORCH_LIBRARY(mindiesd, m) {
           "Tensor? offset=None, Tensor? bias=None, Tensor? pertoken_scale=None, "
           "ScalarType? output_dtype=None, bool transpose_x1=False, bool transpose_x2=False, "
           "int group_size=0) -> Tensor");
+    m.def("eagle_quant_batch_matmul_swiglu_vae(Tensor x1, Tensor x2, Tensor scale, "
+          "Tensor? offset=None, Tensor? bias=None, Tensor? pertoken_scale=None, "
+          "ScalarType? output_dtype=None, bool transpose_x1=False, bool transpose_x2=False, "
+          "int group_size=0) -> Tensor");
     m.def("la(Tensor query, Tensor key, Tensor value, \
         Tensor? atten_mask=None, Tensor? alibi_mask=None, Tensor? \
         drop_mask=None, float scale_value=1.0, int head_num=2, str input_layout='BNSD', \
@@ -187,6 +191,7 @@ TORCH_LIBRARY_IMPL(mindiesd, Meta, m) { m.impl("eagle_hadamard_quant", &eagle_ha
 TORCH_LIBRARY_IMPL(mindiesd, PrivateUse1, m) {
     m.impl("eagle_hadamard_quant", &eagle_hadamard_quant_impl_npu);
     m.impl("eagle_quant_batch_matmul_swiglu", &eagle_quant_batch_matmul_swiglu_impl_npu);
+    m.impl("eagle_quant_batch_matmul_swiglu_vae", &eagle_quant_batch_matmul_swiglu_vae_impl_npu);
     m.impl("la", &la_mindie_sd_impl_npu);
     m.impl("adaln", &adaln_mindie_sd_impl_npu);
     m.impl("adaln_v2", &adaln_v2_mindie_sd_impl_npu);
