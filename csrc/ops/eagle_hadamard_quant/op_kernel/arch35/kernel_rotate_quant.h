@@ -20,7 +20,6 @@
 
 #include "blaze/gemm/utils/common_utils.h"
 #include "blaze/gemm/utils/sync.h"
-#include "blaze/gemm/utils/layout_utils.h"
 #include "rotate_quant_tiling_data.h"
 // DAV-3510 full-tile paths share batching and the paired/panel scheduler.
 // Explicit zero definitions retain the corresponding fallback for comparisons.
@@ -34,7 +33,6 @@
 #define MINDIESD_EAGLE_FOUR_COLUMNS 1
 #endif
 #include "block_mmad_rotate_quant.h"
-#include "blaze/gemm/block/block_scheduler_rotate_quant.h"
 #include "block_epilogue_rotate_quant.h"
 #include "tensor_api/tensor.h"
 
@@ -44,6 +42,185 @@
 
 namespace Blaze {
 namespace Gemm {
+namespace Block {
+
+template <class ProblemShape_, bool EnableGrouped_ = false> class BlockSchedulerRotateQuant {
+  public:
+    using BlockShape = AscendC::Te::Shape<int64_t, int64_t, int64_t, int64_t>;
+    using BlockL1L0Shape = AscendC::Te::Shape<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>;
+    using BlockCoord = AscendC::Te::Coord<int64_t, int64_t, int64_t, int64_t>;
+    using ProblemShape = ProblemShape_;
+
+    static_assert(AscendC::Std::is_same_v<ProblemShape, BlockShape>,
+        "RotateQuant scheduler requires an int64 M/N/K/B problem shape.");
+
+    struct Params {
+        int64_t mL1 = 0;
+        int64_t nL1 = 0;
+        int64_t kL1 = 0;
+        int64_t baseM = 0;
+        int64_t baseN = 0;
+        int64_t baseK = 0;
+        int64_t nKRatio = 0;
+        int64_t tailML1 = 0;
+        float dstTypeMax = 0.0f;
+        float invDstTypeMax = 0.0f;
+        int64_t axis = 0;
+        int64_t roundMode = 0;
+        int64_t scaleAlg = 0;
+        int64_t hasAlpha = 0;
+        int64_t trans = 0;
+    };
+
+    struct GroupParams {
+        GM_ADDR groupListGmAddr = nullptr;
+        int64_t groupNum = 0;
+        int64_t groupListType = 0; // 0: cumulative row ends; 1: row counts
+    };
+
+    struct BlockInfo {
+        BlockL1L0Shape blockShape;
+        BlockCoord blockCoord;
+        int64_t rotationOffset; // Element offset of this block's K-by-K rotation in GM.
+    };
+
+    __aicore__ inline BlockSchedulerRotateQuant(const ProblemShape &shape, int64_t blockNum, const Params &params)
+        : BlockSchedulerRotateQuant(shape, blockNum, params, GroupParams{}) {}
+
+    __aicore__ inline BlockSchedulerRotateQuant(
+        const ProblemShape &shape, int64_t blockNum, const Params &params, const GroupParams &groups)
+        : params_(params), groups_(groups) {
+        m_ = AscendC::Te::Get<Gemm::MNK_M>(shape);
+        int64_t n = AscendC::Te::Get<Gemm::MNK_N>(shape);
+        k_ = AscendC::Te::Get<Gemm::MNK_K>(shape);
+        b_ = AscendC::Te::Get<Gemm::MNK_B>(shape);
+        if (m_ < 0 || n <= 0 || k_ <= 0 || n % k_ != 0 || params_.mL1 <= 0) {
+            return;
+        }
+        ratio_ = EnableGrouped_ ? n / k_ : params_.nKRatio;
+        if (ratio_ <= 0 || (b_ != 1 && b_ != n / k_) || m_ > MAX_OFFSET / ratio_ || k_ > MAX_OFFSET / k_) {
+            return;
+        }
+        if constexpr (EnableGrouped_) {
+            InitGroups(blockNum);
+        } else {
+            totalTasks_ = GetTaskCount(m_);
+            valid_ = b_ <= MAX_OFFSET / (k_ * k_);
+            if (!valid_) {
+                totalTasks_ = 0;
+            }
+        }
+    }
+
+    __aicore__ inline bool IsValid() const { return valid_; }
+    __aicore__ inline int64_t GetBlockNums() const { return totalTasks_; }
+    __aicore__ inline int64_t GetCoreNums(int64_t blockNum) const {
+        return blockNum < totalTasks_ ? blockNum : totalTasks_;
+    }
+
+    // Coordinates are global: flattened K-wide rows for B=1, original M rows for B>1.
+    // Repeated and backwards queries do not consume a block or change its result.
+    __aicore__ inline BlockInfo GetBlockInfo(int64_t blockIdx) {
+        if (!valid_ || blockIdx < 0 || blockIdx >= totalTasks_) {
+            return {{0, k_, k_, params_.mL1, params_.baseM, params_.baseN}, {0, 0, 0, 0}, 0};
+        }
+        if constexpr (EnableGrouped_) {
+            if (blockIdx < taskStart_) {
+                groupIdx_ = 0;
+                rowStart_ = 0;
+                taskStart_ = 0;
+            }
+            while (groupIdx_ < groups_.groupNum) {
+                int64_t value = groupList_[groupIdx_];
+                int64_t rowEnd = groups_.groupListType == 0 ? value : rowStart_ + value;
+                int64_t groupRows = rowEnd - rowStart_;
+                int64_t tasks = GetTaskCount(groupRows);
+                if (blockIdx < taskStart_ + tasks) {
+                    return MakeBlockInfo(blockIdx - taskStart_, rowStart_, groupRows, groupIdx_);
+                }
+                rowStart_ = rowEnd;
+                taskStart_ += tasks;
+                ++groupIdx_;
+            }
+        } else {
+            return MakeBlockInfo(blockIdx, 0, m_, 0);
+        }
+        return {{0, k_, k_, params_.mL1, params_.baseM, params_.baseN}, {0, 0, 0, 0}, 0};
+    }
+
+    __aicore__ inline BlockL1L0Shape GetBlockShape(int64_t blockIdx) { return GetBlockInfo(blockIdx).blockShape; }
+    __aicore__ inline BlockCoord GetBlockCoord(int64_t blockIdx) { return GetBlockInfo(blockIdx).blockCoord; }
+
+  private:
+    static constexpr int64_t MAX_OFFSET = 0x7fffffffffffffffLL;
+
+    __aicore__ inline void InitGroups(int64_t blockNum) {
+        if (blockNum <= 0 || groups_.groupListGmAddr == nullptr || groups_.groupNum <= 0 || groups_.groupNum > 1024 ||
+            (groups_.groupListType != 0 && groups_.groupListType != 1) || b_ > MAX_OFFSET / groups_.groupNum ||
+            groups_.groupNum * b_ > MAX_OFFSET / (k_ * k_)) {
+            return;
+        }
+        groupList_ = reinterpret_cast<__gm__ int64_t *>(groups_.groupListGmAddr);
+        int64_t end = 0;
+        int64_t tasks = 0;
+        for (int64_t i = 0; i < groups_.groupNum; ++i) {
+            int64_t value = groupList_[i];
+            if (value < 0 || (groups_.groupListType == 0 && (value < end || value > m_)) ||
+                (groups_.groupListType == 1 && value > m_ - end)) {
+                return;
+            }
+            int64_t next = groups_.groupListType == 0 ? value : end + value;
+            tasks += GetTaskCount(next - end);
+            end = next;
+        }
+        totalTasks_ = tasks;
+        valid_ = true;
+    }
+
+    __aicore__ inline BlockInfo MakeBlockInfo(
+        int64_t localTask, int64_t rowStart, int64_t groupRows, int64_t groupIdx) const {
+        int64_t localRow = (b_ > 1 ? localTask / b_ : localTask) * params_.mL1;
+        int64_t rows = b_ > 1 ? groupRows : groupRows * ratio_;
+        int64_t blkM = rows - localRow;
+        blkM = blkM < params_.mL1 ? blkM : params_.mL1;
+        int64_t blkN = params_.nL1;
+        int64_t blkK = params_.kL1;
+        if constexpr (EnableGrouped_) {
+            blkN = k_;
+            blkK = k_;
+        } else {
+            if (b_ == 1 && localTask == totalTasks_ - 1) {
+                blkM = params_.tailML1;
+            }
+        }
+        int64_t coordM = (b_ > 1 ? rowStart : rowStart * ratio_) + localRow;
+        int64_t coordB = b_ > 1 ? localTask % b_ : 0;
+        int64_t rotationOffset = (groupIdx * b_ + coordB) * k_ * k_;
+        return {{blkM, blkN, blkK, params_.mL1, params_.baseM, params_.baseN}, {coordM, 0, 0, coordB}, rotationOffset};
+    }
+
+    __aicore__ inline int64_t GetTaskCount(int64_t groupRows) const {
+        int64_t rows = b_ > 1 ? groupRows : groupRows * ratio_;
+        int64_t blockCount = rows / params_.mL1 + (rows % params_.mL1 != 0);
+        return b_ > 1 ? blockCount * b_ : blockCount;
+    }
+
+    Params params_;
+    GroupParams groups_;
+    __gm__ int64_t *groupList_{nullptr};
+    int64_t m_{0};
+    int64_t k_{0};
+    int64_t b_{1};
+    int64_t ratio_{0};
+    int64_t totalTasks_{0};
+    int64_t groupIdx_{0};
+    int64_t rowStart_{0};
+    int64_t taskStart_{0};
+    bool valid_{false};
+};
+
+} // namespace Block
+
 namespace Kernel {
 
 // Whole waves keep their columns. The last incomplete wave is partitioned in
@@ -87,38 +264,38 @@ struct RotateQuantCoreWork {
 
 template <typename Input, typename Output, typename Scale, bool Grouped, bool BlockDiagonal = false>
 class RotateQuantKernel {
-    using ProblemShape = asc::te::shape<int64_t, int64_t, int64_t, int64_t>;
+    using ProblemShape = AscendC::Te::Shape<int64_t, int64_t, int64_t, int64_t>;
     using BlockScheduler = Block::BlockSchedulerRotateQuant<ProblemShape, Grouped>;
     using L1Batch = Block::RotateQuantL1Batch;
     using BlockEpilogue = Blaze::Epilogue::Block::BlockEpilogueRotateQuant<bfloat16_t, Output, Scale>;
 
   public:
-    __aicore__ inline void Run(GM_ADDR x, GM_ADDR rot, GM_ADDR alpha, GM_ADDR y, GM_ADDR scale,
+    __aicore__ inline void Run(GM_ADDR x, GM_ADDR rot, GM_ADDR y, GM_ADDR scale,
         const RotateQuantAptOpt::RotateQuantAptTilingData &t, GM_ADDR groups = nullptr, uint32_t rotationK = 0) {
 #if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
         if constexpr (!Grouped) {
             // Both halves of a pair must be full. Partial rows/columns use the existing tile scheduler.
             if (CanUsePairedTiles(t)) {
                 if (CanUseRingTiles(t)) {
-                    RunTiles<true, 4, true>(x, rot, alpha, y, scale, t, groups, rotationK);
+                    RunTiles<true, 4, true>(x, rot, y, scale, t, groups, rotationK);
                     return;
                 }
 #if MINDIESD_EAGLE_PAIR_FIXPIPE && MINDIESD_EAGLE_BATCH_L1
 #if MINDIESD_EAGLE_FOUR_COLUMNS
                 if constexpr (AscendC::IsSameType<Output, fp4x2_e2m1_t>::value) {
                     if (t.B % 4 == 0) {
-                        RunTiles<true, 4>(x, rot, alpha, y, scale, t, groups, rotationK);
+                        RunTiles<true, 4>(x, rot, y, scale, t, groups, rotationK);
                         return;
                     }
                 }
 #endif
-                RunTiles<true>(x, rot, alpha, y, scale, t, groups, rotationK);
+                RunTiles<true>(x, rot, y, scale, t, groups, rotationK);
                 return;
 #endif
             }
         }
 #endif
-        RunTiles<false>(x, rot, alpha, y, scale, t, groups, rotationK);
+        RunTiles<false>(x, rot, y, scale, t, groups, rotationK);
     }
 
   private:
@@ -139,7 +316,7 @@ class RotateQuantKernel {
     }
 
     template <bool paired, int columns = paired ? 2 : 1, bool ring = false>
-    __aicore__ inline void RunTiles(GM_ADDR x, GM_ADDR rot, GM_ADDR alpha, GM_ADDR y, GM_ADDR scale,
+    __aicore__ inline void RunTiles(GM_ADDR x, GM_ADDR rot, GM_ADDR y, GM_ADDR scale,
         const RotateQuantAptOpt::RotateQuantAptTilingData &t, GM_ADDR groups, uint32_t rotationK) {
         static_assert(!BlockDiagonal || !Grouped);
         Block::RotateQuantMmad<Input, BlockDiagonal> blockMmadOp;
@@ -182,21 +359,10 @@ class RotateQuantKernel {
             AscendC::SetCtrlSpr<ROTATE_QUANT_FLOAT_OVERFLOW_MODE_CTRL, ROTATE_QUANT_FLOAT_OVERFLOW_MODE_CTRL>(0);
         }
 
-        bfloat16_t alphaValue = 0;
-        bool needClamp = false;
-        if (t.hasAlpha) {
-            auto layout = asc::te::make_layout(asc::te::make_shape(1L), asc::te::make_shape(1L));
-            auto gmAlpha = asc::te::make_tensor(
-                asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ bfloat16_t *>(alpha)), layout);
-            alphaValue = gmAlpha[0];
-            float value = AscendC::Cast(alphaValue);
-            needClamp = value > 0.0f && value < 1.0f;
-        }
-        epilogueOp.Init(
-            {y, scale, shape, alphaValue, needClamp, t.axis, t.roundMode, t.scaleAlg, t.dstTypeMax, t.invDstTypeMax});
-        auto gmA =
-            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ Input *>(x)),
-                MakeLayoutAGm(t.M, t.N, columns * t.K, t.B / columns));
+        epilogueOp.Init({y, scale, shape});
+        auto gmA = AscendC::Te::MakeTensor(
+            AscendC::Te::MakeMemPtr<AscendC::Te::Location::GM>(reinterpret_cast<__gm__ Input *>(x)),
+            MakeLayoutAGm(t.M, t.N, columns * t.K, t.B / columns));
         auto *rotation = reinterpret_cast<__gm__ Input *>(rot);
         int64_t loadedRotationOffset = -1;
         const int64_t blockStride = residentRotation ? t.B : coreNums;
@@ -267,12 +433,14 @@ class RotateQuantKernel {
                     Gemm::Sync::WaitForVector<ROTATE_QUANT_SYNC_MODE, PIPE_FIX>(
                         inputFreeFlag + subBlockFlagOffset, paired);
                 }
-                int64_t coordM = asc::te::get<Gemm::MNK_M>(blockCoord);
-                int64_t coordB = asc::te::get<Gemm::MNK_B>(blockCoord);
-                int64_t blkM = asc::te::get<Gemm::MNK_M>(blockShape);
-                auto gmBlockA = asc::te::squeeze<0>(
-                    gmA.slice(asc::te::make_coord(coordB / columns, asc::te::make_coord(coordM, 0L)),
-                        asc::te::make_shape(1L, asc::te::make_shape(blkM, static_cast<int64_t>(t.K)))));
+                int64_t coordM = AscendC::Te::Get<Gemm::MNK_M>(blockCoord);
+                int64_t coordB = AscendC::Te::Get<Gemm::MNK_B>(blockCoord);
+                int64_t blkM = AscendC::Te::Get<Gemm::MNK_M>(blockShape);
+                auto column = gmA.Slice(AscendC::Te::MakeCoord(coordB / columns, AscendC::Te::MakeCoord(coordM, 0L)),
+                    AscendC::Te::MakeShape(1L, AscendC::Te::MakeShape(blkM, static_cast<int64_t>(t.K))));
+                auto gmBlockA = AscendC::Te::MakeTensor(column.Data(),
+                    AscendC::Te::MakePatternLayout<AscendC::Te::NDExtLayoutPtn, AscendC::Te::LayoutTraitDefault<Input>>(
+                        AscendC::Te::Get<1>(column.Shape()), AscendC::Te::Get<1>(column.Stride())));
                 int64_t rotationOffset = blockInfo.rotationOffset;
                 if constexpr (BlockDiagonal) {
                     // A column tile consumes (128/rotationK) compact rotation matrices.
@@ -349,8 +517,8 @@ class RotateQuantKernel {
                             epilogueOp.template RingQuant<ROTATE_QUANT_SYNC_MODE>(
                                 lane, ROTATE_QUANT_SYNC_AIV_AIC_FLAG + 2 * lane, reuse);
                         }
-                        const uint64_t gm = asc::te::get<Gemm::MNK_M>(blockCoord) * t.N +
-                            (asc::te::get<Gemm::MNK_B>(blockCoord) - pairColumn) * t.K;
+                        const uint64_t gm = AscendC::Te::Get<Gemm::MNK_M>(blockCoord) * t.N +
+                            (AscendC::Te::Get<Gemm::MNK_B>(blockCoord) - pairColumn) * t.K;
                         epilogueOp.RingPack(gm, pairColumn, pair, rowTile + 1 == span.tiles);
                     }
                 } else if (paired || (roundIdx & 1) == AscendC::GetSubBlockIdx()) {
@@ -409,13 +577,13 @@ class RotateQuantKernel {
     __aicore__ inline auto MakeLayoutAGm(int64_t m, int64_t n, int64_t k, int64_t b) {
         int64_t rows = (b > 1) ? m : m * (n / k);
         int64_t rowStride = b * k;
-        auto matrixShape =
-            asc::te::make_shape(asc::te::make_shape(asc::te::_1{}, rows), asc::te::make_shape(asc::te::_1{}, k));
-        auto matrixStride = asc::te::make_stride(
-            asc::te::make_stride(asc::te::_0{}, rowStride), asc::te::make_stride(asc::te::_0{}, asc::te::_1{}));
-        auto shape = asc::te::make_shape(b, matrixShape);
-        auto stride = asc::te::make_stride(k, matrixStride);
-        return asc::te::make_pattern_layout<asc::te::nd_ext_layout_ptn, asc::te::layout_trait_default<Input>>(
+        auto matrixShape = AscendC::Te::MakeShape(
+            AscendC::Te::MakeShape(AscendC::Te::_1{}, rows), AscendC::Te::MakeShape(AscendC::Te::_1{}, k));
+        auto matrixStride = AscendC::Te::MakeStride(AscendC::Te::MakeStride(AscendC::Te::_0{}, rowStride),
+            AscendC::Te::MakeStride(AscendC::Te::_0{}, AscendC::Te::_1{}));
+        auto shape = AscendC::Te::MakeShape(b, matrixShape);
+        auto stride = AscendC::Te::MakeStride(k, matrixStride);
+        return AscendC::Te::MakePatternLayout<AscendC::Te::NDExtLayoutPtn, AscendC::Te::LayoutTraitDefault<Input>>(
             shape, stride);
     }
 

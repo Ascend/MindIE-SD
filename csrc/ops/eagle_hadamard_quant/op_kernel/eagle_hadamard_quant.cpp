@@ -33,7 +33,7 @@ __aicore__ inline void RunEagle(GM_ADDR x, GM_ADDR rotation, GM_ADDR y, GM_ADDR 
     t.roundMode = 4; // rint
     t.rotationIsNz = layout;
     Blaze::Gemm::Kernel::RotateQuantKernel<bfloat16_t, Output, fp8_e8m0_t, false, BlockDiagonal>{}.Run(
-        x, rotation, nullptr, y, scale, t, nullptr, rotationK);
+        x, rotation, y, scale, t, nullptr, rotationK);
 }
 
 template <typename Output>

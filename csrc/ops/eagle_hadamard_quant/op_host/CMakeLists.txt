@@ -35,43 +35,10 @@ function(mindiesd_prepare_eagle_blaze result)
     if(NOT IS_DIRECTORY "${include_dir}/blaze" OR NOT EXISTS "${include_dir}/../LICENSE")
         message(FATAL_ERROR "EagleHadamardQuant requires ops-tensor ${revision}: expected ${include_dir}/blaze and ${include_dir}/../LICENSE.")
     endif()
-    set(headers
-        blaze/epilogue/tile/arch35/mx_quant.h
-        blaze/gemm/block/block_scheduler_rotate_quant.h
-        blaze/gemm/tile/arch35/fill_ub.h
-        blaze/gemm/utils/buffer_manager.h
-        blaze/gemm/utils/common_utils.h
-        blaze/gemm/utils/layout_utils.h
-        blaze/gemm/utils/sync.h)
-    set(stage "${CMAKE_CURRENT_BINARY_DIR}/eagle_include")
-    set(hashes "")
-    foreach(header IN LISTS headers)
-        set(source "${include_dir}/${header}")
-        if(NOT EXISTS "${source}")
-            message(FATAL_ERROR "Missing ${source}. Set MINDIESD_BLAZE_INCLUDE_DIR to the include directory of ops-tensor ${revision}.")
-        endif()
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
-        file(READ "${source}" contents)
-        string(REPLACE "\r\n" "\n" contents "${contents}")
-        string(SHA256 hash "${contents}")
-        string(APPEND hashes "${hash}")
-
-        # The installed OPP compiles kernels on another host. Resolve transitive
-        # Blaze includes relative to each header so they travel with the kernel.
-        get_filename_component(parent "${header}" DIRECTORY)
-        file(RELATIVE_PATH rel "${include_dir}/${parent}" "${include_dir}/blaze")
-        string(REPLACE "#include \"blaze/" "#include \"${rel}/" contents "${contents}")
-        file(MAKE_DIRECTORY "${stage}/${parent}")
-        file(WRITE "${stage}/${header}" "${contents}")
-    endforeach()
-    string(SHA256 fingerprint "${hashes}")
-    if(NOT fingerprint STREQUAL "e70616b70abb2ac241c24208d67daf2f5076f8ef5f1a97241a162bc4e53dadaf")
-        message(FATAL_ERROR "Blaze headers in ${include_dir} differ from ops-tensor ${revision}. Check MINDIESD_BLAZE_INCLUDE_DIR.")
-    endif()
-    set(dest "${IMPL_INSTALL_DIR}/ascendc/eagle_hadamard_quant/arch35")
-    install(DIRECTORY "${stage}/blaze" DESTINATION "${dest}")
+    set(dest "${IMPL_INSTALL_DIR}/ascendc/common")
+    install(DIRECTORY "${include_dir}/blaze" DESTINATION "${dest}")
     install(FILES "${include_dir}/../LICENSE" DESTINATION "${dest}/blaze")
-    set(${result} "${stage}" PARENT_SCOPE)
+    set(${result} "${include_dir}" PARENT_SCOPE)
 endfunction()
 
 set(eagle_options --cce-auto-sync=off --cce-no-dcache-flush -DENABLE_CV_COMM_VIA_SSBUF=true)

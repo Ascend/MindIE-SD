@@ -20,11 +20,392 @@
 #include "kernel_operator.h"
 #endif
 #include "blaze/gemm/utils/common_utils.h"
-#include "blaze/gemm/utils/layout_utils.h"
 #include "blaze/gemm/utils/sync.h"
-#include "blaze/gemm/tile/arch35/fill_ub.h"
 #include "tensor_api/tensor.h"
-#include "blaze/epilogue/tile/arch35/mx_quant.h"
+
+namespace Blaze::Epilogue::RotateQuantTile {
+
+template <typename DataTypeOut_> class MxQuant {
+  public:
+    using DataTypeOut = DataTypeOut_;
+
+    static_assert(
+        AscendC::IsSameType<DataTypeOut, fp8_e4m3fn_t>::value || AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value,
+        "Expected FP8-E4M3 or FP4-E2M1 output.");
+
+    __aicore__ inline MxQuant() = default;
+
+    __aicore__ inline void GroupMaxExp(__ubuf__ bfloat16_t *src, __ubuf__ uint16_t *maxExp, uint32_t totalCount) {
+        if ASCEND_IS_AIC {
+            return;
+        }
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        MxMaxExpVfParams params{src, maxExp, DataLoopCount(totalCount), totalCount};
+        if (totalCount % (static_cast<uint32_t>(VL_FOR_16F) * INTERLEAVED_REG_FACTOR) == 0) {
+            asc_vf_call<MaxExpVf<true, true>>(params);
+        } else if (totalCount % INTERLEAVED_REG_FACTOR == 0) {
+            asc_vf_call<MaxExpVf<false, true>>(params);
+        } else {
+            asc_vf_call<MaxExpVf<false, false>>(params);
+        }
+    }
+
+    __aicore__ inline void GenScale(
+        __ubuf__ uint16_t *maxExp, __ubuf__ uint16_t *scale, __ubuf__ uint16_t *reciprocal, uint32_t totalScale) {
+        if ASCEND_IS_AIC {
+            return;
+        }
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        const auto loops = static_cast<uint16_t>(Gemm::CeilDiv(totalScale, static_cast<uint32_t>(VL_FOR_16F)));
+        constexpr uint16_t fpEmax =
+            AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value ? FP4_E2M1_MAX_EXP : FP8_E4M3_MAX_EXP;
+        MxScaleVfParams params{maxExp, scale, reciprocal, loops, fpEmax, totalScale};
+        if (totalScale % VL_FOR_16F == 0) {
+            asc_vf_call<ScaleOcpVf<true>>(params);
+        } else {
+            asc_vf_call<ScaleOcpVf<false>>(params);
+        }
+    }
+
+    __aicore__ inline void Quantize(
+        __ubuf__ bfloat16_t *src, __ubuf__ uint16_t *reciprocal, __ubuf__ int8_t *output, uint32_t totalCount) {
+        if ASCEND_IS_AIC {
+            return;
+        }
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        MxQuantizeVfParams params{src, reciprocal, output, DataLoopCount(totalCount), totalCount};
+        if constexpr (AscendC::IsSameType<DataTypeOut, fp8_e4m3fn_t>::value) {
+            if (totalCount % (static_cast<uint32_t>(VL_FOR_16F) * INTERLEAVED_REG_FACTOR) == 0) {
+                asc_vf_call<QuantizeFp8Vf<true>>(params);
+            } else {
+                asc_vf_call<QuantizeFp8Vf<false>>(params);
+            }
+        } else {
+            asc_vf_call<QuantizeFp4Vf>(params);
+        }
+    }
+    __aicore__ inline void TransScaleLayout(
+        __ubuf__ int8_t *src, __ubuf__ int8_t *dst, uint16_t mSize, uint16_t scaleBlockN) {
+        if ASCEND_IS_AIC {
+            return;
+        }
+        MxTransScaleVfParams params{src, dst, mSize, scaleBlockN};
+        asc_vf_call<TransScaleVf>(params);
+    }
+
+    __aicore__ inline void TransFp4OutLayout(
+        __ubuf__ int8_t *src, __ubuf__ int8_t *dst, uint16_t mSize, uint16_t nSize) {
+        if ASCEND_IS_AIC {
+            return;
+        }
+        const uint32_t packedBytes = static_cast<uint32_t>(nSize) / 2;
+        MxTransFp4OutVfParams params{src, dst, mSize, static_cast<uint16_t>(packedBytes),
+            static_cast<uint32_t>(Gemm::Align16(packedBytes)), static_cast<uint32_t>(Gemm::Align32(packedBytes))};
+        asc_vf_call<TransFp4OutVf>(params);
+    }
+
+  private:
+    // ---- Quantization constants ----
+    static constexpr uint16_t MAX_EXP_FOR_BF16 = 0x7f80;
+    static constexpr uint16_t MAX_EXP_FOR_FP8 = 0x00ff;
+    static constexpr uint16_t BF16_EXP_BIAS = 0x7f00;
+    static constexpr int16_t SHR_NUM_FOR_BF16 = 7;
+    static constexpr uint16_t FP8_E4M3_MAX_EXP = 0x0400;
+    static constexpr uint16_t FP4_E2M1_MAX_EXP = 0x0100;
+    static constexpr uint16_t NAN_CUSTOMIZATION = 0x7f81;
+    static constexpr uint16_t SPECIAL_EXP_THRESHOLD = 0x0040;
+    static constexpr uint32_t INTERLEAVED_REG_FACTOR = 2;
+    static constexpr uint32_t HALF_REG_FACTOR = 2;
+    static constexpr uint32_t BLOCK_SIZE = 32; // MX group size
+    static constexpr uint32_t OUT_ELE_NUM_ONE_BLK = 64; // PACK4_B32 elements per block
+
+    // ---- Cast traits (named by bit-width; RoundMode lives in AscendC, not AscendC::Reg) ----
+    // Narrowing fp32 -> FP8 with saturation (clamps instead of inf).
+    static constexpr AscendC::Reg::CastTrait CT_32F_TO_FP8_SAT = {AscendC::Reg::RegLayout::ZERO,
+        AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
+
+    // Widening 16F -> fp32, layout ZERO / ONE halves (Sat/Round ignored for widening).
+    static constexpr AscendC::Reg::CastTrait CT_16F_TO_32F_ZERO = {AscendC::Reg::RegLayout::ZERO,
+        AscendC::Reg::SatMode::UNKNOWN, AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
+    static constexpr AscendC::Reg::CastTrait CT_16F_TO_32F_ONE = {AscendC::Reg::RegLayout::ONE,
+        AscendC::Reg::SatMode::UNKNOWN, AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
+
+    // ---- Vf parameter structs: raw __ubuf__ pointers + shape info ----
+    struct MxMaxExpVfParams {
+        __ubuf__ bfloat16_t *srcAddr;
+        __ubuf__ uint16_t *maxExpAddr;
+        uint16_t loopCount;
+        uint32_t totalCount;
+    };
+
+    struct MxScaleVfParams {
+        __ubuf__ uint16_t *maxExpAddr;
+        __ubuf__ uint16_t *yScaleAddr; // E8M0 packed into an int8 buffer, written as u16
+        __ubuf__ uint16_t *reciprocalAddr;
+        uint16_t loopCount;
+        uint16_t fpEmax;
+        uint32_t totalScale;
+    };
+
+    struct MxQuantizeVfParams {
+        __ubuf__ bfloat16_t *srcAddr;
+        __ubuf__ uint16_t *reciprocalAddr;
+        __ubuf__ int8_t *yAddr;
+        uint16_t loopCount;
+        uint32_t totalCount;
+    };
+
+    struct MxTransScaleVfParams {
+        __ubuf__ int8_t *srcAddr;
+        __ubuf__ int8_t *dstAddr;
+        uint16_t mSize;
+        uint16_t scaleBlockN;
+    };
+
+    struct MxTransFp4OutVfParams {
+        __ubuf__ int8_t *srcAddr;
+        __ubuf__ int8_t *dstAddr;
+        uint16_t mSize;
+        uint16_t copyCount; // nSize / 2 bytes per row
+        uint32_t srcRowStride; // Align16(nSize / 2)
+        uint32_t dstRowStride; // Align32(nSize / 2)
+    };
+
+    // ---- Loop count derivation ----
+    __aicore__ inline static uint16_t DataLoopCount(uint32_t totalCount) {
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        return static_cast<uint16_t>(
+            Gemm::CeilDiv(totalCount, static_cast<uint32_t>(VL_FOR_16F) * INTERLEAVED_REG_FACTOR));
+    }
+
+    static __simd_callee__ inline void ScaleReciprocalTailCallee(AscendC::Reg::RegTensor<uint16_t> &sharedExp,
+        AscendC::Reg::RegTensor<uint16_t> &halfScale, AscendC::Reg::RegTensor<uint16_t> &scaleBias,
+        AscendC::Reg::RegTensor<uint16_t> &nanReg, AscendC::Reg::RegTensor<uint16_t> &zeroReg,
+        AscendC::Reg::RegTensor<uint16_t> &specialReg, AscendC::Reg::MaskReg &finiteMask,
+        AscendC::Reg::MaskReg &zeroMask, AscendC::Reg::MaskReg &mask, __ubuf__ uint16_t *&reciprocalAddr,
+        uint16_t vlHalf) {
+        AscendC::Reg::MaskReg specialMask;
+        AscendC::Reg::Compare<uint16_t, AscendC::CMPMODE::EQ>(specialMask, sharedExp, scaleBias, mask);
+        AscendC::Reg::Sub(halfScale, scaleBias, sharedExp, mask);
+        AscendC::Reg::Select<uint16_t>(halfScale, halfScale, nanReg, finiteMask);
+        AscendC::Reg::Select<uint16_t>(halfScale, halfScale, zeroReg, zeroMask);
+        AscendC::Reg::Select<uint16_t>(halfScale, specialReg, halfScale, specialMask);
+        AscendC::Reg::StoreAlign<uint16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE>(
+            reciprocalAddr, halfScale, vlHalf, mask);
+    }
+
+    // ---- Vf implementations (static __simd_vf__ inline, defined in-class) ----
+    template <bool FULL_BLOCK, bool EVEN_COUNT> static __simd_vf__ inline void MaxExpVf(MxMaxExpVfParams params) {
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        constexpr uint16_t ELEMENT_AFTER_REDUCE = static_cast<uint16_t>(asc_get_vf_len() / BLOCK_SIZE);
+        __ubuf__ bfloat16_t *srcAddr = params.srcAddr;
+        __ubuf__ uint16_t *maxExpAddr = params.maxExpAddr;
+        const uint16_t loopCount = params.loopCount;
+        // Track valid elements in the even/odd registers without deinterleaving masks.
+        uint32_t remainingOdd = params.totalCount / INTERLEAVED_REG_FACTOR;
+        uint32_t remainingEven = remainingOdd + params.totalCount % INTERLEAVED_REG_FACTOR;
+        AscendC::Reg::RegTensor<bfloat16_t> value0;
+        AscendC::Reg::RegTensor<bfloat16_t> value1;
+        AscendC::Reg::RegTensor<uint16_t> exp0;
+        AscendC::Reg::RegTensor<uint16_t> exp1;
+        AscendC::Reg::RegTensor<uint16_t> maskValue;
+        AscendC::Reg::RegTensor<uint16_t> maxValue;
+        AscendC::Reg::RegTensor<uint16_t> groupMaxValue;
+        AscendC::Reg::MaskReg maskEven = AscendC::Reg::CreateMask<bfloat16_t>();
+        AscendC::Reg::MaskReg maskOdd = AscendC::Reg::CreateMask<bfloat16_t>();
+        AscendC::Reg::UnalignRegForStore unalign;
+        AscendC::Reg::Duplicate(maskValue, MAX_EXP_FOR_BF16);
+        for (uint16_t i = 0; i < loopCount; ++i) {
+            if constexpr (!FULL_BLOCK) {
+                maskEven = AscendC::Reg::UpdateMask<bfloat16_t>(remainingEven);
+                if constexpr (EVEN_COUNT) {
+                    maskOdd = maskEven;
+                } else {
+                    maskOdd = AscendC::Reg::UpdateMask<bfloat16_t>(remainingOdd);
+                }
+            }
+            AscendC::Reg::LoadAlign<bfloat16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::LoadDist::DIST_DINTLV_B16>(value0, value1, srcAddr, VL_FOR_16F * INTERLEAVED_REG_FACTOR);
+            AscendC::Reg::And(exp0, reinterpret_cast<AscendC::Reg::RegTensor<uint16_t> &>(value0), maskValue, maskEven);
+            AscendC::Reg::And(exp1, reinterpret_cast<AscendC::Reg::RegTensor<uint16_t> &>(value1), maskValue, maskOdd);
+            AscendC::Reg::Max(maxValue, exp0, exp1, maskEven);
+            AscendC::Reg::ReduceMaxWithDataBlock(groupMaxValue, maxValue, maskEven);
+            AscendC::Reg::StoreUnAlign<uint16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE>(
+                maxExpAddr, groupMaxValue, unalign, ELEMENT_AFTER_REDUCE);
+        }
+        AscendC::Reg::StoreUnAlignPost(maxExpAddr, unalign, 0);
+    }
+
+    template <bool FULL_BLOCK> static __simd_vf__ inline void ScaleOcpVf(MxScaleVfParams params) {
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        AscendC::Reg::RegTensor<uint16_t> expMask;
+        AscendC::Reg::RegTensor<uint16_t> sharedExp;
+        AscendC::Reg::RegTensor<uint16_t> scaleValue;
+        AscendC::Reg::RegTensor<uint16_t> scaleBias;
+        AscendC::Reg::RegTensor<uint16_t> halfScale;
+        AscendC::Reg::RegTensor<uint16_t> fp8Nan;
+        AscendC::Reg::RegTensor<uint16_t> maxValue;
+        AscendC::Reg::RegTensor<uint16_t> maxExpValue;
+        AscendC::Reg::RegTensor<uint16_t> zero;
+        AscendC::Reg::RegTensor<uint16_t> nan;
+        AscendC::Reg::RegTensor<uint16_t> special;
+        AscendC::Reg::MaskReg infNanMask;
+        AscendC::Reg::MaskReg zeroMask;
+        auto mask = AscendC::Reg::CreateMask<uint16_t>();
+        AscendC::Reg::Duplicate(expMask, MAX_EXP_FOR_BF16);
+        AscendC::Reg::Duplicate(maxExpValue, params.fpEmax);
+        AscendC::Reg::Duplicate(scaleBias, BF16_EXP_BIAS);
+        AscendC::Reg::Duplicate(fp8Nan, MAX_EXP_FOR_FP8);
+        AscendC::Reg::Duplicate(zero, 0);
+        AscendC::Reg::Duplicate(nan, NAN_CUSTOMIZATION);
+        AscendC::Reg::Duplicate(special, SPECIAL_EXP_THRESHOLD);
+        uint32_t remainingScale = params.totalScale;
+        for (uint16_t i = 0; i < params.loopCount; ++i) {
+            if constexpr (!FULL_BLOCK) {
+                mask = AscendC::Reg::UpdateMask<uint16_t>(remainingScale);
+            }
+            AscendC::Reg::LoadAlign<uint16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE>(
+                maxValue, params.maxExpAddr, VL_FOR_16F);
+            AscendC::Reg::Compare<uint16_t, AscendC::CMPMODE::NE>(infNanMask, maxValue, expMask, mask);
+            AscendC::Reg::Max(maxValue, maxValue, maxExpValue, mask);
+            AscendC::Reg::Sub(sharedExp, maxValue, maxExpValue, mask);
+            AscendC::Reg::ShiftRights(scaleValue, sharedExp, SHR_NUM_FOR_BF16, mask);
+            AscendC::Reg::Select<uint16_t>(scaleValue, scaleValue, fp8Nan, infNanMask);
+            AscendC::Reg::StoreAlign<uint16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::StoreDist::DIST_PACK_B16>(
+                params.yScaleAddr, scaleValue, VL_FOR_16F / HALF_REG_FACTOR, mask);
+
+            AscendC::Reg::Compare<uint16_t, AscendC::CMPMODE::NE>(zeroMask, sharedExp, zero, mask);
+            ScaleReciprocalTailCallee(sharedExp, halfScale, scaleBias, nan, zero, special, infNanMask, zeroMask, mask,
+                params.reciprocalAddr, VL_FOR_16F);
+        }
+    }
+
+    template <bool FULL_BLOCK> static __simd_vf__ inline void QuantizeFp8Vf(MxQuantizeVfParams params) {
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        constexpr uint16_t ELEMENT_AFTER_REDUCE = static_cast<uint16_t>(asc_get_vf_len() / BLOCK_SIZE);
+        uint32_t remainingOdd = params.totalCount / INTERLEAVED_REG_FACTOR;
+        uint32_t remainingEven = remainingOdd + params.totalCount % INTERLEAVED_REG_FACTOR;
+        uint32_t remainingOutput = params.totalCount;
+        auto fullB16 = AscendC::Reg::CreateMask<bfloat16_t>();
+        auto fullB32 = AscendC::Reg::CreateMask<float>();
+        auto fullB8 = AscendC::Reg::CreateMask<uint8_t>();
+        AscendC::Reg::MaskReg maskEven = fullB16, maskOdd = fullB16;
+        auto outputMask = fullB8;
+        AscendC::Reg::RegTensor<uint16_t> scale;
+        AscendC::Reg::RegTensor<bfloat16_t> value0, value1;
+        AscendC::Reg::RegTensor<float> fp32Value00, fp32Value01, fp32Value10, fp32Value11;
+        AscendC::Reg::RegTensor<DataTypeOut> fp8Value00, fp8Value01, fp8Value10, fp8Value11;
+        static constexpr AscendC::Reg::CastTrait CT_FP8_ONE = {AscendC::Reg::RegLayout::ONE, AscendC::Reg::SatMode::SAT,
+            AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
+        static constexpr AscendC::Reg::CastTrait CT_FP8_TWO = {AscendC::Reg::RegLayout::TWO, AscendC::Reg::SatMode::SAT,
+            AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
+        static constexpr AscendC::Reg::CastTrait CT_FP8_THREE = {AscendC::Reg::RegLayout::THREE,
+            AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
+        for (uint16_t i = 0; i < params.loopCount; ++i) {
+            if constexpr (!FULL_BLOCK) {
+                maskEven = AscendC::Reg::UpdateMask<bfloat16_t>(remainingEven);
+                maskOdd = AscendC::Reg::UpdateMask<bfloat16_t>(remainingOdd);
+                outputMask = AscendC::Reg::UpdateMask<uint8_t>(remainingOutput);
+            }
+            AscendC::Reg::LoadAlign<bfloat16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::LoadDist::DIST_DINTLV_B16>(
+                value0, value1, params.srcAddr, VL_FOR_16F * INTERLEAVED_REG_FACTOR);
+            AscendC::Reg::LoadAlign<uint16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::LoadDist::DIST_E2B_B16>(scale, params.reciprocalAddr, ELEMENT_AFTER_REDUCE);
+            AscendC::Reg::Mul(value0, value0, reinterpret_cast<AscendC::Reg::RegTensor<bfloat16_t> &>(scale), maskEven);
+            AscendC::Reg::Mul(value1, value1, reinterpret_cast<AscendC::Reg::RegTensor<bfloat16_t> &>(scale), maskOdd);
+            AscendC::Reg::Cast<float, bfloat16_t, CT_16F_TO_32F_ZERO>(fp32Value00, value0, fullB16);
+            AscendC::Reg::Cast<float, bfloat16_t, CT_16F_TO_32F_ONE>(fp32Value01, value0, fullB16);
+            AscendC::Reg::Cast<float, bfloat16_t, CT_16F_TO_32F_ZERO>(fp32Value10, value1, fullB16);
+            AscendC::Reg::Cast<float, bfloat16_t, CT_16F_TO_32F_ONE>(fp32Value11, value1, fullB16);
+            // Each conversion fills one byte of each four-byte lane; other bytes are zero.
+            AscendC::Reg::Cast<DataTypeOut, float, CT_32F_TO_FP8_SAT>(fp8Value00, fp32Value00, fullB32);
+            AscendC::Reg::Cast<DataTypeOut, float, CT_FP8_ONE>(fp8Value10, fp32Value10, fullB32);
+            AscendC::Reg::Cast<DataTypeOut, float, CT_FP8_TWO>(fp8Value01, fp32Value01, fullB32);
+            AscendC::Reg::Cast<DataTypeOut, float, CT_FP8_THREE>(fp8Value11, fp32Value11, fullB32);
+            auto &out0 = reinterpret_cast<AscendC::Reg::RegTensor<uint8_t> &>(fp8Value00);
+            auto &out1 = reinterpret_cast<AscendC::Reg::RegTensor<uint8_t> &>(fp8Value10);
+            auto &out2 = reinterpret_cast<AscendC::Reg::RegTensor<uint8_t> &>(fp8Value01);
+            auto &out3 = reinterpret_cast<AscendC::Reg::RegTensor<uint8_t> &>(fp8Value11);
+            AscendC::Reg::Add(out0, out0, out2, fullB8);
+            AscendC::Reg::Add(out1, out1, out3, fullB8);
+            AscendC::Reg::Add(out0, out0, out1, fullB8);
+            AscendC::Reg::StoreAlign<int8_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::StoreDist::DIST_NORM_B8>(params.yAddr,
+                reinterpret_cast<AscendC::Reg::RegTensor<int8_t> &>(out0), VL_FOR_16F * INTERLEAVED_REG_FACTOR,
+                outputMask);
+        }
+    }
+
+    static __simd_vf__ inline void QuantizeFp4Vf(MxQuantizeVfParams params) {
+        constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
+        constexpr uint16_t ELEMENT_AFTER_REDUCE = static_cast<uint16_t>(asc_get_vf_len() / BLOCK_SIZE);
+        uint32_t remainingData = params.totalCount;
+        AscendC::Reg::MaskReg mask0;
+        AscendC::Reg::MaskReg mask1;
+        // Invalid lanes are discarded by the cast/store masks; multiplication is elementwise.
+        auto fullB16 = AscendC::Reg::CreateMask<bfloat16_t>();
+        AscendC::Reg::RegTensor<uint16_t> scale;
+        AscendC::Reg::RegTensor<bfloat16_t> value0;
+        AscendC::Reg::RegTensor<bfloat16_t> value1;
+        AscendC::Reg::RegTensor<DataTypeOut> fp4Value0;
+        AscendC::Reg::RegTensor<DataTypeOut> fp4Value1;
+        static constexpr AscendC::Reg::CastTrait CAST_FP4 = {AscendC::Reg::RegLayout::ZERO,
+            AscendC::Reg::SatMode::UNKNOWN, AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
+
+        for (uint16_t i = 0; i < params.loopCount; ++i) {
+            mask0 = AscendC::Reg::UpdateMask<bfloat16_t>(remainingData);
+            mask1 = AscendC::Reg::UpdateMask<bfloat16_t>(remainingData);
+            AscendC::Reg::LoadAlign<bfloat16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::LoadDist::DIST_DINTLV_B16>(
+                value0, value1, params.srcAddr, VL_FOR_16F * INTERLEAVED_REG_FACTOR);
+            AscendC::Reg::LoadAlign<uint16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::LoadDist::DIST_E2B_B16>(scale, params.reciprocalAddr, ELEMENT_AFTER_REDUCE);
+            AscendC::Reg::Mul(value0, value0, reinterpret_cast<AscendC::Reg::RegTensor<bfloat16_t> &>(scale), fullB16);
+            AscendC::Reg::Mul(value1, value1, reinterpret_cast<AscendC::Reg::RegTensor<bfloat16_t> &>(scale), fullB16);
+            AscendC::Reg::Interleave(value0, value1, value0, value1);
+            AscendC::Reg::Cast<DataTypeOut, bfloat16_t, CAST_FP4>(fp4Value0, value0, mask0);
+            AscendC::Reg::Cast<DataTypeOut, bfloat16_t, CAST_FP4>(fp4Value1, value1, mask1);
+            AscendC::Reg::StoreAlign<int8_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::StoreDist::DIST_PACK4_B32>(params.yAddr,
+                reinterpret_cast<AscendC::Reg::RegTensor<int8_t> &>(fp4Value0), OUT_ELE_NUM_ONE_BLK, mask0);
+            AscendC::Reg::StoreAlign<int8_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                AscendC::Reg::StoreDist::DIST_PACK4_B32>(params.yAddr,
+                reinterpret_cast<AscendC::Reg::RegTensor<int8_t> &>(fp4Value1), OUT_ELE_NUM_ONE_BLK, mask1);
+        }
+    }
+
+    static __simd_vf__ inline void TransScaleVf(MxTransScaleVfParams params) {
+        for (uint16_t row = 0; row < params.mSize; ++row) {
+            uint32_t elementCount = params.scaleBlockN;
+            AscendC::Reg::MaskReg mask = AscendC::Reg::UpdateMask<int8_t>(elementCount);
+            AscendC::Reg::RegTensor<int8_t> value;
+            AscendC::Reg::UnalignRegForLoad unalign;
+            __ubuf__ int8_t *rowSource = params.srcAddr + row * params.scaleBlockN;
+            AscendC::Reg::LoadUnAlignPre(unalign, rowSource);
+            AscendC::Reg::LoadUnAlign(value, unalign, rowSource);
+            __ubuf__ int8_t *rowDestination = params.dstAddr + row * AscendC::ONE_BLK_SIZE;
+            AscendC::Reg::StoreAlign<int8_t, AscendC::Reg::StoreDist::DIST_NORM_B8>(rowDestination, value, mask);
+        }
+    }
+
+    static __simd_vf__ inline void TransFp4OutVf(MxTransFp4OutVfParams params) {
+        for (uint16_t mIdx = 0; mIdx < params.mSize; ++mIdx) {
+            uint32_t elemNum = params.copyCount;
+            AscendC::Reg::MaskReg maskOutN = AscendC::Reg::UpdateMask<int8_t>(elemNum);
+            AscendC::Reg::RegTensor<int8_t> vreg0;
+            AscendC::Reg::UnalignRegForLoad u0;
+            __ubuf__ int8_t *srcUb = params.srcAddr + mIdx * params.srcRowStride;
+            AscendC::Reg::LoadUnAlignPre(u0, srcUb);
+            AscendC::Reg::LoadUnAlign(vreg0, u0, srcUb);
+            __ubuf__ int8_t *dstUb = params.dstAddr + mIdx * params.dstRowStride;
+            AscendC::Reg::StoreAlign<int8_t, AscendC::Reg::StoreDist::DIST_NORM_B8>(dstUb, vreg0, maskOutN);
+        }
+    }
+};
+
+} // namespace Blaze::Epilogue::RotateQuantTile
 
 namespace Blaze {
 namespace Epilogue {
@@ -41,10 +422,9 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
     static_assert(
         sizeof(DataTypeScale) == sizeof(int8_t), "BlockEpilogueRotateQuant requires one-byte MX scale storage.");
 
-    static_assert(AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value ||
-            AscendC::IsSameType<DataTypeOut, fp8_e4m3fn_t>::value ||
-            AscendC::IsSameType<DataTypeOut, fp8_e5m2_t>::value,
-        "BlockEpilogueRotateQuant only supports FP4-E2M1 / FP8-E4M3 / FP8-E5M2 output.");
+    static_assert(
+        AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value || AscendC::IsSameType<DataTypeOut, fp8_e4m3fn_t>::value,
+        "Expected FP4-E2M1 or FP8-E4M3 output.");
 
     using BlockShape = AscendC::Te::Shape<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>;
     using BlockCoord = AscendC::Te::Coord<int64_t, int64_t, int64_t, int64_t>;
@@ -54,13 +434,6 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
         GM_ADDR outGmAddr{nullptr};
         GM_ADDR scaleGmAddr{nullptr};
         AscendC::Te::Shape<int64_t, int64_t, int64_t, int64_t> problemShape{};
-        bfloat16_t alpha{0};
-        bool needClamp{false};
-        int64_t axis{0};
-        int64_t roundMode{0};
-        int64_t scaleAlg{0};
-        float dstTypeMax{0.0f};
-        float invDstTypeMax{0.0f};
     };
 
     __aicore__ inline BlockEpilogueRotateQuant() {}
@@ -192,10 +565,6 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
     }
 
   private:
-    static constexpr int64_t MODE_RINT = 4;
-    static constexpr int64_t MODE_ROUND = 0;
-    static constexpr int64_t MODE_FLOOR = 1;
-
     static constexpr int32_t GROUP_SIZE = 32;
     static constexpr int32_t MN_SIZE = 16 * 1024;
     static constexpr int32_t EMAX_SIZE = 512;
@@ -208,8 +577,6 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
     static constexpr uint32_t SCALE_UB_OFFSET = RECIPROCAL_UB_OFFSET + EMAX_SIZE * sizeof(uint16_t);
     static constexpr uint32_t SCALE_BLOCK_UB_OFFSET = SCALE_UB_OFFSET + EMAX_SIZE * sizeof(int8_t);
 
-    static constexpr float SIX_FLOAT = 6.0f;
-    static constexpr float SEVEN_FLOAT = 7.0f;
     static constexpr uint32_t SCALE_STORE_STRIDE = 32;
     static constexpr uint32_t MAX_K128_ROWS = MN_SIZE / 128;
     static constexpr uint32_t K128_SCALE_BLOCK_BYTES = MAX_K128_ROWS * SCALE_STORE_STRIDE;
@@ -227,16 +594,17 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
     static_assert(2 * PANEL_ROWS * PAIR_SCALE_BYTES <= K128_SCALE_BLOCK_BYTES);
     static_assert(PANEL_ROWS * SCALE_STORE_STRIDE <= K128_SCALE_BLOCK_BYTES);
 
-    static constexpr uint16_t FP4_E2M1_MAX_EXP = 0x0100;
-    static constexpr uint16_t FP8_E4M3_MAX_EXP = 0x0400;
-    static constexpr uint16_t FP8_E5M2_MAX_EXP = 0x0780;
-    static constexpr uint16_t ADD_VALUE_FOR_BF16_MAN1 = 0x003f;
-    static constexpr uint16_t ADD_VALUE_FOR_BF16_MAN2 = 0x001f;
-
     __aicore__ inline void InitGlobalBuffer(Params const &params);
     __aicore__ inline void InitProblemShape(const ProblemShape &problemShape);
-    __aicore__ inline void InitQuantParams(bfloat16_t alpha, bool needClamp, int64_t axis, int64_t roundMode,
-        int64_t scaleAlg, float dstTypeMax, float invDstTypeMax);
+    __aicore__ inline auto MakeByteLayout(int64_t rows, int64_t columns, int64_t rowPitch) {
+        auto shape = AscendC::Te::MakeShape(
+            AscendC::Te::MakeShape(AscendC::Te::_1{}, rows), AscendC::Te::MakeShape(AscendC::Te::_1{}, columns));
+        auto stride = AscendC::Te::MakeStride(AscendC::Te::MakeStride(AscendC::Te::_0{}, rowPitch),
+            AscendC::Te::MakeStride(AscendC::Te::_0{}, AscendC::Te::_1{}));
+        return AscendC::Te::MakePatternLayout<AscendC::Te::NDExtLayoutPtn, AscendC::Te::LayoutTraitDefault<int8_t>>(
+            shape, stride);
+    }
+
     __aicore__ inline void CopyUbToGm(__gm__ int8_t *dst, uint32_t srcUbOffset, uint16_t rows, uint32_t columns,
         uint32_t srcRowPitch, uint32_t dstRowPitch);
     __aicore__ inline void CopyOutputFromUbToGm(uint64_t offset, uint16_t blockCount, uint32_t dataSize,
@@ -252,6 +620,15 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
     static __simd_vf__ inline void PackPanelVf(
         __ubuf__ int8_t *y, __ubuf__ int8_t *scales, __ubuf__ int8_t *panelY, __ubuf__ int8_t *panelScale);
     __aicore__ inline void ClearScaleBlock(uint32_t blkM, uint32_t scaleBlockOffset = SCALE_BLOCK_UB_OFFSET);
+    static __simd_vf__ inline void ClearScaleBlockVf(__ubuf__ int8_t *dst, uint32_t count, uint16_t repeats) {
+        AscendC::Reg::RegTensor<int8_t> zeros;
+        auto fullMask = AscendC::Reg::CreateMask<int8_t, AscendC::Reg::MaskPattern::ALL>();
+        AscendC::Reg::Duplicate<int8_t, AscendC::Reg::MaskMergeMode::ZEROING>(zeros, int8_t{0}, fullMask);
+        for (uint16_t i = 0; i < repeats; ++i) {
+            auto mask = AscendC::Reg::UpdateMask<int8_t>(count);
+            AscendC::Reg::StoreAlign<int8_t>(dst + static_cast<uint32_t>(i) * AscendC::VECTOR_REG_WIDTH, zeros, mask);
+        }
+    }
     __aicore__ inline void ComputeTransLayout(uint16_t mSize, uint16_t scaleBlockN, uint32_t scaleBlockOffset);
     __aicore__ inline void TransFp4Output(uint16_t mSize, uint16_t kSize, uint32_t srcOffset, uint32_t dstOffset);
     __aicore__ inline void PadScale(
@@ -274,17 +651,6 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
     // ---- GM ----
     __gm__ int8_t *cGlobal_{nullptr};
     __gm__ int8_t *scaleGlobal_{nullptr};
-
-    // ---- Quant Params ----
-    bfloat16_t alpha_ = 0.0f;
-    bool needClamp_ = false;
-    int64_t axis_ = 0;
-    int64_t roundMode_ = 0;
-    int64_t scaleAlg_ = 0;
-    float dstTypeMax_ = 0.0f;
-    float invDstTypeMax_ = 0.0f;
-    uint16_t fpEmax_ = 0;
-    uint16_t addValueBits_ = 0;
 };
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
@@ -292,8 +658,6 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
     // 饱和模式由单指令设置生效
     InitGlobalBuffer(params);
     InitProblemShape(params.problemShape);
-    InitQuantParams(params.alpha, params.needClamp, params.axis, params.roundMode, params.scaleAlg, params.dstTypeMax,
-        params.invDstTypeMax);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
@@ -301,11 +665,12 @@ template <uint16_t SyncMode, bool paired>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::ProcessTile(
     const BlockShape &blockShape, const BlockCoord &blockCoord, bool releaseBeforeWriteback, uint16_t inputFreeFlag,
     uint32_t inputOffset, uint16_t outputSlot) {
-    const int64_t blkM = asc::te::get<Gemm::MNK_M>(blockShape) / (paired ? 2 : 1);
-    const int64_t groupWidth = asc::te::get<Gemm::MNK_K>(blockShape);
+    const int64_t blkM = AscendC::Te::Get<Gemm::MNK_M>(blockShape) / (paired ? 2 : 1);
+    const int64_t groupWidth = AscendC::Te::Get<Gemm::MNK_K>(blockShape);
     const int64_t k = (paired ? 2 : 1) * groupWidth;
-    const uint64_t firstRow = asc::te::get<Gemm::MNK_M>(blockCoord) + (paired ? AscendC::GetSubBlockIdx() * blkM : 0);
-    const uint64_t offset = firstRow * shape_.b + asc::te::get<Gemm::MNK_B>(blockCoord);
+    const uint64_t firstRow =
+        AscendC::Te::Get<Gemm::MNK_M>(blockCoord) + (paired ? AscendC::GetSubBlockIdx() * blkM : 0);
+    const uint64_t offset = firstRow * shape_.b + AscendC::Te::Get<Gemm::MNK_B>(blockCoord);
     uint32_t mnSize = blkM * k;
     uint64_t yOffset = offset * static_cast<uint64_t>(groupWidth);
     const uint32_t yUbOffset = outputSlot == 0 ? Y_UB_OFFSET : Y_PONG_OFFSET;
@@ -408,8 +773,8 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
         reinterpret_cast<__ubuf__ int8_t *>(SCALE_BLOCK_PONG_OFFSET));
     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(0);
     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(0);
-    const uint64_t row = asc::te::get<Gemm::MNK_M>(blockCoord) + AscendC::GetSubBlockIdx() * PANEL_ROWS;
-    const uint64_t group = asc::te::get<Gemm::MNK_B>(blockCoord) - pairColumn;
+    const uint64_t row = AscendC::Te::Get<Gemm::MNK_M>(blockCoord) + AscendC::GetSubBlockIdx() * PANEL_ROWS;
+    const uint64_t group = AscendC::Te::Get<Gemm::MNK_B>(blockCoord) - pairColumn;
     const uint64_t offset = row * shape_.n + group * (PANEL_COLUMNS / 4);
     CopyOutputFromUbToGm(offset, PANEL_ROWS, PANEL_COLUMNS, shape_.n, Y_PONG_OFFSET);
     CopyScaleFromUbToGm(offset / GROUP_SIZE, SCALE_BLOCK_PONG_OFFSET, PANEL_ROWS, PANEL_COLUMNS / GROUP_SIZE,
@@ -454,47 +819,21 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::InitProblemShape(
     const ProblemShape &problemShape) {
-    shape_.m = asc::te::get<Gemm::MNK_M>(problemShape);
-    shape_.n = asc::te::get<Gemm::MNK_N>(problemShape);
-    shape_.b = asc::te::get<Gemm::MNK_B>(problemShape);
-}
-
-template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
-__aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::InitQuantParams(
-    bfloat16_t alpha, bool needClamp, int64_t axis, int64_t roundMode, int64_t scaleAlg, float dstTypeMax,
-    float invDstTypeMax) {
-    alpha_ = alpha;
-    needClamp_ = needClamp;
-    axis_ = axis;
-    roundMode_ = roundMode;
-    scaleAlg_ = scaleAlg;
-    dstTypeMax_ = dstTypeMax;
-    invDstTypeMax_ = invDstTypeMax;
-
-    // 进位附加值规则统一为 gelu_tanh 语义（DYN 路径使用）
-    addValueBits_ = dstTypeMax_ == SEVEN_FLOAT ? ADD_VALUE_FOR_BF16_MAN2 : ADD_VALUE_FOR_BF16_MAN1;
-
-    if constexpr (AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value) {
-        fpEmax_ = FP4_E2M1_MAX_EXP;
-    } else if constexpr (AscendC::IsSameType<DataTypeOut, fp8_e4m3fn_t>::value) {
-        fpEmax_ = FP8_E4M3_MAX_EXP;
-        // FP8 时 host 强制 dstTypeMax=0（下刷的 invDstTypeMax 为 0），cuBLAS 路径按输出 dtype 取 1/dstTypeMax
-        invDstTypeMax_ = 1.0f / 448.0f;
-    } else if constexpr (AscendC::IsSameType<DataTypeOut, fp8_e5m2_t>::value) {
-        fpEmax_ = FP8_E5M2_MAX_EXP;
-        invDstTypeMax_ = 1.0f / 57344.0f;
-    }
+    shape_.m = AscendC::Te::Get<Gemm::MNK_M>(problemShape);
+    shape_.n = AscendC::Te::Get<Gemm::MNK_N>(problemShape);
+    shape_.b = AscendC::Te::Get<Gemm::MNK_B>(problemShape);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::CopyUbToGm(
     __gm__ int8_t *dst, uint32_t srcUbOffset, uint16_t rows, uint32_t columns, uint32_t srcRowPitch,
     uint32_t dstRowPitch) {
-    auto ubLayout = Gemm::MakeNDExtLayout<int8_t>(rows, columns, srcRowPitch);
-    auto gmLayout = Gemm::MakeNDExtLayout<int8_t>(rows, columns, dstRowPitch);
-    auto src = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(srcUbOffset), ubLayout);
-    auto output = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(dst), gmLayout);
-    asc::te::copy(asc::te::make_copy(asc::te::copy_ub_to_gm{}), output, src);
+    auto ubLayout = MakeByteLayout(rows, columns, srcRowPitch);
+    auto gmLayout = MakeByteLayout(rows, columns, dstRowPitch);
+    auto src =
+        AscendC::Te::MakeTensor(AscendC::Te::MakeMemPtr<AscendC::Te::Location::UB, int8_t>(srcUbOffset), ubLayout);
+    auto output = AscendC::Te::MakeTensor(AscendC::Te::MakeMemPtr<AscendC::Te::Location::GM>(dst), gmLayout);
+    AscendC::Te::Copy(AscendC::Te::MakeCopy(AscendC::Te::CopyUB2GM{}), output, src);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
@@ -547,99 +886,45 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::ComputeMxQuant(
     uint32_t totalDataInUB, uint32_t inputOffset, uint32_t yUbOffset, uint32_t scaleUbOffset, uint32_t scratch) {
     const uint32_t totalScale = Gemm::CeilDiv<uint32_t>(totalDataInUB, GROUP_SIZE);
-    auto dataLayout =
-        Gemm::MakeNDExtLayout<int8_t>(1, static_cast<int64_t>(totalDataInUB), static_cast<int64_t>(totalDataInUB));
-    auto scaleLayout =
-        Gemm::MakeNDExtLayout<int8_t>(1, static_cast<int64_t>(totalScale), static_cast<int64_t>(totalScale));
-    auto srcTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, bfloat16_t>(inputOffset), dataLayout);
-    auto quantYTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(yUbOffset), dataLayout);
-    auto limitTensor = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::ub, bfloat16_t>(scratch + LIMIT_UB_OFFSET - LIMIT_UB_OFFSET),
-        scaleLayout);
-    auto maxExpTensor = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::ub, uint16_t>(scratch + MAX_EXP_UB_OFFSET - LIMIT_UB_OFFSET),
-        scaleLayout);
-    auto yScaleTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(scaleUbOffset), scaleLayout);
-    auto reciprocalTensor = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::ub, uint16_t>(scratch + RECIPROCAL_UB_OFFSET - LIMIT_UB_OFFSET),
-        scaleLayout);
+    auto *src = reinterpret_cast<__ubuf__ bfloat16_t *>(inputOffset);
+    auto *output = reinterpret_cast<__ubuf__ int8_t *>(yUbOffset);
+    auto *maxExp = reinterpret_cast<__ubuf__ uint16_t *>(scratch + MAX_EXP_UB_OFFSET - LIMIT_UB_OFFSET);
+    auto *scale = reinterpret_cast<__ubuf__ uint16_t *>(scaleUbOffset);
+    auto *reciprocal = reinterpret_cast<__ubuf__ uint16_t *>(scratch + RECIPROCAL_UB_OFFSET - LIMIT_UB_OFFSET);
 
-    // MxQuantConfig 由 Init 阶段解析的普通成员在调用点组装（tile 类型不得出现在类作用域）
-    // zeroScaleOnZeroExp=false: rotate/gelu_tanh 阵营（sharedExp 判定，仅清零 reciprocal）
-    Tile::MxQuantConfig cfg{Tile::MxScaleAlg::OCP, fpEmax_, invDstTypeMax_, addValueBits_, false};
-    // The original RotateQuant only rounds subnormal scales up for FP8.
-    cfg.roundSubnormalScaleUp = !AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value;
-    if (scaleAlg_ == 1) { // per-channel cuBLAS（仅 FP8）
-        cfg.alg = Tile::MxScaleAlg::CUBLAS;
-    } else if (scaleAlg_ == 0) {
-        cfg.alg = Tile::MxScaleAlg::OCP;
-    } else if (dstTypeMax_ == SIX_FLOAT || dstTypeMax_ == SEVEN_FLOAT) {
-        cfg.alg = Tile::MxScaleAlg::DYN_DTYPE_RANGE;
-    } else { // FP4 cuBLAS: dstTypeMax in [6, 12], excluding 6 and 7; reciprocal comes from host.
-        cfg.alg = Tile::MxScaleAlg::CUBLAS;
-    }
-
-    Tile::MxQuant<DataTypeOut> mx;
-    if (needClamp_) {
-        // 钳位链路: limit = absMax * alpha；useExp: OCP 取 limit 指数字段，其余取 limit 全位
-        mx.GroupMaxExp(srcTensor, maxExpTensor, limitTensor, totalDataInUB, alpha_, scaleAlg_ == 0);
-    } else {
-        // useAbs: OCP 取指数字段，cuBLAS/Dyn 取绝对值位
-        mx.GroupMaxExp(srcTensor, maxExpTensor, totalDataInUB, scaleAlg_ != 0);
-    }
-    mx.GenScale(maxExpTensor, yScaleTensor, reciprocalTensor, cfg, totalScale);
-
-    Tile::MxQuantFp4RoundMode fp4RoundMode = Tile::MxQuantFp4RoundMode::RINT;
-    if (roundMode_ == MODE_FLOOR) {
-        fp4RoundMode = Tile::MxQuantFp4RoundMode::FLOOR;
-    } else if (roundMode_ == MODE_ROUND) {
-        fp4RoundMode = Tile::MxQuantFp4RoundMode::ROUND;
-    }
-    if (needClamp_) {
-        mx.Quantize(srcTensor, reciprocalTensor, limitTensor, quantYTensor, totalDataInUB, fp4RoundMode);
-    } else {
-        mx.Quantize(srcTensor, reciprocalTensor, quantYTensor, totalDataInUB, fp4RoundMode);
-    }
+    RotateQuantTile::MxQuant<DataTypeOut> mx;
+    mx.GroupMaxExp(src, maxExp, totalDataInUB);
+    mx.GenScale(maxExp, scale, reciprocal, totalScale);
+    mx.Quantize(src, reciprocal, output, totalDataInUB);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::ClearScaleBlock(
     uint32_t blkM, uint32_t scaleBlockOffset) {
-    uint32_t count = blkM * SCALE_STORE_STRIDE;
-    auto layout = Gemm::MakeNDExtLayout<int8_t>(1, count, count);
-    auto scaleBlock =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(scaleBlockOffset), layout);
-    Gemm::Tile::FillUb<int8_t>::FillWithValue(scaleBlock, 0);
+    const uint32_t count = blkM * SCALE_STORE_STRIDE;
+    if (count == 0) {
+        return;
+    }
+    const auto repeats = static_cast<uint16_t>(Gemm::CeilDiv<uint64_t>(count, AscendC::VECTOR_REG_WIDTH));
+    asc_vf_call<ClearScaleBlockVf>(reinterpret_cast<__ubuf__ int8_t *>(scaleBlockOffset), count, repeats);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::ComputeTransLayout(
     uint16_t mSize, uint16_t scaleBlockN, uint32_t scaleBlockOffset) {
     // scale 布局: (M, scaleBlockN) -> (M, 32B 行块)，供 MTE 按行距 SCALE_STORE_STRIDE 搬运
-    auto srcLayout = Gemm::MakeNDExtLayout<int8_t>(
-        static_cast<int64_t>(mSize), static_cast<int64_t>(scaleBlockN), static_cast<int64_t>(scaleBlockN));
-    auto srcTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(SCALE_UB_OFFSET), srcLayout);
-    auto dstLayout = Gemm::MakeNDExtLayout<int8_t>(static_cast<int64_t>(mSize),
-        static_cast<int64_t>(AscendC::ONE_BLK_SIZE), static_cast<int64_t>(AscendC::ONE_BLK_SIZE));
-    auto dstTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(scaleBlockOffset), dstLayout);
-    Tile::MxQuant<DataTypeOut> mx;
-    mx.TransScaleLayout(srcTensor, dstTensor, mSize, scaleBlockN);
+    auto *src = reinterpret_cast<__ubuf__ int8_t *>(SCALE_UB_OFFSET);
+    auto *dst = reinterpret_cast<__ubuf__ int8_t *>(scaleBlockOffset);
+    RotateQuantTile::MxQuant<DataTypeOut> mx;
+    mx.TransScaleLayout(src, dst, mSize, scaleBlockN);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::TransFp4Output(
     uint16_t mSize, uint16_t kSize, uint32_t srcOffset, uint32_t dstOffset) {
-    uint32_t packedBytes = kSize / 2;
-    auto srcLayout = Gemm::MakeNDExtLayout<int8_t>(mSize, packedBytes, Gemm::Align16(packedBytes));
-    auto dstLayout = Gemm::MakeNDExtLayout<int8_t>(mSize, packedBytes, Gemm::Align32(packedBytes));
-    auto src = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(srcOffset), srcLayout);
-    auto dst = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(dstOffset), dstLayout);
-    Tile::MxQuant<DataTypeOut> mx;
+    auto *src = reinterpret_cast<__ubuf__ int8_t *>(srcOffset);
+    auto *dst = reinterpret_cast<__ubuf__ int8_t *>(dstOffset);
+    RotateQuantTile::MxQuant<DataTypeOut> mx;
     mx.TransFp4OutLayout(src, dst, mSize, kSize);
 }
 
@@ -649,13 +934,14 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
     if ASCEND_IS_AIC {
         return;
     }
-    auto srcLayout = Gemm::MakeNDExtLayout<int8_t>(1, blkM, blkM);
-    auto dstLayout = Gemm::MakeNDExtLayout<int8_t>(1, blkM * SCALE_STORE_STRIDE, blkM * SCALE_STORE_STRIDE);
-    auto src = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(SCALE_UB_OFFSET), srcLayout);
-    auto dst =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int8_t>(SCALE_BLOCK_UB_OFFSET), dstLayout);
-    asc_vf_call<PadScaleVf>(reinterpret_cast<__ubuf__ int8_t *>(src.data().get()),
-        reinterpret_cast<__ubuf__ int8_t *>(dst.data().get()), nKRatio, firstNum, lastNum, rowLoopNum);
+    auto srcLayout = MakeByteLayout(1, blkM, blkM);
+    auto dstLayout = MakeByteLayout(1, blkM * SCALE_STORE_STRIDE, blkM * SCALE_STORE_STRIDE);
+    auto src =
+        AscendC::Te::MakeTensor(AscendC::Te::MakeMemPtr<AscendC::Te::Location::UB, int8_t>(SCALE_UB_OFFSET), srcLayout);
+    auto dst = AscendC::Te::MakeTensor(
+        AscendC::Te::MakeMemPtr<AscendC::Te::Location::UB, int8_t>(SCALE_BLOCK_UB_OFFSET), dstLayout);
+    asc_vf_call<PadScaleVf>(reinterpret_cast<__ubuf__ int8_t *>(src.Data().Get()),
+        reinterpret_cast<__ubuf__ int8_t *>(dst.Data().Get()), nKRatio, firstNum, lastNum, rowLoopNum);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
