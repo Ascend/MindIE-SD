@@ -128,11 +128,13 @@ def _eagle_quant_batch_matmul_swiglu_vae_fake(
     output_dtype = torch.float16 if output_dtype is None else output_dtype
     torch._check(bias is not None)
     torch._check(output_dtype == torch.float16 and bias.dtype == torch.float32)
-    torch._check(bias.dim() == 1 and bias.numel() == x2.shape[-2 if transpose_x2 else -1])
-    torch._check(bias.is_contiguous() and bias.device == x1.device)
-    return _eagle_quant_batch_matmul_swiglu_fake(
+    output = _eagle_quant_batch_matmul_swiglu_fake(
         x1, x2, scale, offset, None, pertoken_scale, output_dtype, transpose_x1, transpose_x2, group_size
     )
+
+    torch._check(bias.dim() == 1 and bias.numel() == x2.shape[-2 if transpose_x2 else -1])
+    torch._check(bias.is_contiguous() and bias.device == x1.device)
+    return output
 
 
 def eagle_indexed_gate_norm_modulate(

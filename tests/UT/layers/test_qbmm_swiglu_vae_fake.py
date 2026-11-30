@@ -42,6 +42,8 @@ def test_vae_fake_output():
         {"offset": torch.zeros(64)},
         {"pertoken_scale": None},
         {"group_size": 1},
+        {"x1": torch.empty(33, dtype=torch.int8)},
+        {"x2": torch.empty(64, dtype=torch.int8)},
     ],
 )
 def test_vae_fake_rejects_invalid_contract(replacement):
