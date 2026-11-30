@@ -9,10 +9,10 @@ The FA (Flash Attention) series interfaces provide Ascend-optimized attention co
 
 | Interface Name | Type | Description |
 |--------|------|----------|
-| `attention_forward` | Function | Standard attention forward computation, supports automatic operator tuning |
-| `block_causal_attention` | Function | Self-attention with bidirectional spans in a causal sequence |
-| `attention_forward_varlen` | Function | Variable-length sequence attention forward computation |
-| `sparse_attention` | Function | Sparse attention forward computation, supports rf_v2 / ada_bsa sparse strategies |
+| attention_forward | Function | Standard attention forward computation, supports automatic operator tuning |
+| block_causal_attention | Function | Self-attention with bidirectional spans in a causal sequence |
+| attention_forward_varlen | Function | Variable-length sequence attention forward computation |
+| sparse_attention | Function | Sparse attention forward computation, supports rf_v2 / ada_bsa sparse strategies |
 
 ### attention_forward
 
@@ -39,16 +39,16 @@ attention_forward(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `query` | `torch.Tensor` | Yes | - | Query tensor, 4D, layout `[B,S,N,D]` or `[B,N,S,D]` |
-| `key` | `torch.Tensor` | Yes | - | Key tensor, 4D, same layout as `query` |
-| `value` | `torch.Tensor` | Yes | - | Value tensor, 4D, same layout as `query` |
-| `attn_mask` | `torch.Tensor` | No | `None` | Attention mask |
-| `scale` | `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
-| `fused` | `bool` | No | `True` | Whether to use fused operator, falls back to native computation when `False` |
-| `head_first` | `bool` | No | `False` | Whether the head dimension precedes the sequence dimension. `True` means `[B,N,S,D]`, `False` means `[B,S,N,D]` |
-| `kwargs.opt_mode` | `str` | No | `"runtime"` | Operator scheduling mode, supports `"runtime"`, `"static"`, `"manual"` |
-| `kwargs.op_type` | `str` | No | `"fused_attn_score"` | Operator type, only effective when `opt_mode="manual"`. Supports `"prompt_flash_attn"`, `"fused_attn_score"`, `"ascend_laser_attention"` |
-| `kwargs.layout` | `str` | No | `"BNSD"` | Operator layout, only effective when `opt_mode="manual"`. Supports `"BNSD"`, `"BSND"`, `"BSH"` |
+|query| `torch.Tensor` | Yes | - | Query tensor, 4D, layout `[B,S,N,D]` or `[B,N,S,D]` |
+|key| `torch.Tensor` | Yes | - | Key tensor, 4D, same layout as `query` |
+|value| `torch.Tensor` | Yes | - | Value tensor, 4D, same layout as `query` |
+|attn_mask| `torch.Tensor` | No | `None` | Attention mask |
+|scale| `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
+|fused| `bool` | No | `True` | Whether to use fused operator, falls back to native computation when `False` |
+|head_first| `bool` | No | `False` | Whether the head dimension precedes the sequence dimension. `True` means `[B,N,S,D]`, `False` means `[B,S,N,D]` |
+|kwargs.opt_mode| `str` | No | `"runtime"` | Operator scheduling mode, supports `"runtime"`, `"static"`, `"manual"` |
+|kwargs.op_type| `str` | No | `"fused_attn_score"` | Operator type, only effective when `opt_mode="manual"`. Supports `"prompt_flash_attn"`, `"fused_attn_score"`, `"ascend_laser_attention"` |
+|kwargs.layout| `str` | No | `"BNSD"` | Operator layout, only effective when `opt_mode="manual"`. Supports `"BNSD"`, `"BSND"`, `"BSH"` |
 
 #### Return Value
 
@@ -95,7 +95,7 @@ with torch.inference_mode():
     out = block_causal_attention(query, key, value, spans=spans, backend="flex")
 ```
 
-In eager inference on A5, auto considers Flex at **28,000 tokens or more and at least eight piecewise calls**. Each span and each nonempty causal gap counts as one call, including the leading and trailing gaps. The thresholds were calibrated on 950PR with BF16. Flex supports FP16 and BF16 with head dimension 128. Auto uses piecewise when these conditions are unmet or a matching packaged executor is unavailable. Forcing Flex bypasses the performance thresholds and raises for unsupported inputs or a missing executor. Flex loads precompiled kernels during inference. Kernel execution errors propagate to the caller.
+In eager inference on 950PR&950DT products, auto considers Flex at **28,000 tokens or more and at least eight piecewise calls**. Each span and each nonempty causal gap counts as one call, including the leading and trailing gaps. The thresholds were calibrated on 950PR with BF16. Flex supports FP16 and BF16 with head dimension 128. Auto uses piecewise when these conditions are unmet or a matching packaged executor is unavailable. Forcing Flex bypasses the performance thresholds and raises for unsupported inputs or a missing executor. Flex loads precompiled kernels during inference. Kernel execution errors propagate to the caller.
 
 ### attention_forward_varlen
 
@@ -130,22 +130,22 @@ attention_forward_varlen(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `q` | `torch.Tensor` | Yes | - | Query tensor, 3D, layout `[T, N, D]` (T is the total number of tokens across all sequences) |
-| `k` | `torch.Tensor` | Yes | - | Key tensor, 3D, layout `[T, N, D]` |
-| `v` | `torch.Tensor` | Yes | - | Value tensor, 3D, layout `[T, N, D]` |
-| `cu_seqlens_q` | `torch.Tensor` | Yes | - | Cumulative lengths of query sequences, 1D tensor, shape `(batch_size + 1,)`, dtype `torch.int32` |
-| `cu_seqlens_k` | `torch.Tensor` | Yes | - | Cumulative lengths of key sequences, 1D tensor, shape `(batch_size + 1,)`, dtype `torch.int32` |
-| `max_seqlen_q` | `int` | No | `None` | Reserved parameter |
-| `max_seqlen_k` | `int` | No | `None` | Reserved parameter |
-| `dropout_p` | `float` | No | `0.0` | Dropout probability, currently only supports `0.0` |
-| `softmax_scale` | `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
-| `causal` | `bool` | No | `False` | Whether to use causal attention mask |
-| `window_size` | `int` | No | `None` | Reserved parameter |
-| `softcap` | `float` | No | `None` | Reserved parameter |
-| `alibi_slopes` | `torch.Tensor` | No | `None` | Reserved parameter |
-| `deterministic` | `bool` | No | `None` | Reserved parameter |
-| `return_attn_probs` | `bool` | No | `None` | Reserved parameter |
-| `block_table` | `torch.Tensor` | No | `None` | Reserved parameter |
+|q| `torch.Tensor` | Yes | - | Query tensor, 3D, layout `[T, N, D]` (T is the total number of tokens across all sequences) |
+|k| `torch.Tensor` | Yes | - | Key tensor, 3D, layout `[T, N, D]` |
+|v| `torch.Tensor` | Yes | - | Value tensor, 3D, layout `[T, N, D]` |
+|cu_seqlens_q| `torch.Tensor` | Yes | - | Cumulative lengths of query sequences, 1D tensor, shape `(batch_size + 1,)`, dtype `torch.int32` |
+|cu_seqlens_k| `torch.Tensor` | Yes | - | Cumulative lengths of key sequences, 1D tensor, shape `(batch_size + 1,)`, dtype `torch.int32` |
+|max_seqlen_q| `int` | No | `None` | Reserved parameter |
+|max_seqlen_k| `int` | No | `None` | Reserved parameter |
+|dropout_p| `float` | No | `0.0` | Dropout probability, currently only supports `0.0` |
+|softmax_scale| `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
+|causal| `bool` | No | `False` | Whether to use causal attention mask |
+|window_size| `int` | No | `None` | Reserved parameter |
+|softcap| `float` | No | `None` | Reserved parameter |
+|alibi_slopes| `torch.Tensor` | No | `None` | Reserved parameter |
+|deterministic| `bool` | No | `None` | Reserved parameter |
+|return_attn_probs| `bool` | No | `None` | Reserved parameter |
+|block_table| `torch.Tensor` | No | `None` | Reserved parameter |
 
 #### Return Value
 
@@ -207,25 +207,25 @@ sparse_attention(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `q` | `torch.Tensor` | Yes | - | Query tensor, 4D, layout determined by `input_layout` |
-| `k` | `torch.Tensor` | Yes | - | Key tensor, 4D, layout determined by `input_layout` |
-| `v` | `torch.Tensor` | Yes | - | Value tensor, 4D, layout determined by `input_layout` |
-| `attn_mask` | `torch.Tensor` | No | `None` | Attention mask, reserved parameter |
-| `scale` | `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
-| `is_causal` | `bool` | No | `False` | Whether to use causal attention mask |
-| `head_num` | `int` | No | `1` | Number of attention heads |
-| `input_layout` | `str` | No | `"BNSD"` | Tensor layout, supports `"BNSD"` or `"BSND"` |
-| `inner_precise` | `int` | No | `0` | Computation precision mode, `0` for high precision, `1` for high performance. On 950PR&950DT products, `sparse_type="rf_v3"` requires `4` (enforced at the entry) |
-| `sparse_type` | `str` | No | `None` | Sparse type, supports `None`, `"rf_v2"`, `"rf_v3"`, `"ada_bsa"` |
-| `txt_len` | `int` | No | `0` | Text sequence length, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
-| `block_size` | `int` | No | `128` | Block size, currently only supports `128` |
-| `latent_shape_q` | `list` | No | `None` | Latent space shape of query `[t, h, w]`, `t*h*w = qseqlen`, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
-| `latent_shape_k` | `list` | No | `None` | Latent space shape of key `[t, h, w]`, `t*h*w = kseqlen`, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
-| `keep_sink` | `bool` | No | `True` | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
-| `keep_recent` | `bool` | No | `True` | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
-| `cdf_threshold` | `float` | No | `1.0` | CDF threshold, only effective when `sparse_type="ada_bsa"` |
-| `sparsity` | `float` | No | `0.0` | Sparsity ratio, range `[0, 1]`, `0` means no sparse algorithm is used |
-| `precision` | `str` | No | `"bf16"` | Kernel precision mode for `sparse_type="rf_v3"`: `"bf16"` (default) no quantization, pure BF16 sparse attention; `"mix"` EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8); `"fp8"` BSA FP8 path (Hadamard rotation + full FP8 block quantization) |
+|q| `torch.Tensor` | Yes | - | Query tensor, 4D, layout determined by `input_layout` |
+|k| `torch.Tensor` | Yes | - | Key tensor, 4D, layout determined by `input_layout` |
+|v| `torch.Tensor` | Yes | - | Value tensor, 4D, layout determined by `input_layout` |
+|attn_mask| `torch.Tensor` | No | `None` | Attention mask, reserved parameter |
+|scale| `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
+|is_causal| `bool` | No | `False` | Whether to use causal attention mask |
+|head_num| `int` | No | `1` | Number of attention heads |
+|input_layout| `str` | No | `"BNSD"` | Tensor layout, supports `"BNSD"` or `"BSND"` |
+|inner_precise| `int` | No | `0` | Computation precision mode, `0` for high precision, `1` for high performance. On 950PR&950DT products, `sparse_type="rf_v3"` requires `4` (enforced at the entry) |
+|sparse_type| `str` | No | `None` | Sparse type, supports `None`, `"rf_v2"`, `"rf_v3"`, `"ada_bsa"` |
+|txt_len| `int` | No | `0` | Text sequence length, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
+|block_size| `int` | No | `128` | Block size, currently only supports `128` |
+|latent_shape_q| `list` | No | `None` | Latent space shape of query `[t, h, w]`, `t*h*w = qseqlen`, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
+|latent_shape_k| `list` | No | `None` | Latent space shape of key `[t, h, w]`, `t*h*w = kseqlen`, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
+|keep_sink| `bool` | No | `True` | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
+|keep_recent| `bool` | No | `True` | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
+|cdf_threshold| `float` | No | `1.0` | CDF threshold, only effective when `sparse_type="ada_bsa"` |
+|sparsity| `float` | No | `0.0` | Sparsity ratio, range `[0, 1]`, `0` means no sparse algorithm is used |
+|precision| `str` | No | `"bf16"` | Kernel precision mode for `sparse_type="rf_v3"`: `"bf16"` (default) no quantization, pure BF16 sparse attention; `"mix"` EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8); `"fp8"` BSA FP8 path (Hadamard rotation + full FP8 block quantization) |
 
 #### Return Value
 
@@ -256,19 +256,19 @@ The fused operator series interfaces provide Ascend high-performance fused opera
 
 | Interface Name | Type | Description |
 |--------|------|----------|
-| `rotary_position_embedding` | Function | Rotary Position Embedding (RoPE) fused operator |
-| `apply_rotary_pos_emb` | Function | Fused, in-place RoPE for query and key via PTA |
-| `add_layer_norm` | Function | Fused residual Add and LayerNorm operator |
-| `add_rms_norm` | Function | Fused residual Add and RMSNorm operator |
-| `RMSNorm` | Class | RMS normalization fused operator |
-| `group_norm_silu` | Function | Fused GroupNorm and SiLU operator |
-| `fast_layernorm` | Function | High-performance LayerNorm fused operator |
-| `layernorm_scale_shift` | Function | Adaptive LayerNorm (AdaLayerNorm) fused operator |
-| `rms_norm_indexed_scale_shift_dynamic_mx_quant` | Function | Fused RMSNorm, indexed AdaLN affine and dynamic MX quantization operator |
-| `indexed_gate_rms_norm_scale_shift_dynamic_mx_quant` | Function | Fused indexed gate residual RMSNorm, indexed AdaLN affine and dynamic MX quantization operator |
-| `split_qkv_norm_rope_concat` | Function | Fused Split QKV, Q/K RMSNorm, partial RoPE, and optional V copy |
-| `get_activation_layer` | Function | Get activation function instance (with NPU-accelerated versions) |
-| `transpose_dynamic_quant` | Function | Transpose + dynamic quantization fused operator (FP8 output, configurable quant axis) |
+| rotary_position_embedding | Function | Rotary Position Embedding (RoPE) fused operator |
+| apply_rotary_pos_emb | Function | Fused, in-place RoPE for query and key via PTA |
+| add_layer_norm | Function | Fused residual Add and LayerNorm operator |
+| add_rms_norm | Function | Fused residual Add and RMSNorm operator |
+| RMSNorm | Class | RMS normalization fused operator |
+| group_norm_silu | Function | Fused GroupNorm and SiLU operator |
+| fast_layernorm | Function | High-performance LayerNorm fused operator |
+| layernorm_scale_shift | Function | Adaptive LayerNorm (AdaLayerNorm) fused operator |
+| rms_norm_indexed_scale_shift_dynamic_mx_quant | Function | Fused RMSNorm, indexed AdaLN affine and dynamic MX quantization operator |
+| indexed_gate_rms_norm_scale_shift_dynamic_mx_quant | Function | Fused indexed gate residual RMSNorm, indexed AdaLN affine and dynamic MX quantization operator |
+| split_qkv_norm_rope_concat | Function | Fused Split QKV, Q/K RMSNorm, partial RoPE, and optional V copy |
+| get_activation_layer | Function | Get activation function instance (with NPU-accelerated versions) |
+| transpose_dynamic_quant | Function | Transpose + dynamic quantization fused operator (FP8 output, configurable quant axis) |
 
 ### rotary_position_embedding
 
@@ -292,13 +292,13 @@ rotary_position_embedding(
 #### Parameter Description
 
 | Parameter | Type | Required | Default | Description |
-|------|------|------|--------|------|
-| `x` | `torch.Tensor` | Yes | - | Query or key tensor, 4D, supports layouts `[B,N,S,D]`, `[B,S,N,D]`, `[S,B,N,D]` |
-| `cos` | `torch.Tensor` | Yes | - | Precomputed cosine frequency tensor, 2D `[S,D]` or 4D `[1,1,S,D]`/`[1,S,1,D]`/`[S,1,1,D]` |
-| `sin` | `torch.Tensor` | Yes | - | Precomputed sine frequency tensor, dimensions match `cos` |
-| `rotated_mode` | `str` | No | `"rotated_half"` | Rotation mode: `"rotated_half"` for half rotation, `"rotated_interleaved"` for interleaved rotation |
-| `head_first` | `bool` | No | `False` | Whether the head dimension precedes the sequence dimension |
-| `fused` | `bool` | No | `True` | Whether to use fused operator |
+| ------|------|------|--------|------|
+| x| `torch.Tensor` | Yes | - | Query or key tensor, 4D, supports layouts `[B,N,S,D]`, `[B,S,N,D]`, and `[S,B,N,D]` |
+|cos| `torch.Tensor` | Yes | - | Precomputed cosine frequency tensor, 2D `[S,D]` or 4D `[1,1,S,D]`/`[1,S,1,D]`/`[S,1,1,D]` |
+|sin| `torch.Tensor` | Yes | - | Precomputed sine frequency tensor, dimensions match `cos` |
+|rotated_mode| `str` | No | `"rotated_half"` | Rotation mode: `"rotated_half"` for half rotation, `"rotated_interleaved"` for interleaved rotation |
+|head_first| `bool` | No | `False` | Whether the head dimension precedes the sequence dimension |
+|fused| `bool` | No | `True` | Whether to use fused operator |
 
 #### Return Value
 
@@ -320,11 +320,11 @@ out = rotary_position_embedding(x, cos, sin, rotated_mode="rotated_half", head_f
 #### Rotation Mode Description
 
 - **rotated_half**: Suitable for models like OpenSoraPlan, Stable Audio, etc. Splits `x` into front and back halves for rotation.
-- **rotated_interleaved**: Suitable for models like HunyuanDiT, OpenSora, Flux, CogVideox, etc. Rotates `x` by interleaving adjacent elements.
+- **rotated_interleaved**: Suitable for models like HunyuanDiT, OpenSora, Flux, CogVideoX, etc. Rotates `x` by interleaving adjacent elements.
 
 ### apply_rotary_pos_emb
 
-Applies RoPE to query and key together, updating both tensors in place. This API directly wraps `torch_npu.npu_apply_rotary_pos_emb`; it does not register a separate MindIE-SD C++ operator.
+Applies RoPE to query and key together, updating both tensors in place. This API directly wraps `torch_npu.npu_apply_rotary_pos_emb`; it does not register a separate MindIE SD C++ operator.
 
 ```python
 from mindiesd import apply_rotary_pos_emb
@@ -346,25 +346,25 @@ apply_rotary_pos_emb(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `query` | `torch.Tensor` | Yes | - | NPU query tensor, overwritten in place |
-| `key` | `torch.Tensor` | Yes | - | NPU key tensor, overwritten in place; its head count may differ from query |
-| `cos` | `torch.Tensor` | Yes | - | NPU cosine cache with a shape compatible with the selected layout |
-| `sin` | `torch.Tensor` | Yes | - | NPU sine cache with the same shape and dtype as `cos` |
-| `layout` | `str` | No | `"BSND"` | One of `BSND`, `SBND`, `BNSD`, `TND`; availability depends on the device and backend |
-| `rotary_mode` | `str` | No | `"half"` | One of `half`, `interleave`, `quarter`; availability depends on the device and backend |
+|query| `torch.Tensor` | Yes | - | NPU query tensor, overwritten in place |
+|key| `torch.Tensor` | Yes | - | NPU key tensor, overwritten in place; its head count may differ from query |
+|cos| `torch.Tensor` | Yes | - | NPU cosine cache with a shape compatible with the selected layout |
+|sin| `torch.Tensor` | Yes | - | NPU sine cache with the same shape and dtype as `cos` |
+|layout| `str` | No | `"BSND"` | One of `BSND`, `SBND`, `BNSD`, `TND`; availability depends on the device and backend |
+|rotary_mode| `str` | No | `"half"` | One of `half`, `interleave`, `quarter`; availability depends on the device and backend |
 
-Use tensors on the same NPU with the same dtype. Supported floating-point types depend on the device and backend; see the constraints below. The wrapper explicitly passes `layout` to PTA: its default is `BSND`, not PTA's `BSH`. This wrapper does not accept `BSH`.
+Use tensors on the same NPU with the same dtype. Supported floating-point types depend on the device and backend; see the constraints below. The wrapper explicitly passes `layout` to TorchNPU: its default is `BSND`, not TorchNPU's `BSH`. This wrapper does not accept `BSH`.
 
 `B` is batch size, `S` is sequence length, `Nq`/`Nk` are query/key head counts, `D` is the dimension of each head (not the total hidden size), and `T` is the token count in packed layout. Query and key share all dimensions except the head count. Non-broadcast cache shapes are:
 
 | Layout | Query shape | Key shape | `cos` / `sin` shape |
 |------|------|------|------|
-| `BSND` | `[B,S,Nq,D]` | `[B,S,Nk,D]` | `[B,S,1,D]` |
-| `SBND` | `[S,B,Nq,D]` | `[S,B,Nk,D]` | `[S,B,1,D]` |
-| `BNSD` | `[B,Nq,S,D]` | `[B,Nk,S,D]` | `[B,1,S,D]` |
-| `TND` | `[T,Nq,D]` | `[T,Nk,D]` | `[T,1,D]` |
+|BSND| `[B,S,Nq,D]` | `[B,S,Nk,D]` | `[B,S,1,D]` |
+|SBND| `[S,B,Nq,D]` | `[S,B,Nk,D]` | `[S,B,1,D]` |
+|BNSD| `[B,Nq,S,D]` | `[B,Nk,S,D]` | `[B,1,S,D]` |
+|TND| `[T,Nq,D]` | `[T,Nk,D]` | `[T,1,D]` |
 
-The cache head dimension is 1 and is broadcast over attention heads. On Ascend 950, its batch dimension may also be 1; on A2/A3 it must match the input batch size. Unlike `rotary_position_embedding`, this wrapper does not reshape a 2D `[S,D]` cache automatically.
+The cache head dimension is 1 and is broadcast over attention heads. On 950PR&950DT products, its batch dimension may also be 1; on Atlas 800I A2 inference server / Atlas 800I A3 SuperPoD server, it must match the input batch size. Unlike `rotary_position_embedding`, this wrapper does not reshape a 2D `[S,D]` cache automatically.
 
 #### Rotation Modes
 
@@ -384,18 +384,18 @@ For each of query and key, the computation is `x * cos + rotate(x) * sin`. The f
 
 #### Device and Version Constraints
 
-This is an **NPU-only API**. It has no `fused` switch and no CPU/reference fallback. The installed `torch_npu` must provide `npu_apply_rotary_pos_emb`; otherwise the wrapper raises `RuntimeError` with an upgrade hint. Invalid layout/mode names raise `ParametersInvalid`; tensor and device-specific restrictions are checked by PTA/CANN.
+This is an **NPU-only API**. It has no `fused` switch and no CPU/reference fallback. The installed `torch_npu` must provide `npu_apply_rotary_pos_emb`; otherwise the wrapper raises `RuntimeError` with an upgrade hint. Invalid layout/mode names raise `ParametersInvalid`; tensor and device-specific restrictions are checked by TorchNPU/CANN.
 
-The following summarizes the [CANN ApplyRotaryPosEmbV2 constraints](https://gitcode.com/cann/ops-transformer/blob/master/posembedding/apply_rotary_pos_emb/docs/aclnnApplyRotaryPosEmbV2.md) for A2/A3 and 950. These are backend capabilities, not a guarantee that every PTA/CANN release exposes every combination.
+The following summarizes the [CANN ApplyRotaryPosEmbV2 constraints](https://gitcode.com/cann/ops-transformer/blob/master/posembedding/apply_rotary_pos_emb/docs/aclnnApplyRotaryPosEmbV2.md) for Atlas 800I A2 inference server / Atlas 800I A3 SuperPoD server and 950PR&950DT products. These are backend capabilities, not a guarantee that every TorchNPU/CANN release exposes every combination.
 
 | Product | Layouts | Rotation modes | Head dimension `D` | Data types |
 |------|------|------|------|------|
-| Atlas A2/A3 training and inference series | `BSND`, `TND` | `half` | 64 or 128 | `float16`, `bfloat16`, `float32` |
-| Ascend 950PR / 950DT | `BSND`, `SBND`, `BNSD`, `TND` | `half`, `interleave`, `quarter` | At most 1024; subject to mode and backend restrictions | `float16`, `bfloat16`, `float32` |
+| Atlas 800I A2 inference server / Atlas 800I A3 SuperPoD server | `BSND`, `TND` | `half` | 64 or 128 | `float16`, `bfloat16`, `float32` |
+| 950PR&950DT products | `BSND`, `SBND`, `BNSD`, `TND` | `half`, `interleave`, `quarter` | At most 1024; subject to mode and backend restrictions | `float16`, `bfloat16`, `float32` |
 
-Atlas 200I/500 A2 inference products are not included in the A2/A3 row; the cited CANN interface does not support them. For other products and release-specific limits, consult the [PTA API documentation](https://gitcode.com/Ascend/op-plugin/blob/master/docs/zh/custom_APIs/torch_npu/torch_npu-apply_rotary_pos_emb.md) and the CANN documentation matching the installed versions. Accepting a layout/mode in the Python wrapper does not bypass these restrictions.
+Atlas 200I/500 A2 inference products are not included in the Atlas 800I A2 inference server / Atlas 800I A3 SuperPoD server row; the cited CANN interface does not support them. For other products and release-specific limits, consult the [TorchNPU API documentation](https://gitcode.com/Ascend/op-plugin/blob/master/docs/en/custom_APIs/torch_npu/torch_npu-apply_rotary_pos_emb.md) and the CANN documentation matching the installed versions. Accepting a layout/mode in the Python wrapper does not bypass these restrictions.
 
-The current RoPE regression cases were verified on Ascend 950PR with `torch-npu 2.9.0.post4` and CANN 9.1. This does not establish coverage of every device, version, head dimension or layout/mode/dtype combination.
+The current RoPE regression cases were verified on 950PR with `TorchNPU 2.9.0.post4` and CANN 9.1. This does not establish coverage of every device, version, head dimension or layout/mode/dtype combination.
 
 #### Comparison with rotary_position_embedding
 
@@ -403,7 +403,7 @@ The current RoPE regression cases were verified on Ascend 950PR with `torch-npu 
 |------|------|------|
 | Inputs and outputs | One `x`, one result tensor | Query and key together, two result tensors |
 | Input mutation | Returns a new result without overwriting `x` | Overwrites query/key; outputs share input storage |
-| PTA fused API | `torch_npu.npu_rotary_mul` | `torch_npu.npu_apply_rotary_pos_emb` |
+| TorchNPU fused API | `torch_npu.npu_rotary_mul` | `torch_npu.npu_apply_rotary_pos_emb` |
 | Mode argument | `rotated_mode`: `rotated_half`, `rotated_interleaved` | `rotary_mode`: `half`, `interleave`, `quarter` |
 | Layout handling | 4D input with `head_first`; reshapes supported 2D caches | Explicit `layout`, including 3D `TND`; no automatic cache reshape |
 | Reference path | Available with `fused=False` | Not available; NPU only |
@@ -440,14 +440,14 @@ Q/K/V are 4D tensors with matching B/N/D and matching K/V sequence lengths; D mu
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `input_layout` | `"BSND"` | Shared Q/K/V and encoder input layout: BSND or BNSD |
-| `output_layout` | `"BSND"` | Layout of the first three outputs: BSND or BNSD |
-| `norm_type` | `0` | 0: none; 1: LayerNorm; 2: affine LayerNorm; 3: RMSNorm; 4: affine RMSNorm |
-| `norm_added_type` | `0` | Encoder Q/K norm type; same values as `norm_type` |
-| `rope_type` | `0` | 0: none; 1: interleaved channel pairs; 2: half-split pairs |
-| `concat_order` | `0` | 0: main before encoder; 1: main after encoder |
-| `eps` | `1e-5` | Positive finite epsilon |
-| `is_training` | `False` | Whether to write applicable norm statistics |
+|input_layout| `"BSND"` | Shared Q/K/V and encoder input layout: BSND or BNSD |
+|output_layout| `"BSND"` | Layout of the first three outputs: BSND or BNSD |
+|norm_type| `0` | 0: none; 1: LayerNorm; 2: affine LayerNorm; 3: RMSNorm; 4: affine RMSNorm |
+|norm_added_type| `0` | Encoder Q/K norm type; same values as `norm_type` |
+|rope_type| `0` | 0: none; 1: interleaved channel pairs; 2: half-split pairs |
+|concat_order| `0` | 0: main before encoder; 1: main after encoder |
+|eps| `1e-5` | Positive finite epsilon |
+|is_training| `False` | Whether to write applicable norm statistics |
 
 `encoder_query/key/value` are optional; encoder K/V must appear together.
 Use `norm_query/key_weight/bias` for the main branch and `norm_added_query/key_weight/bias` for the encoder,
@@ -500,7 +500,7 @@ split_qkv_norm_rope_concat(
 - All tensors must share a device; `qkv`, weights, cache, and `v_out` must be contiguous; positions must be contiguous int32. Only bf16/fp16 on Ascend NPU are supported.
 - Returns `(q_out, k_out, v_out)`, each `[T,N,D]`; the third value is `None` when `v_out=None`.
 - `validate_values=False` by default so only metadata is checked; set it to `True` for debugging or boundary checks to avoid full-tensor scans and host synchronization on hot paths.
-- A5 reference stack: CANN 9.2.1, torch_npu 2.10.0.post7, triton-ascend 3.6.0.post2. A6 requires an available Ascend 960DT.
+- 950PR&950DT products reference stack: CANN 9.2.1, torch_npu 2.10.0.post7, triton-ascend 3.6.0.post2. A6 requires an available Ascend 960DT.
 
 ---
 
@@ -526,12 +526,12 @@ add_layer_norm(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `x` | `torch.Tensor` | Yes | - | Input tensor with 2 to 8 dimensions |
-| `residual` | `torch.Tensor` | Yes | - | Residual tensor with the same shape, dtype, and device as `x` |
-| `weight` | `torch.Tensor` | Yes | - | One-dimensional weight matching the last dimension of `x` |
-| `bias` | `torch.Tensor` | Yes | - | One-dimensional bias with the same shape as `weight` |
-| `eps` | `float` | No | `1e-5` | Finite positive value used for numerical stability |
-| `fused` | `bool` | No | `True` | Uses the NPU fused operator when `True`; uses the PyTorch reference implementation when `False` |
+|x| `torch.Tensor` | Yes | - | Input tensor with 2 to 8 dimensions |
+|residual| `torch.Tensor` | Yes | - | Residual tensor with the same shape, dtype, and device as `x` |
+|weight| `torch.Tensor` | Yes | - | One-dimensional weight matching the last dimension of `x` |
+|bias| `torch.Tensor` | Yes | - | One-dimensional bias with the same shape as `weight` |
+|eps| `float` | No | `1e-5` | Finite positive value used for numerical stability |
+|fused| `bool` | No | `True` | Uses the NPU fused operator when `True`; uses the PyTorch reference implementation when `False` |
 
 `x`, `residual`, `weight`, and `bias` support `float16`, `bfloat16`, and `float32`. Fused mode only supports NPU tensors.
 
@@ -574,11 +574,11 @@ add_rms_norm(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `x` | `torch.Tensor` | Yes | - | Input tensor with 2 to 8 dimensions |
-| `residual` | `torch.Tensor` | Yes | - | Residual tensor with the same shape, dtype, and device as `x` |
-| `weight` | `torch.Tensor` | Yes | - | One-dimensional weight matching the last dimension of `x` |
-| `eps` | `float` | No | `1e-6` | Finite positive value used for numerical stability |
-| `fused` | `bool` | No | `True` | Uses the NPU fused operator when `True`; uses the PyTorch reference implementation when `False` |
+|x| `torch.Tensor` | Yes | - | Input tensor with 2 to 8 dimensions |
+|residual| `torch.Tensor` | Yes | - | Residual tensor with the same shape, dtype, and device as `x` |
+|weight| `torch.Tensor` | Yes | - | One-dimensional weight matching the last dimension of `x` |
+|eps| `float` | No | `1e-6` | Finite positive value used for numerical stability |
+|fused| `bool` | No | `True` | Uses the NPU fused operator when `True`; uses the PyTorch reference implementation when `False` |
 
 `x`, `residual`, and `weight` support `float16`, `bfloat16`, and `float32`. Fused mode only supports NPU tensors.
 
@@ -616,8 +616,8 @@ RMSNorm(hidden_size, eps=1e-6)
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `hidden_size` | `int` | Yes | - | Hidden layer dimension size |
-| `eps` | `float` | No | `1e-6` | Numerical stability parameter |
+|hidden_size| `int` | Yes | - | Hidden layer dimension size |
+|eps| `float` | No | `1e-6` | Numerical stability parameter |
 
 #### forward Method
 
@@ -627,8 +627,8 @@ forward(hidden_states, if_fused=True) -> torch.Tensor
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `hidden_states` | `torch.Tensor` | Yes | - | Input tensor, with 2~8 dimensions |
-| `if_fused` | `bool` | No | `True` | Whether to use NPU fused operator |
+|hidden_states| `torch.Tensor` | Yes | - | Input tensor, with 2~8 dimensions |
+|if_fused| `bool` | No | `True` | Whether to use NPU fused operator |
 
 #### Usage Example
 
@@ -693,10 +693,10 @@ fast_layernorm(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `norm` | `torch.nn.LayerNorm` | Yes | - | PyTorch LayerNorm instance |
-| `x` | `torch.Tensor` | Yes | - | Input tensor, 3D, layout `[B,S,H]` |
-| `impl_mode` | `int` | No | `0` | Computation mode: `0` high precision, `1` high performance, `2` float16 mode (only available when all inputs are float16) |
-| `fused` | `bool` | No | `True` | Whether to use fused operator, falls back to standard `torch.nn.LayerNorm` computation when `False` |
+|norm| `torch.nn.LayerNorm` | Yes | - | PyTorch LayerNorm instance |
+|x| `torch.Tensor` | Yes | - | Input tensor, 3D, layout `[B,S,H]` |
+|impl_mode| `int` | No | `0` | Computation mode: `0` high precision, `1` high performance, `2` float16 mode (only available when all inputs are float16) |
+|fused| `bool` | No | `True` | Whether to use fused operator, falls back to standard `torch.nn.LayerNorm` computation when `False` |
 
 #### Return Value
 
@@ -738,11 +738,11 @@ layernorm_scale_shift(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `layernorm` | `torch.nn.LayerNorm` | Yes | - | PyTorch LayerNorm instance |
-| `x` | `torch.Tensor` | Yes | - | Input tensor, 3D, layout `[B,S,H]` |
-| `scale` | `torch.Tensor` | Yes | - | Adaptive scaling parameter, 2D `[B,H]` or 3D `[B,1,H]` |
-| `shift` | `torch.Tensor` | Yes | - | Adaptive shifting parameter, 2D `[B,H]` or 3D `[B,1,H]` |
-| `fused` | `bool` | No | `True` | Whether to use fused operator |
+|layernorm| `torch.nn.LayerNorm` | Yes | - | PyTorch LayerNorm instance |
+|x| `torch.Tensor` | Yes | - | Input tensor, 3D, layout `[B,S,H]` |
+|scale| `torch.Tensor` | Yes | - | Adaptive scaling parameter, 2D `[B,H]` or 3D `[B,1,H]` |
+|shift| `torch.Tensor` | Yes | - | Adaptive shifting parameter, 2D `[B,H]` or 3D `[B,1,H]` |
+|fused| `bool` | No | `True` | Whether to use fused operator |
 
 #### Return Value
 
@@ -798,13 +798,13 @@ rms_norm_indexed_scale_shift_dynamic_mx_quant(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `x` | `torch.Tensor` | Yes | - | Input activation, 2D `[rows, hidden]`, `bfloat16` or `float16` |
-| `weight` | `torch.Tensor` | Yes | - | RMSNorm weight, 1D `[hidden]`, same dtype as `x` |
-| `shift` | `torch.Tensor` | Yes | - | Indexed AdaLN shift, 2D `[conditions, hidden]`, same dtype as `x` |
-| `scale` | `torch.Tensor` | Yes | - | Indexed AdaLN scale, 2D `[conditions, hidden]`, same dtype as `x` |
-| `indices` | `torch.Tensor` | Yes | - | Per-row condition index, 1D `[rows]`, `int32` or `int64` |
-| `eps` | `float` | No | `1e-6` | Finite positive value added to the RMSNorm variance |
-| `dst_type` | `str` | No | `"float8_e4m3fn"` | MX output type: `"float8_e4m3fn"`, `"float8_e5m2"`, `"float4_e2m1fn_x2"` or `"float4_e1m2fn_x2"`; aliases `"float4_e2m1"` and `"float4_e1m2"` are also accepted |
+|x| `torch.Tensor` | Yes | - | Input activation, 2D `[rows, hidden]`, `bfloat16` or `float16` |
+|weight| `torch.Tensor` | Yes | - | RMSNorm weight, 1D `[hidden]`, same dtype as `x` |
+|shift| `torch.Tensor` | Yes | - | Indexed AdaLN shift, 2D `[conditions, hidden]`, same dtype as `x` |
+|scale| `torch.Tensor` | Yes | - | Indexed AdaLN scale, 2D `[conditions, hidden]`, same dtype as `x` |
+|indices| `torch.Tensor` | Yes | - | Per-row condition index, 1D `[rows]`, `int32` or `int64` |
+|eps| `float` | No | `1e-6` | Finite positive value added to the RMSNorm variance |
+|dst_type| `str` | No | `"float8_e4m3fn"` | MX output type: `"float8_e4m3fn"`, `"float8_e5m2"`, `"float4_e2m1fn_x2"` or `"float4_e1m2fn_x2"`; aliases `"float4_e2m1"` and `"float4_e1m2"` are also accepted |
 
 #### Return Value
 
@@ -812,8 +812,8 @@ Returns a tuple `(y, mxscale)`:
 
 | Value | Type | Description |
 |--------|------|------|
-| `y` | `torch.Tensor` | Quantized result. `[rows, hidden]` for FP8 output; packed `uint8` of `[rows, hidden // 2]` for FP4 output |
-| `mxscale` | `torch.Tensor` | `float8_e8m0fnu` block scale of 32 elements per group, shape `[rows, ceil(groups / 2), 2]` |
+|y| `torch.Tensor` | Quantized result. `[rows, hidden]` for FP8 output; packed `uint8` of `[rows, hidden // 2]` for FP4 output |
+|mxscale| `torch.Tensor` | `float8_e8m0fnu` block scale of 32 elements per group, shape `[rows, ceil(groups / 2), 2]` |
 
 #### Usage Example
 
@@ -872,15 +872,15 @@ indexed_gate_rms_norm_scale_shift_dynamic_mx_quant(
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `residual` | `torch.Tensor` | Yes | - | Input residual, 2D `[rows, hidden]`, `bfloat16` or `float16` |
-| `gate` | `torch.Tensor` | Yes | - | Gate weight, 2D `[conditions, hidden]`, same dtype as `residual` |
-| `branch` | `torch.Tensor` | Yes | - | Branch activation, 2D `[rows, hidden]`, same dtype as `residual` |
-| `weight` | `torch.Tensor` | Yes | - | RMSNorm weight, 1D `[hidden]`, same dtype as `residual` |
-| `shift` | `torch.Tensor` | Yes | - | Indexed AdaLN shift, 2D `[conditions, hidden]`, same dtype as `residual` |
-| `scale` | `torch.Tensor` | Yes | - | Indexed AdaLN scale, 2D `[conditions, hidden]`, same dtype as `residual` |
-| `indices` | `torch.Tensor` | Yes | - | Per-row condition index, 1D `[rows]`, `int32` or `int64` |
-| `eps` | `float` | No | `1e-6` | Finite positive value added to the RMSNorm variance |
-| `dst_type` | `str` | No | `"float8_e4m3fn"` | MX output type: `"float8_e4m3fn"`, `"float8_e5m2"`, `"float4_e2m1fn_x2"` or `"float4_e1m2fn_x2"`; aliases `"float4_e2m1"`, `"float4_e2m1fn"`, `"float4_e1m2"` and `"float4_e1m2fn"` are also accepted |
+|residual| `torch.Tensor` | Yes | - | Input residual, 2D `[rows, hidden]`, `bfloat16` or `float16` |
+|gate| `torch.Tensor` | Yes | - | Gate weight, 2D `[conditions, hidden]`, same dtype as `residual` |
+|branch| `torch.Tensor` | Yes | - | Branch activation, 2D `[rows, hidden]`, same dtype as `residual` |
+|weight| `torch.Tensor` | Yes | - | RMSNorm weight, 1D `[hidden]`, same dtype as `residual` |
+|shift| `torch.Tensor` | Yes | - | Indexed AdaLN shift, 2D `[conditions, hidden]`, same dtype as `residual` |
+|scale| `torch.Tensor` | Yes | - | Indexed AdaLN scale, 2D `[conditions, hidden]`, same dtype as `residual` |
+|indices| `torch.Tensor` | Yes | - | Per-row condition index, 1D `[rows]`, `int32` or `int64` |
+|eps| `float` | No | `1e-6` | Finite positive value added to the RMSNorm variance |
+|dst_type| `str` | No | `"float8_e4m3fn"` | MX output type: `"float8_e4m3fn"`, `"float8_e5m2"`, `"float4_e2m1fn_x2"` or `"float4_e1m2fn_x2"`; aliases `"float4_e2m1"`, `"float4_e2m1fn"`, `"float4_e1m2"` and `"float4_e1m2fn"` are also accepted |
 
 #### Return Value
 
@@ -888,8 +888,8 @@ Returns a tuple `(y, mxscale)`:
 
 | Value | Type | Description |
 |--------|------|------|
-| `y` | `torch.Tensor` | Quantized result. `[rows, hidden]` for FP8 output; packed `uint8` of `[rows, hidden // 2]` for FP4 output |
-| `mxscale` | `torch.Tensor` | `float8_e8m0fnu` block scale of 32 elements per group, shape `[rows, ceil(groups / 2), 2]` |
+|y| `torch.Tensor` | Quantized result. `[rows, hidden]` for FP8 output; packed `uint8` of `[rows, hidden // 2]` for FP4 output |
+|mxscale| `torch.Tensor` | `float8_e8m0fnu` block scale of 32 elements per group, shape `[rows, ceil(groups / 2), 2]` |
 
 #### Usage Example
 
@@ -940,19 +940,19 @@ get_activation_layer(act_type: str) -> nn.Module
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `act_type` | `str` | Yes | - | Activation function name, case-insensitive |
+|act_type| `str` | Yes | - | Activation function name, case-insensitive |
 
 #### Supported Activation Functions
 
 | Name | Implementation | Description |
 |------|----------|------|
-| `"swish"` | `nn.SiLU` | Swish activation function |
-| `"silu"` | `nn.SiLU` | SiLU activation function (equivalent to swish) |
-| `"mish"` | `nn.Mish` | Mish activation function |
-| `"gelu"` | `GELU` | Standard GELU |
-| `"relu"` | `nn.ReLU` | ReLU activation function |
-| `"gelu-tanh"` | `GELU(approximate="tanh")` | Tanh-approximated GELU |
-| `"gelu-fast"` | `GELU(approximate="fast")` | Fast GELU, accelerated using NPU's `npu_fast_gelu` operator |
+|"swish"| `nn.SiLU` | Swish activation function |
+|"silu"| `nn.SiLU` | SiLU activation function (equivalent to swish) |
+|"mish"| `nn.Mish` | Mish activation function |
+|"gelu"| `GELU` | Standard GELU |
+|"relu"| `nn.ReLU` | ReLU activation function |
+|"gelu-tanh"| `GELU(approximate="tanh")` | Tanh-approximated GELU |
+|"gelu-fast"| `GELU(approximate="fast")` | Fast GELU, accelerated using NPU's `npu_fast_gelu` operator |
 
 #### Return Value
 
@@ -1033,12 +1033,12 @@ from mindiesd import Linear
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `in_features` | `int` | Yes | - | Input feature dimension |
-| `out_features` | `int` | Yes | - | Output feature dimension |
-| `bias` | `bool` | No | `True` | Whether to use bias |
-| `device` | `str` | No | `None` | Weight storage device |
-| `dtype` | `torch.dtype` | No | `None` | Weight data type |
-| `op_type` | `str` | No | `"matmulv2"` | Operator type, supports `"matmulv2"`, `"batchmatmulv2"`, `"batchmatmulv3"` |
+|in_features| `int` | Yes | - | Input feature dimension |
+|out_features| `int` | Yes | - | Output feature dimension |
+|bias| `bool` | No | `True` | Whether to use bias |
+|device| `str` | No | `None` | Weight storage device |
+|dtype| `torch.dtype` | No | `None` | Weight data type |
+|op_type| `str` | No | `"matmulv2"` | Operator type, supports `"matmulv2"`, `"batchmatmulv2"`, `"batchmatmulv3"` |
 
 #### forward
 
@@ -1048,4 +1048,4 @@ forward(input) -> torch.Tensor
 
 | Parameter | Type | Required | Description |
 |------|------|------|------|
-| `input` | `torch.Tensor` | Yes | Input tensor, the last dimension must equal `in_features` |
+|input| `torch.Tensor` | Yes | Input tensor, the last dimension must equal `in_features` |

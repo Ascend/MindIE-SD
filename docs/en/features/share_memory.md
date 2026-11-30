@@ -1,10 +1,12 @@
 # Shared Memory
 
+This document introduces shared memory for multi-instance scenarios, where multiple models on one NPU device share the same weights to reduce memory consumption. It is intended for users who deploy multiple model instances on one NPU device.
+
 - **Core Problem**
 
   In multi-instance scenarios, multiple models on the same NPU device share the same weights (as shown below). Shared memory can reduce memory consumption.
 
-    ![](../../figures/memory_share_image_1.png)
+    ![Multiple instances on one NPU sharing the same weights, saving memory](../../figures/memory_share_image_1.png)
 - **Theoretical Basis**
 
   Different tensors constructed with the same NPU physical address and offset can access the same memory region simultaneously.
@@ -13,7 +15,7 @@
   Use an inter-process shared memory manager to manage memory; different processes use memory allocated by the manager for sharing.
 - **Implementation Flow**
 
-    ![](../../figures/memory_share_image_2.png)
+    ![Flow: Process 0 allocates NPU memory and passes the address to Process 1](../../figures/memory_share_image_2.png)
   1. Process 0 calculates the required memory size offset and allocates memory through the inter-process shared NPU Allocator.
   2. The NPU Allocator returns the allocated physical memory address data_ptr to Process 0.
   3. Process 0 transmits the actual physical memory address data_ptr to Process 1 via inter-process communication.
@@ -36,10 +38,10 @@ init_share_memory(instance_world_size, instance_id, master_addr="127.0.0.1", bas
 
 | Parameter | Type | Required | Default | Description |
 | ------ | ------ | ------ | -------- | ------ |
-| `instance_world_size` | `int` | Yes | - | Total number of instances |
-| `instance_id` | `int` | Yes | - | Current instance ID (0 is the primary instance) |
-| `master_addr` | `str` | No | `"127.0.0.1"` | ZMQ communication master address |
-| `base_port` | `int` | No | `5555` | ZMQ base port |
+|instance_world_size| `int` | Yes | - | Total number of instances |
+|instance_id| `int` | Yes | - | Current instance ID (0 is the primary instance) |
+|master_addr| `str` | No | `"127.0.0.1"` | ZMQ communication master address |
+|base_port| `int` | No | `5555` | ZMQ base port |
 
 ### share_memory
 
@@ -51,9 +53,9 @@ share_memory(module, device=None, dtype=None)
 
 | Parameter | Type | Required | Default | Description |
 | ------ | ------ | ------ | -------- | ------ |
-| `module` | `torch.nn.Module` | Yes | - | Model instance to be moved |
-| `device` | `str` / `torch.device` | No | `None` | Target device, e.g. `"npu:0"` |
-| `dtype` | `torch.dtype` | No | `None` | Target data type |
+|module| `torch.nn.Module` | Yes | - | Model instance to be moved |
+|device| `str` / `torch.device` | No | `None` | Target device, e.g. `"npu:0"` |
+|dtype| `torch.dtype` | No | `None` | Target data type |
 
 ### Usage Example
 

@@ -4,7 +4,7 @@
 
 ## 1. Background
 
-MindIE-SD provides compute-memory trade-off cache acceleration (`AttentionCache` /
+MindIE SD provides compute-memory trade-off cache acceleration (`AttentionCache` /
 `DiTBlockCache`) that reuses intermediate results at block / attention granularity
 to reduce redundant computation between adjacent sampling steps of diffusion
 models.

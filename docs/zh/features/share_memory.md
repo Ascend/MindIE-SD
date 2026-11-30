@@ -1,10 +1,12 @@
 # 显存共享
 
+本文档介绍显存共享，多实例场景下同一NPU设备上的多个模型共用权重时，可通过进程间共享的内存管理器共享同一片物理显存以降低显存消耗，适用于在单NPU上部署多实例模型的用户。
+
 - **核心问题**
 
   多实例场景下，在同一个NPU设备中，多个模型使用了相同的权重（如下图所示），可使用显存共享降低消耗。
 
-    ![](../../figures/memory_share_image_1.png)
+    ![多实例共用权重场景示意图：同一NPU设备上的多个模型实例指向相同的权重数据，共享同一片显存以降低显存占用](../../figures/memory_share_image_1.png)
 - **理论支撑**
 
   利用相同的NPU物理地址和偏移构建不同Tensor，可同时访问同一片内存。
@@ -13,7 +15,7 @@
   使用进程间共享的内存管理器管理内存，不同进程使用内存管理器分配的内存进行共享。
 - **实现流程**
 
-    ![](../../figures/memory_share_image_2.png)
+    ![显存共享实现流程图：进程0申请物理内存并经进程间通信传递data_ptr，进程1按offset构建Tensor访问同一片显存](../../figures/memory_share_image_2.png)
   1. 进程0统计所需的内存大小offset，通过进程间共享的NPU Allocator申请内存。
   2. NPU Allocator将申请的物理内存地址data_ptr返回给进程0。
   3. 进程0将实际物理内存地址data_ptr通过进程间通信传给进程1。
@@ -36,10 +38,10 @@ init_share_memory(instance_world_size, instance_id, master_addr="127.0.0.1", bas
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `instance_world_size` | `int` | 是 | - | 总实例数 |
-| `instance_id` | `int` | 是 | - | 当前实例 ID（0 为主实例） |
-| `master_addr` | `str` | 否 | `"127.0.0.1"` | ZMQ 通信主地址 |
-| `base_port` | `int` | 否 | `5555` | ZMQ 基础端口 |
+|instance_world_size| `int` | 是 | - | 总实例数 |
+|instance_id| `int` | 是 | - | 当前实例ID（0 为主实例） |
+|master_addr| `str` | 否 | `"127.0.0.1"` | ZMQ 通信主地址 |
+|base_port| `int` | 否 | `5555` | ZMQ 基础端口 |
 
 ### share_memory
 
@@ -51,9 +53,9 @@ share_memory(module, device=None, dtype=None)
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `module` | `torch.nn.Module` | 是 | - | 待迁移的模型实例 |
-| `device` | `str` / `torch.device` | 否 | `None` | 目标设备，如 `"npu:0"` |
-| `dtype` | `torch.dtype` | 否 | `None` | 目标数据类型 |
+|module| `torch.nn.Module` | 是 | - | 待迁移的模型实例 |
+|device| `str` / `torch.device` | 否 | `None` | 目标设备，如 `"npu:0"` |
+|dtype| `torch.dtype` | 否 | `None` | 目标数据类型 |
 
 ### 使用示例
 

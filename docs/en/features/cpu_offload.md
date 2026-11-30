@@ -1,5 +1,7 @@
 # CPU Offload
 
+This document describes CPU offload for DiT model inference, which temporarily moves block weights to CPU memory and asynchronously loads them back to the accelerator when the model exceeds a single card's memory capacity, and explains how to enable it with the enable_offload API.
+
 ## General Principles
 
 In DiT model inference, all block weights must reside in NPU memory. When the model size exceeds a single card's memory capacity, some block weights need to be temporarily offloaded to CPU memory and transferred back to NPU when computing those blocks. This technique is called offloading.
@@ -14,7 +16,7 @@ The core principle is: through an asynchronous pipeline design, computation and 
 
 The following diagram compares synchronous and asynchronous offload flows:
 
-![](../../figures/offload_process_image_en.png) ![](../../figures/async_offload_image_en.png)
+![Synchronous offload flow: the accelerator waits while each layer's weights are copied from CPU to memory, leaving it idle most of the time](../../figures/offload_process_image_en.png) ![Asynchronous offload flow: next-layer weight copy overlaps with current-layer computation, hiding transfer time behind compute](../../figures/async_offload_image_en.png)
 
 Implemented through the following mechanisms:
 
@@ -39,9 +41,9 @@ enable_offload(model, blocks, min_reserved_blocks_count=2)
 
 | Parameter | Type | Required | Default | Description |
 | ------ | ------ | ------ | -------- | ------ |
-| `model` | `torch.nn.Module` | Yes | - | Target model to enable offloading |
-| `blocks` | `ModuleList` | Yes | - | Sequentially ordered block list in the model |
-| `min_reserved_blocks_count` | `int` | No | `2` | Number of blocks always kept on NPU |
+|model| `torch.nn.Module` | Yes | - | Target model to enable offloading |
+|blocks| `ModuleList` | Yes | - | Sequentially ordered block list in the model |
+|min_reserved_blocks_count| `int` | No | `2` | Number of blocks always kept on NPU |
 
 ### Return Value
 

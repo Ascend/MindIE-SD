@@ -10,7 +10,7 @@
 - `ExpertLoadCollector`：累积、读取后复位、任务通知。
 - `DynamicDispatcher`：专家映射、全 rank 就绪判定、权重与布局更新的消费状态。
 
-测试只替换硬件边界：NPU token 计数用 CPU `bincount` 表示，锁页分配用普通 CPU 张量表示，跨 rank 的 `all_reduce` 用就绪/未就绪结果表示。真实状态管理代码保持原样。这些测试验证 CPU 契约，未验证 NPU kernel 或多卡 EP 通信。
+测试只替换硬件边界：NPU token 计数用 CPU `bincount` 表示，锁页分配用普通 CPU 张量表示，跨 rank 的 `all_reduce` 用就绪/未就绪结果表示。真实状态管理代码保持原样。这些测试验证 CPU 契约，未验证 NPU Kernel 或多卡 EP 通信。
 
 ## 覆盖率结果
 
@@ -20,11 +20,11 @@
 
 | 模块 | 基线 | 补充后 |
 | --- | ---: | ---: |
-| `utils/env.py` | 78.31% | 100% |
-| `utils/get_platform.py` | 43.18% | 100% |
-| `eplb/task_payload.py` | 75.00% | 100% |
-| `eplb/collector.py` | 0% | 100% |
-| `eplb/dispatcher.py` | 0% | 100% |
+|utils/env.py| 78.31% | 100% |
+|utils/get_platform.py| 43.18% | 100% |
+|eplb/task_payload.py| 75.00% | 100% |
+|eplb/collector.py| 0% | 100% |
+|eplb/dispatcher.py| 0% | 100% |
 | 总计 | 16.78% | 18.26% |
 
 总语句覆盖率从 21.07% 升至 22.64%。语句分母保持 8862，分支分母保持 2888。基线为 217 passed、5 skipped；补充后为 243 passed、5 skipped。
@@ -58,7 +58,7 @@ python -m coverage report --rcfile .coveragerc
 
 ## 静态检查结果
 
-改动文件的适用 pre-commit hooks、手动 Markdownlint、双语 Sphinx 严格构建和 diff 检查通过。原生算子 hooks 无适用文件，未计为通过。
+改动文件适用 pre-commit hooks、手动 Markdownlint、双语 Sphinx 严格构建和 diff 检查通过。原生算子 hooks 无适用文件，未计为通过。
 
 基线与补充后的全仓 pre-commit 在独立副本中均退出 1。两边有相同的 11 类失败：trailing whitespace、EOF fixer、ruff check、ruff format、codespell、pylint、bandit、typos、profiling-collect wiring selftest、clang-format、clang-tidy。其中 clang-tidy 工具缺失。该比较核对失败 hook 集合，不声称逐条诊断完全一致。
 

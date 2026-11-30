@@ -10,16 +10,16 @@ Qwen-Image-2.1 是图像生成模型，覆盖文生图（T2I）及参考图像�
 
 | 平台 | 卡数 | 并行配置 | 精度 | CPU offload | 适用场景 |
 | --- | ---: | --- | --- | --- | --- |
-| Ascend 950PR / 950DT | 1 | TP1、SP1 | BF16 / Linear MXFP8 / W8A8F8 | 关闭 | 单卡文生图和编辑，十参考图按对应平台的实测显存选型 |
-| Ascend 950PR / 950DT | 4 | TP1、SP4 | BF16 / Linear MXFP8 | 关闭 | 对时延有要求的文生图和编辑，每卡均需容纳完整 DiT 权重 |
-| Atlas 850 超节点（Ascend 950PR） | 1 | TP1、SP1 | BF16 / Linear MXFP8 / W8A8F8 | 关闭 | 单卡文生图和编辑，十参考图按实测峰值显存选型 |
-| Atlas 850 超节点（Ascend 950PR） | 4 | TP1、SP4 | BF16 / Linear MXFP8 | 关闭 | 单图和十参考图编辑，四卡配置的实测数据见 Benchmark |
+| Ascend 950PR&950DT系列产品 | 1 | TP1、SP1 | BF16 / Linear MXFP8 / W8A8F8 | 关闭 | 单卡文生图和编辑，十参考图按对应平台的实测显存选型 |
+| Ascend 950PR&950DT系列产品 | 4 | TP1、SP4 | BF16 / Linear MXFP8 | 关闭 | 对时延有要求的文生图和编辑，每卡均需容纳完整 DiT 权重 |
+| Atlas 850风冷超节点（Ascend 950PR） | 1 | TP1、SP1 | BF16 / Linear MXFP8 / W8A8F8 | 关闭 | 单卡文生图和编辑，十参考图按实测峰值显存选型 |
+| Atlas 850风冷超节点（Ascend 950PR） | 4 | TP1、SP4 | BF16 / Linear MXFP8 | 关闭 | 单图和十参考图编辑，四卡配置的实测数据见 Benchmark |
 | Atlas 800I A2推理服务器 | 1 | TP1、SP1 | BF16 / INT8 | 关闭 | 1024×1024 文生图及单参考图编辑，2048×2048 单参考图需核对峰值显存 |
 | Atlas 800I A2推理服务器 | 4 | TP1、SP4 | BF16 | 关闭 | 对时延有要求的文生图和单参考图编辑 |
 | Atlas 800I A2推理服务器 | 1 | TP1、SP1 | BF16 | 开启 | 显存受限时使用，已完成 2048×2048 十参考图编辑 |
 | Atlas 800I A3超节点服务器 | — | — | — | — | 本轮在线性能待测，部署示例见启动服务章节 |
 
-Atlas 850 超节点采用下文 Ascend 950PR / 950DT 的镜像和启动示例，显存按 [Benchmark](#benchmark) 中独立记录的整机测试结果评估。Atlas 800I A2推理服务器的 2048×2048 十参考图编辑在 BF16 SP1、BF16 SP4 和 INT8 SP1 关闭 CPU offload 时均遇到 OOM。
+Atlas 850风冷超节点采用下文 Ascend 950PR&950DT系列产品的镜像和启动示例，显存按 [Benchmark](#benchmark) 中独立记录的整机测试结果评估。Atlas 800I A2推理服务器的 2048×2048 十参考图编辑在 BF16 SP1、BF16 SP4 和 INT8 SP1 关闭 CPU offload 时均遇到 OOM。
 
 ## 环境准备
 
@@ -52,17 +52,15 @@ Qwen-Image-2.1/
 
 #### 1）官方 Docker 镜像
 
-宿主机使用 Linux，安装与设备配套的昇腾驱动。通过 [vLLM-Omni 镜像仓库](https://quay.io/repository/ascend/vllm-omni?tab=tags)获取包含配套 CANN、PyTorch、torch_npu、vLLM、vLLM-Ascend 和 vLLM-Omni 的镜像。
-
 以下以 v0.33.0 镜像为例，该版本可运行 Qwen-Image-2.1。推荐使用与目标设备配套的最新版本，以获取更多优化；镜像安装方式参见本仓[安装指导](../../docs/zh/installation.md#镜像安装vllm-omni)。
 
 | 平台 | 镜像 |
 | --- | --- |
-| Ascend 950PR / 950DT | `quay.io/ascend/vllm-omni:v0.33.0-a5` |
+| Ascend 950PR&950DT系列产品 | `quay.io/ascend/vllm-omni:v0.33.0-a5` |
 | Atlas 800I A2推理服务器 | `quay.io/ascend/vllm-omni:v0.33.0` |
 | Atlas 800I A3超节点服务器 | `quay.io/ascend/vllm-omni:v0.33.0-a3` |
 
-以 Ascend 950PR / 950DT 为例，先拉取镜像，再创建单卡容器：
+以 Ascend 950PR&950DT系列产品为例，先拉取镜像，再创建单卡容器：
 
 ```bash
 export IMAGE=quay.io/ascend/vllm-omni:v0.33.0-a5
@@ -95,7 +93,7 @@ docker run -it -u root --name "${CONTAINER_NAME}" \
 >[!NOTE] 说明
 > 启动容器时需添加 `--privileged=true` 参数以获取 NPU 访问权限。
 
-使用 Ascend 950PR / 950DT 芯片时，创建容器需将宿主机的驱动拓扑目录 `/usr/local/Ascend/driver/topo` 挂载到容器内的相同路径。Atlas 800I A2推理服务器 / Atlas 800I A3超节点服务器使用对应镜像，按实际驱动目录调整挂载。
+使用 Ascend 950PR&950DT系列产品时，创建容器需将宿主机的驱动拓扑目录 `/usr/local/Ascend/driver/topo` 挂载到容器内的相同路径。Atlas 800I A2推理服务器 / Atlas 800I A3超节点服务器使用对应镜像，按实际驱动目录调整挂载。
 
 四卡场景在 `docker run` 的镜像名称前追加以下设备参数，服务启动时再通过 `ASCEND_RT_VISIBLE_DEVICES` 指定使用的设备：
 
@@ -163,9 +161,9 @@ apt-get install -y curl jq coreutils
 
 无损优化配置使用 BF16，结合昇腾注意力算子和并行计算；有损优化配置在此基础上使用在线量化。本文命令统一使用 eager 模式。
 
-### Ascend 950PR / 950DT
+### Ascend 950PR&950DT系列产品
 
-Atlas 850 超节点（Ascend 950PR）使用本节的单卡和四卡启动配置。
+Atlas 850风冷超节点（Ascend 950PR）使用本节的单卡和四卡启动配置。
 
 #### 推荐无损优化配置
 
@@ -296,7 +294,7 @@ vllm serve "${MODEL}" \
   --ulysses-degree 1
 ```
 
-**MXFP4 在线量化**：在支持该量化方式的 Ascend 950PR / 950DT 软件环境中，将 MXFP8 命令中的量化配置替换为：
+**MXFP4 在线量化**：在支持该量化方式的 Ascend 950PR&950DT系列产品软件环境中，将 MXFP8 命令中的量化配置替换为：
 
 ```bash
   --diffusion-quantization-config '{"transformer":{"method":"mxfp4"},"text_encoder":null,"vae":null}'
@@ -312,7 +310,7 @@ MXFP4 的适用版本、生成效果与性能数据待补充。
   --vae-patch-parallel-size 4
 ```
 
-Tile 并行分配 VAE 解码块，使用同一组四张设备。分块后的输出可能与未分块输出存在差异，需结合图像效果和 VAE 峰值显存选择。对应 Ascend 950PR / 950DT 版本与实测数据待补充。
+Tile 并行分配 VAE 解码块，使用同一组四张设备。分块后的输出可能与未分块输出存在差异，需结合图像效果和 VAE 峰值显存选择。对应 Ascend 950PR&950DT系列产品版本与实测数据待补充。
 
 **CPU offload**：显存不足时，在所选服务命令末尾增加 `--enable-cpu-offload`。
 
@@ -544,9 +542,9 @@ I2I 的参考图尺寸和数量会影响编码及 prefill 的计算量；`size` 
 | 精度 | 使用位置 | 典型平台 | 配置方式 |
 | --- | --- | --- | --- |
 | INT8 | DiT 线性层 | Atlas 800I A2推理服务器 / Atlas 800I A3超节点服务器 | `transformer.method=int8` |
-| MXFP8 | DiT 线性层 | Ascend 950PR / 950DT | `transformer.method=mxfp8` |
-| MXFP4 | DiT 线性层 | Ascend 950PR / 950DT | `transformer.method=mxfp4`，适用版本与效果数据待补充 |
-| W8A8F8 | DiT 线性层及 decode Attention | Ascend 950PR / 950DT | Linear MXFP8＋Attention MXFP8，跳过 prefill Attention 量化 |
+| MXFP8 | DiT 线性层 | Ascend 950PR&950DT系列产品 | `transformer.method=mxfp8` |
+| MXFP4 | DiT 线性层 | Ascend 950PR&950DT系列产品 | `transformer.method=mxfp4`，适用版本与效果数据待补充 |
+| W8A8F8 | DiT 线性层及 decode Attention | Ascend 950PR&950DT系列产品 | Linear MXFP8＋Attention MXFP8，跳过 prefill Attention 量化 |
 
 以上 `transformer.method` 均通过 `--diffusion-quantization-config` 的 JSON 配置。量化后的输出效果需结合业务场景选择；权重占用下降不一定带来整次请求峰值显存同比下降。
 
@@ -576,7 +574,7 @@ HTTP E2E 取同宿主机回环请求输出的 `curl time_total`。DiT 耗时独�
 
 常驻权重显存为服务就绪后设备上的权重存储大小，共享存储只计一次。推理峰值显存为请求期间整卡 HBM 的最高观测值。多卡结果均取单卡最大值，单位为 GB（10⁹ 字节）。`OOM` 表示实测显存不足，`—` 表示暂无结果。
 
-Ascend 950PR 的 HBM 由 `npu-smi` 采样。Ascend 950DT、Atlas 850 超节点和 Atlas 800I A2推理服务器使用驱动 DCMI 接口。
+Ascend 950PR 的 HBM 由 `npu-smi` 采样。Ascend 950DT、Atlas 850风冷超节点和 Atlas 800I A2推理服务器使用驱动 DCMI 接口。
 
 ### 测试环境
 
@@ -584,14 +582,14 @@ Ascend 950PR 的 HBM 由 `npu-smi` 采样。Ascend 950DT、Atlas 850 超节点�
 
 | 平台 | CPU 架构 | 单设备 HBM 容量 | 驱动 | CANN | 实测镜像 |
 | --- | --- | ---: | --- | --- | --- |
-| Atlas 350（Ascend 950PR） | x86_64 | 112 GiB | 25.7.rc1.b999 | 9.2.1 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
-| Atlas 850E 服务器（Ascend 950DT） | aarch64 | 84 GiB | 25.6.rc2.b001 | 9.2.1 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
-| Atlas 850 超节点（Ascend 950PR） | aarch64 | 84 GiB | 25.1.rc1.b097 | 9.2.1 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
+| Atlas 350加速卡（Ascend 950PR） | x86_64 | 112 GiB | 25.7.rc1.b999 | 9.2.1 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
+| Atlas 850E风冷超节点（Ascend 950DT） | aarch64 | 84 GiB | 25.6.rc2.b001 | 9.2.1 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
+| Atlas 850风冷超节点（Ascend 950PR） | aarch64 | 84 GiB | 25.1.rc1.b097 | 9.2.1 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
 | Atlas 800I A2推理服务器（910B4-1） | aarch64 | 64 GiB | 25.2.0 | 9.2.1 | `quay.io/ascend/vllm-omni:v0.33.0rc1` |
 
 单图 I2I 的原始参考图 `qwen_bear.png` 为 514×556。提示词和其他输入见[发送请求](#发送请求)。
 
-### Atlas 350（Ascend 950PR）性能数据
+### Atlas 350加速卡（Ascend 950PR）性能数据
 
 | 任务 | 输出分辨率 | 参考图数 | 并行配置 | 精度 | CPU offload | HTTP E2E（s） | DiT 总时延（s） | DiT 平均单步（s） | Prefill 单步（s） | Decode 平均单步（s） | 常驻权重显存（GB） | 推理峰值显存（GB） | 状态 |
 | --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -618,7 +616,7 @@ Ascend 950PR 的 HBM 由 `npu-smi` 采样。Ascend 950DT、Atlas 850 超节点�
 
 Ascend 950PR x86_64 的 Linear MXFP8 SP4 十参考图场景因四卡设备组占用，正式计时待补齐。
 
-### Atlas 850E 服务器（Ascend 950DT）性能数据
+### Atlas 850E风冷超节点（Ascend 950DT）性能数据
 
 | 任务 | 输出分辨率 | 参考图数 | 并行配置 | 精度 | CPU offload | HTTP E2E（s） | DiT 总时延（s） | DiT 平均单步（s） | Prefill 单步（s） | Decode 平均单步（s） | 常驻权重显存（GB） | 推理峰值显存（GB） | 状态 |
 | --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -643,7 +641,7 @@ Ascend 950PR x86_64 的 Linear MXFP8 SP4 十参考图场景因四卡设备组占
 | I2I | 2048×2048 | 1 | SP1 | W8A8F8 | 关闭 | 58.601 | 57.676 | 1.154 | 1.335 | 1.150 | 25.68 | 52.41 | 完成 |
 | I2I | 2048×2048 | 10 | SP1 | W8A8F8 | 关闭 | 120.540 | 116.948 | 2.339 | 5.546 | 2.273 | 25.68 | 73.61 | 完成 |
 
-### Atlas 850 超节点（Ascend 950PR） 性能数据
+### Atlas 850风冷超节点（Ascend 950PR） 性能数据
 
 | 任务 | 输出分辨率 | 参考图数 | 并行配置 | 精度 | CPU offload | HTTP E2E（s） | DiT 总时延（s） | DiT 平均单步（s） | Prefill 单步（s） | Decode 平均单步（s） | 常驻权重显存（GB） | 推理峰值显存（GB） | 状态 |
 | --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |

@@ -24,14 +24,14 @@ from mindiesd import CacheConfig
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `method` | `str` | Yes | - | Caching method, `"attention_cache"` or `"dit_block_cache"` |
-| `blocks_count` | `int` | Yes | - | Number of blocks per step |
-| `steps_count` | `int` | Yes | - | Total number of iteration steps |
-| `step_start` | `int` | No | `0` | Step index to start caching |
-| `step_interval` | `int` | No | `1` | Caching interval in steps |
-| `step_end` | `int` | No | `10000` | Step index to end caching |
-| `block_start` | `int` | No | `0` | Block index to start caching |
-| `block_end` | `int` | No | `10000` | Block index to end caching |
+|method| `str` | Yes | - | Caching method, `"attention_cache"` or `"dit_block_cache"` |
+|blocks_count| `int` | Yes | - | Number of blocks per step |
+|steps_count| `int` | Yes | - | Total number of iteration steps |
+|step_start| `int` | No | `0` | Step index to start caching |
+|step_interval| `int` | No | `1` | Caching interval in steps |
+|step_end| `int` | No | `10000` | Step index to end caching |
+|block_start| `int` | No | `0` | Block index to start caching |
+|block_end| `int` | No | `10000` | Block index to end caching |
 
 ### CacheAgent
 
@@ -45,7 +45,7 @@ from mindiesd import CacheAgent
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `config` | `CacheConfig` | Yes | - | Cache configuration object |
+|config| `CacheConfig` | Yes | - | Cache configuration object |
 
 **apply Method**:
 
@@ -55,9 +55,9 @@ apply(function: callable, *args, **kwargs) -> Any
 
 | Parameter | Type | Required | Description |
 |------|------|------|------|
-| `function` | `callable` | Yes | The function to execute (block or attention module) |
-| `*args` | - | No | Positional arguments for the function |
-| `**kwargs` | - | No | Keyword arguments for the function |
+|function| `callable` | Yes | The function to execute (block or attention module) |
+|*args| - | No | Positional arguments for the function |
+|**kwargs| - | No | Keyword arguments for the function |
 
 > **Note**: When the cache hits, the real forward of `function` is not invoked
 > and the cached result is reused instead. For cache-eligible modules using the

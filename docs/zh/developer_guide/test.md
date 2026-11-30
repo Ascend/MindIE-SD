@@ -4,7 +4,7 @@ MindIE SD 的测试套件支持在有或无昇腾 NPU 硬件的环境下运行�
 
 ## 测试环境说明
 
-测试按是否依赖设备严格分为两类，分别放在两个目录下：
+测试按是否依赖设备严格分为两类，分别放在两个目录下。
 
 | 类型 | 说明 | 是否需要 NPU | 目录 |
 |------|------|:---:|------|
@@ -38,14 +38,14 @@ python -m pip install -r requirements-test.txt
 | 参数 | 说明 |
 |------|------|
 | 无模式参数 | 依次执行 CPU 与 NPU 两套用例 |
-| `--cpu_only` | 只执行 `tests/UT/`（CPU 模式） |
-| `--npu_only` | 只执行 `tests/ops/`（NPU 模式），执行前会校验 `torch.npu.is_available()` |
-| `--all` | 显式指定全量，与不传模式参数等价 |
-| `test_files ...` | 位置参数，指定仓库内 `tests/` 下的文件或目录 |
-| `--incremental` | 基于 git 改动与依赖关系自动选出受影响的用例 |
-| `--base-branch` | 增量分析的基线分支，默认 `dev` |
-| `--no-staged` / `--no-unstaged` | 增量分析时忽略已暂存 / 未暂存改动 |
-| `--dry-run` | 只输出增量选中的用例，不执行（需与 `--incremental` 同用） |
+|--cpu_only| 只执行 `tests/UT/`（CPU 模式） |
+|--npu_only| 只执行 `tests/ops/`（NPU 模式），执行前会校验 `torch.npu.is_available()` |
+|--all| 显式指定全量，与不传模式参数等价 |
+|test_files ...| 位置参数，指定仓库内 `tests/` 下的文件或目录 |
+|--incremental| 基于 git 改动与依赖关系自动选出受影响的用例 |
+|--base-branch| 增量分析的基线分支，默认 `dev` |
+| --no-staged / --no-unstaged | 增量分析时忽略已暂存 / 未暂存改动 |
+|--dry-run| 只输出增量选中的用例，不执行（需与 `--incremental` 同用） |
 
 ### 测试设备选择
 
@@ -81,7 +81,7 @@ bash tests/run_UT_test.sh   # 仅 CI 使用，等价于 run_suites.py --cpu_only
 
 本章节介绍 MindIE SD 仓中 LA 算子的精度自测方式。
 
-1. 如需切换已安装版本，可先卸载当前 MindIE SD：
+1. 如需切换已安装版本，可先卸载当前 MindIE SD。
 
    ```bash
    python -m pip uninstall mindiesd
@@ -104,19 +104,19 @@ bash tests/run_UT_test.sh   # 仅 CI 使用，等价于 run_suites.py --cpu_only
 
 ### 测试组织原则
 
-测试按是否依赖设备分目录存放：
+测试按是否依赖设备分目录存放。
 
 | 源码模块 | 对应 CPU 测试目录 | 对应 NPU 测试目录 |
 |----------|-------------|-------------|
-| `mindiesd/layers/` | `tests/UT/layers/` | `tests/ops/layers/` |
-| `mindiesd/cache/` | `tests/UT/cache/` | — |
-| `mindiesd/compilation/` | `tests/UT/compilation/` | — |
-| `mindiesd/quantization/` | `tests/UT/quantization/` | `tests/ops/quantization/` |
+|mindiesd/layers/| `tests/UT/layers/` | `tests/ops/layers/` |
+|mindiesd/cache/| `tests/UT/cache/` | — |
+|mindiesd/compilation/| `tests/UT/compilation/` | — |
+|mindiesd/quantization/| `tests/UT/quantization/` | `tests/ops/quantization/` |
 
 新增代码时，检查对应测试目录是否已有测试文件，并在其中追加或新建测试覆盖新功能。判断标准只有一条：用例实际调用了 NPU 算子或设备接口时才放在 `tests/ops/`，否则放在 `tests/UT/`。算子用例还需要与设备型号对齐——只在特定设备上成立的用例按该设备标记，不得让其他型号设备借用同一条用例通过。
 
 ### 测试性能规范
 
-- 单个测试文件运行超过 500 秒时，应拆分为多个文件
-- 优先复用已有的设备/模型加载，减少重复初始化开销
-- CPU 友好的测试提交前可用 `python tests/scripts/run_suites.py --cpu_only` 验证
+- 单个测试文件运行超过 500 秒时，应拆分为多个文件。
+- 优先复用已有的设备/模型加载，减少重复初始化开销。
+- CPU 友好的测试提交前可用 `python tests/scripts/run_suites.py --cpu_only` 验证。

@@ -73,14 +73,14 @@ Pattern fusion toggles are controlled via `fusion_patterns`:
 
 | Option | Default | Description |
 |--------|--------|------|
-| `fusion_patterns.enable_rms_norm` | `True` | RMSNorm fusion |
-| `fusion_patterns.enable_rope` | `True` | RoPE fusion |
-| `fusion_patterns.enable_adalayernorm` | `True` | AdaLayerNorm fusion |
-| `fusion_patterns.enable_fast_gelu` | `True` | fastGELU fusion |
-| `fusion_patterns.enable_mul_add` | `True` | Mul+Add fusion |
-| `fusion_patterns.enable_gelu_quant_fusion` | `False` | Fuses the gelu → dynamic MX quant chain into `npu_gelu_quant`; disabled by default until validated numerically on NPU |
-| `fusion_patterns.enable_rope_cast_fusion` | `False` | Removes the fp32 casts around both ends of `npu_rotary_mul`; disabled by default until quality regression passes |
-| `fusion_patterns.gelu_quant_approximate` | `"tanh"` | Approximation mode used by gelu-quant fusion when the chain head is `npu_fast_gelu` (which has no approximation argument to forward); when the head is `aten.gelu`, its own setting is forwarded |
+|fusion_patterns.enable_rms_norm| `True` | RMSNorm fusion |
+|fusion_patterns.enable_rope| `True` | RoPE fusion |
+|fusion_patterns.enable_adalayernorm| `True` | AdaLayerNorm fusion |
+|fusion_patterns.enable_fast_gelu| `True` | fastGELU fusion |
+|fusion_patterns.enable_mul_add| `True` | Mul+Add fusion |
+|fusion_patterns.enable_gelu_quant_fusion| `False` | Fuses the gelu → dynamic MX quant chain into `npu_gelu_quant`; disabled by default until validated numerically on NPU |
+|fusion_patterns.enable_rope_cast_fusion| `False` | Removes the fp32 casts around both ends of `npu_rotary_mul`; disabled by default until quality regression passes |
+|fusion_patterns.gelu_quant_approximate| `"tanh"` | Approximation mode used by gelu-quant fusion when the chain head is `npu_fast_gelu` (which has no approximation argument to forward); when the head is `aten.gelu`, its own setting is forwarded |
 
 ## Backend Selection (backend_mode)
 
@@ -88,10 +88,10 @@ Pattern fusion toggles are controlled via `fusion_patterns`:
 
 | Value | Description |
 |-------|-------------|
-| `"default"` | Pattern fusion only (AOT Autograd), no graph capture |
-| `"aclgraph_only"` | ACLGraph capture only; with `aclgraph_enable_patterns=True`, lightweight operator decomposition and Pattern fusion are applied first |
-| `"aclgraph_with_compile"` | Full compilation (Pattern fusion + AOT Autograd) first, then capture as ACLGraph |
-| `"npugraph_ex"` | Uses torch_npu's `npugraph_ex.compile_fx` entry point |
+|"default"| Pattern fusion only (AOT Autograd), no graph capture |
+|"aclgraph_only"| ACLGraph capture only; with `aclgraph_enable_patterns=True`, lightweight operator decomposition and Pattern fusion are applied first |
+|"aclgraph_with_compile"| Full compilation (Pattern fusion + AOT Autograd) first, then capture as ACLGraph |
+|"npugraph_ex"| Uses torch_npu's `npugraph_ex.compile_fx` entry point |
 
 Enum member names (such as `"NPUGRAPH_EX"`) are equivalent to the value strings. Unrecognized values are ignored with a warning and fall back to the boolean-field derivation. When the target backend is unavailable (no NPU, or `npugraph_ex` missing), the backend degrades to `default` with a warning.
 
@@ -162,13 +162,13 @@ On top of Pattern Fusion, you can further enable ACLGraph to capture the optimiz
 
 | Option | Default | Description |
 |--------|--------|------|
-| `aclgraph_only` | `False` | ACLGraph only, skip Pattern Fusion |
-| `aclgraph_with_compile` | `False` | Pattern Fusion first, then capture as ACLGraph |
-| `aclgraph_breakpoints` | `None` | Node names used as segmentation breakpoints; empty means a single-segment whole-graph capture (see [Breakable Graph Segmentation](#breakable-graph-segmentation)) |
-| `aclgraph_enable_patterns` | `False` | Whether to apply lightweight operator decomposition and Pattern fusion before capture in `aclgraph_only` / `npugraph_ex` |
-| `enable_freezing` | `True` | Whether to perform constant folding before compilation |
-| `safe_output_mode` | `True` | Whether to clone output during ACLGraph replay |
-| `graph_log_url` | `None` | Graph transform log URL for debugging |
+|aclgraph_only| `False` | ACLGraph only, skip Pattern Fusion |
+|aclgraph_with_compile| `False` | Pattern Fusion first, then capture as ACLGraph |
+|aclgraph_breakpoints| `None` | Node names used as segmentation breakpoints; empty means a single-segment whole-graph capture (see [Breakable Graph Segmentation](#breakable-graph-segmentation)) |
+|aclgraph_enable_patterns| `False` | Whether to apply lightweight operator decomposition and Pattern fusion before capture in `aclgraph_only` / `npugraph_ex` |
+|enable_freezing| `True` | Whether to perform constant folding before compilation |
+|safe_output_mode| `True` | Whether to clone output during ACLGraph replay |
+|graph_log_url| `None` | Graph transform log URL for debugging |
 
 ### Usage Example
 
@@ -230,9 +230,9 @@ These environment variables control compatibility behavior and numeric semantics
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MINDIE_SD_ATTENTION_DYNAMO_DISABLE` | `1` | Disables Dynamo tracing for `attention_forward`. Tracing is disabled to work around an autocast-related trace crash in older environments that breaks whole-graph compilation. Set to `0` to bring attention back into the graph, for re-validating the crash on NPU and for A/B comparison |
-| `MINDIE_SD_DYNAMO_COMPAT_PATCHES` | `1` | Process-wide Dynamo compatibility patches: triton/TMA device probes on NPU, and the `torch_npu` wrapper around `os.getenv` (which causes graph breaks during trace). Set to `0` to disable them entirely, either to coexist with the official torch_npu patches or to rule out their effect |
-| `MINDIE_SD_ADALN_DTYPE_ALIGN` | `1` | Aligns AdaLayerNorm modulation tensors to `x.dtype` before fusion. The fused operator requires identical input dtypes and cannot rely on eager type promotion. Set to `0` to opt out, in which case the caller must ensure matching dtypes |
+|MINDIE_SD_ATTENTION_DYNAMO_DISABLE| `1` | Disables Dynamo tracing for `attention_forward`. Tracing is disabled to work around an autocast-related trace crash in older environments that breaks whole-graph compilation. Set to `0` to bring attention back into the graph, for re-validating the crash on NPU and for A/B comparison |
+|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | Process-wide Dynamo compatibility patches: triton/TMA device probes on NPU, and the `torch_npu` wrapper around `os.getenv` (which causes graph breaks during trace). Set to `0` to disable them entirely, either to coexist with the official torch_npu patches or to rule out their effect |
+|MINDIE_SD_ADALN_DTYPE_ALIGN| `1` | Aligns AdaLayerNorm modulation tensors to `x.dtype` before fusion. The fused operator requires identical input dtypes and cannot rely on eager type promotion. Set to `0` to opt out, in which case the caller must ensure matching dtypes |
 
 ### Troubleshooting Tips
 
@@ -242,7 +242,7 @@ These environment variables control compatibility behavior and numeric semantics
 
 ## Reference Examples
 
-- **[FLUX.1-dev Inference Optimization Guide](../../../examples/cache-dit/FLUX.1-dev.md)**: An end-to-end single-card example that combines `MindieSDBackend()` compilation optimization with Cache-DiT DBCache on FLUX.1-dev. A complete, runnable reference covering:
+- **[FLUX.1-dev Inference Optimization Guide](../../../examples/cache-dit/FLUX.1-dev_en.md)**: An end-to-end single-card example that combines `MindieSDBackend()` compilation optimization with Cache-DiT DBCache on FLUX.1-dev. A complete, runnable reference covering:
 
   - Before/after comparison: how to compare runtime between the baseline and compilation-optimized runs of the same inference code, and the expected effect
   - Practical prerequisites: install dependencies with `pip install cache-dit`; DBCache requires the `PYTORCH_NPU_ALLOC_CONF='expandable_segments:True'` environment variable, otherwise memory overflow may occur

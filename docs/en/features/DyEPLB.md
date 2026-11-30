@@ -1,5 +1,7 @@
 # Dynamic Expert Load Balancing
 
+This document introduces Dynamic Expert Load Balancing, which adjusts expert weights by runtime load to balance expert load and accelerate DiT-MoE inference, and applies to users configuring EPLB in MoE models.
+
 ## General Principles
 
 As visual generation models evolve toward the DiT architecture, introducing MoE mechanisms to break through Scaling Law has become an industry consensus. However, the massive parameter scale of DiT-MoE forces us to adopt Expert Parallelism (EP) strategies. Unlike LLMs, the strong spatial locality of visual data easily induces overload on specific experts, leading to severe computational load imbalance. Furthermore, the expert activation distribution during the diffusion model's denoising process exhibits significant temporal dynamics, meaning traditional static load balancing strategies completely fail in the face of this spatiotemporal dual heterogeneity.
@@ -25,20 +27,20 @@ This solution dynamically adjusts expert weights on Ranks based on load informat
 
 ### Integration Process
 
-> [!NOTE] Note
+>[!NOTE] Note
 > To minimize the impact on the main inference flow, the algorithm and expert weight concatenation are processed using additional threads and processes.
 
 1. Start the EPLB algorithm process. Startup parameters are as follows:
 
    | Parameter | Default | Description |
    |------|--------|------|
-   | `world_size` | Required | Number of EPs |
-   | `expert_num` | Required | Number of global experts |
-   | `block_num` | Required | Number of MoE layers |
-   | `max_move` | — | Maximum number of experts to move in EX mode |
-   | `redundant` | — | Number of redundant experts |
-   | `mode` | Required | A2A / AG / EX |
-   | `auth_key` | Auto-generated random key | Uses `--auth_key`, then `EPLB_AUTH_KEY`, and generates a random key if neither is provided |
+   | world_size | Required | Number of EPs |
+   | expert_num | Required | Number of global experts |
+   | block_num | Required | Number of MoE layers |
+   | max_move | — | Maximum number of experts to move in EX mode |
+   | redundant | — | Number of redundant experts |
+   | mode | Required | A2A / AG / EX |
+   | auth_key | Auto-generated random key | Uses `--auth_key`, then `EPLB_AUTH_KEY`, and generates a random key if neither is provided |
 
    Set the same non-empty secret on the scheduler and every worker host. For example, generate a key with `python -c "import secrets; print(secrets.token_hex(16))"` and set `EPLB_AUTH_KEY` to that value on all hosts. Empty or whitespace-only keys are rejected. An automatically generated scheduler key is not logged or shared with workers; configure a shared key to allow workers to connect.
 
@@ -112,8 +114,8 @@ from mindiesd.eplb.collector import ExpertLoadCollector
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `expert_num` | `int` | Yes | - | Number of global experts |
-| `lb_interval` | `int` | No | `1` | EPLB interval steps |
+|expert_num| `int` | Yes | - | Number of global experts |
+|lb_interval| `int` | No | `1` | EPLB interval steps |
 
 #### DynamicDispatcher
 
@@ -123,11 +125,11 @@ from mindiesd.eplb.dispatcher import DynamicDispatcher
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `expert_num` | `int` | Yes | - | Number of global experts |
-| `weight1` | `Tensor` | Yes | - | UP weight |
-| `weight2` | `Tensor` | Yes | - | DOWN weight |
-| `rank_in_group` | `int` | Yes | - | Rank number within the EP communication group |
-| `ep_size` | `int` | Yes | - | Number of EPs |
+|expert_num| `int` | Yes | - | Number of global experts |
+|weight1| `Tensor` | Yes | - | UP weight |
+|weight2| `Tensor` | Yes | - | DOWN weight |
+|rank_in_group| `int` | Yes | - | Rank number within the EP communication group |
+|ep_size| `int` | Yes | - | Number of EPs |
 
 #### construct_expert_info_transfer_pool
 
@@ -137,9 +139,9 @@ from mindiesd.eplb.task_manager import construct_expert_info_transfer_pool
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-| `module` | `Module` | Yes | - | Initialized model |
-| `rank_in_group` | `int` | Yes | - | Rank number within the EP communication group |
-| `device` | `int` | Yes | - | Device number corresponding to the rank |
-| `ip` | `str` | Yes | - | Same as the server IP |
-| `port` | `int` | Yes | - | Same as the server port |
-| `auth_key` | `str` | Yes | - | Pass the same non-empty key as the scheduler; the worker API does not read environment variables automatically |
+|module| `Module` | Yes | - | Initialized model |
+|rank_in_group| `int` | Yes | - | Rank number within the EP communication group |
+|device| `int` | Yes | - | Device number corresponding to the rank |
+|ip| `str` | Yes | - | Same as the server IP |
+|port| `int` | Yes | - | Same as the server port |
+|auth_key| `str` | Yes | - | Pass the same non-empty key as the scheduler; the worker API does not read environment variables automatically |

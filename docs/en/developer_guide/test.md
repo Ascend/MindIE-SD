@@ -7,7 +7,7 @@ The MindIE SD test suite supports running with or without Ascend NPU hardware. C
 Tests are strictly split by whether they need a device, and live in two directories:
 
 | Type | Description | Requires NPU | Directory |
-|------|------|:---:|------|
+| ------ | ------ | :---: | ------ |
 | CPU-compatible tests (UT) | Configuration parsing, utility functions, quantization parameter validation, compilation logic, etc. | No | `tests/UT/` |
 | NPU-dependent tests (operator cases) | Custom operator accuracy, Flash Attention, model tensor operations, etc. | Yes | `tests/ops/` |
 
@@ -36,16 +36,16 @@ python -m pip install -r requirements-test.txt
 ### Options
 
 | Option | Description |
-|------|------|
+| ------ | ------ |
 | no mode flag | Runs the CPU and NPU suites in turn |
-| `--cpu_only` | Runs only `tests/UT/` (CPU mode) |
-| `--npu_only` | Runs only `tests/ops/` (NPU mode); verifies `torch.npu.is_available()` first |
-| `--all` | Explicitly requests a full run; same as passing no mode flag |
-| `test_files ...` | Positional: files or directories under `tests/` |
-| `--incremental` | Picks the affected tests from the git changes and the dependency graph |
-| `--base-branch` | Baseline branch for incremental analysis, default `dev` |
-| `--no-staged` / `--no-unstaged` | Ignore staged / unstaged changes in the incremental analysis |
-| `--dry-run` | Prints the incremental selection without running it (requires `--incremental`) |
+|--cpu_only| Runs only `tests/UT/` (CPU mode) |
+|--npu_only| Runs only `tests/ops/` (NPU mode); verifies `torch.npu.is_available()` first |
+|--all| Explicitly requests a full run; same as passing no mode flag |
+|test_files ...| Positional: files or directories under `tests/` |
+|--incremental| Picks the affected tests from the git changes and the dependency graph |
+|--base-branch| Baseline branch for incremental analysis, default `dev` |
+| --no-staged / --no-unstaged | Ignore staged / unstaged changes in the incremental analysis |
+|--dry-run| Prints the incremental selection without running it (requires `--incremental`) |
 
 ### Test Device Selection
 
@@ -108,10 +108,10 @@ Tests are stored in separate directories according to whether they need a device
 
 | Source Module | CPU Test Directory | NPU Test Directory |
 |----------|-------------|-------------|
-| `mindiesd/layers/` | `tests/UT/layers/` | `tests/ops/layers/` |
-| `mindiesd/cache/` | `tests/UT/cache/` | — |
-| `mindiesd/compilation/` | `tests/UT/compilation/` | — |
-| `mindiesd/quantization/` | `tests/UT/quantization/` | `tests/ops/quantization/` |
+|mindiesd/layers/| tests/UT/layers/ | tests/ops/layers/ |
+| mindiesd/cache/ | tests/UT/cache/ | — |
+| mindiesd/compilation/ | tests/UT/compilation/ | — |
+| mindiesd/quantization/ | tests/UT/quantization/ | tests/ops/quantization/ |
 
 When adding new code, check whether the corresponding test directory already has test files, and append to existing files or create new ones to cover the new functionality. There is a single criterion: a case belongs in `tests/ops/` only when it actually calls NPU operators or device APIs; otherwise it belongs in `tests/UT/`. Operator cases must also match the device model — a case that only holds on a specific device is marked for that device, and must not be reused to make another model pass.
 

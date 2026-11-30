@@ -24,14 +24,14 @@ from mindiesd import CacheConfig
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `method` | `str` | 是 | - | 缓存方法，`"attention_cache"` 或 `"dit_block_cache"` |
-| `blocks_count` | `int` | 是 | - | 每步的 block 数 |
-| `steps_count` | `int` | 是 | - | 总迭代步数 |
-| `step_start` | `int` | 否 | `0` | 开始缓存步数 |
-| `step_interval` | `int` | 否 | `1` | 缓存间隔步数 |
-| `step_end` | `int` | 否 | `10000` | 结束缓存步数 |
-| `block_start` | `int` | 否 | `0` | 开始缓存 block 索引 |
-| `block_end` | `int` | 否 | `10000` | 结束缓存 block 索引 |
+|method| `str` | 是 | - | 缓存方法，`"attention_cache"` 或 `"dit_block_cache"` |
+|blocks_count| `int` | 是 | - | 每步的 block 数 |
+|steps_count| `int` | 是 | - | 总迭代步数 |
+|step_start| `int` | 否 | `0` | 开始缓存步数 |
+|step_interval| `int` | 否 | `1` | 缓存间隔步数 |
+|step_end| `int` | 否 | `10000` | 结束缓存步数 |
+|block_start| `int` | 否 | `0` | 开始缓存 block 索引 |
+|block_end| `int` | 否 | `10000` | 结束缓存 block 索引 |
 
 ### CacheAgent
 
@@ -45,7 +45,7 @@ from mindiesd import CacheAgent
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `config` | `CacheConfig` | 是 | - | 缓存配置对象 |
+|config| `CacheConfig` | 是 | - | 缓存配置对象 |
 
 **apply 方法**：
 
@@ -55,9 +55,9 @@ apply(function: callable, *args, **kwargs) -> Any
 
 | 参数 | 类型 | 必选 | 说明 |
 |------|------|------|------|
-| `function` | `callable` | 是 | 要执行的函数（block 或 attn 模块） |
-| `*args` | - | 否 | 函数位置参数 |
-| `**kwargs` | - | 否 | 函数关键字参数 |
+|function| `callable` | 是 | 要执行的函数（block 或 attn 模块） |
+|*args| - | 否 | 函数位置参数 |
+|**kwargs| - | 否 | 函数关键字参数 |
 
 > **说明**：缓存命中时不会调用 `function` 的真实前向，而是复用缓存结果。对使用
 > 标准 PyTorch 调用链的可缓存模块，命中时仍会触发 `function` 上的 forward

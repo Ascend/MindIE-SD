@@ -7,9 +7,9 @@ MiniMax-H3-Image 是 MiniMax-H3 家族的图像生成/编辑模型，于 2026 �
 
 ## 已支持的机型
 
-- Atlas 800I A2（1/2/4/8 卡）
-- Atlas 800T A3（1/2/4/8 die）
-- Atlas 350（A5）（1/2/4/8 卡）
+- Atlas 800I A2推理服务器（1/2/4/8 卡）
+- Atlas 800T A3超节点服务器（1/2/4/8 卡）
+- Atlas 350加速卡（1/2/4/8 卡）
 
 ## 环境准备
 
@@ -51,9 +51,9 @@ MiniMax-H3-Image 从 vLLM-Omni 0.33（当前最新版本）开始适配，后续
 
 | 适用产品 | 镜像 Tag |
 | --- | --- |
-| Atlas 800I A2 | `quay.io/ascend/vllm-omni:v0.33.0rc1` |
-| Atlas 800T A3 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a3` |
-| Atlas 350（A5） | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
+| Atlas 800I A2推理服务器 | `quay.io/ascend/vllm-omni:v0.33.0rc1` |
+| Atlas 800T A3超节点服务器 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a3` |
+| Atlas 350加速卡 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
 
 ```bash
 export IMAGE=quay.io/ascend/vllm-omni:v0.33.0rc1-a3
@@ -87,8 +87,8 @@ docker run -it -u root --name ${CONTAINER_NAME} \
 > [!NOTE]说明
 >
 > - 启动容器时需添加 `--privileged=true` 参数以获取 NPU 访问权限。
-> - Atlas 350（A5）不存在 `/dev/devmm_svm` 设备，创建容器时请删除该映射；`/dev/davinciN` 按实际可见卡数保留。
-> - Atlas 350（A5）场景还需增加 `-v /usr/local/Ascend/driver/topo:/usr/local/Ascend/driver/topo`。
+> - Atlas 350加速卡不存在 `/dev/devmm_svm` 设备，创建容器时请删除该映射；`/dev/davinciN` 按实际可见卡数保留。
+> - Atlas 350加速卡场景还需增加 `-v /usr/local/Ascend/driver/topo:/usr/local/Ascend/driver/topo`。
 
 #### 安装最新 vLLM-Omni【可选】
 
@@ -146,9 +146,9 @@ vllm serve "${MODEL}" --omni \
   --enforce-eager --num-gpus 8 --tensor-parallel-size 8 --usp 1 --text-encoder-tp-size 8
 ```
 
-### Atlas 350（A5）
+### Atlas 350加速卡
 
-#### Atlas 350（A5）1 卡
+#### Atlas 350加速卡 1 卡
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
@@ -164,7 +164,7 @@ vllm serve "${MODEL}" --omni \
   --diffusion-offload-config '{"mode":"layer","components":["dit"]}'
 ```
 
-#### Atlas 350（A5）8 卡
+#### Atlas 350加速卡 8 卡
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
@@ -268,7 +268,7 @@ curl -s http://127.0.0.1:18089/v1/models | jq -r '.data[].id'
 
 ## 性能
 
-### Atlas 350（A5）性能测试
+### Atlas 350加速卡性能测试
 
 客户端端到端时延，统计到收到完整 HTTP 响应；前三列为一个用例预热一次后三次请求的中位数，4096² 编辑为单次请求。T2I 使用 lighthouse prompt、seed 42 与默认最小生成面积（1024² 在 2048² 画布生成后缩放）；编辑使用发布版 1024² 参考图与结构化 prompt、CPU generator、seed 1234。
 
@@ -280,7 +280,7 @@ curl -s http://127.0.0.1:18089/v1/models | jq -r '.data[].id'
 
 ### Atlas 800I A2 性能测试
 
-测试用例同 Atlas 350（A5）。
+测试用例同Atlas 350加速卡。
 
 | Profile | T2I 1024² | T2I 2048² | Edit 2048² | Edit 4096² | 峰值 HBM/NPU |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -41,7 +41,7 @@
 - 11/11/2026: 完成 [MiniMax-H3-Image 昇腾 Day0 推理适配](examples/minimax-h3-image/infer.md) 🚀
 - 09/23/2026: [MXAttention 论文](docs/tech_report/MXAttention.pdf) 已投稿 ICLR（[arXiv:2607.24377](https://arxiv.org/abs/2607.24377)）📄
 - 09/20/2026: 完成 [Qwen-Image-2.1 昇腾高性能推理适配与优化](examples/qwen-image-2.1/infer.md) 🚀
-- 09/04/2026: MindIE SD支持Lightx2v框架实现MiniMax H3在950PR&950DT系列产品上的加速
+- 09/04/2026: MindIE SD支持Lightx2v框架实现MiniMax-H3在950PR&950DT系列产品上的加速
 - 08/03/2026: 完成 [MiniMax-H3 昇腾高性能推理适配与优化](examples/minimax-h3/infer.md) 🚀
 - 07/2026: [RotateAttention](docs/tech_report/RotateAttention.pdf) 已被 ECCV 2026 录用 🏆
 - 06/2026: 完成低精度推理、多模态 MoE、稀疏注意力和部署生态增强 ⚡
@@ -53,7 +53,7 @@
 - 01/2026: 新增内存优化能力与服务化样例 💾
 - 12/31/2025: MindIE SD提供稀疏Attention计算能力 ⚡
 - 12/25/2025：vLLM Omni x MindIE SD 实现 Qwen-Image-Edit-2511 / Qwen-Image-Layered 昇腾原生高性能推理 🚀
-- 11/30/2025：MindIE SD 正式宣布开源并面向公众开放！ 🎉
+- 11/30/2025：MindIE SD 正式宣布开源并面向公众开放！🎉
 
 ## 📦 安装指南
 
@@ -71,7 +71,7 @@ MindIE SD 架构和关键特性详见[架构介绍](docs/zh/architecture.md)。
 
 ## ⚡️ 快速入门
 
-[快速开始](docs/zh/quick_start.md): 以wan2.1为例，介绍使用mindiesd后的整体加速效果。
+[快速开始](docs/zh/quick_start.md)：以wan2.1为例，介绍使用MindIE SD后的整体加速效果。
 
 ## 📚 开发文档
 
@@ -100,7 +100,7 @@ MindIE SD 架构和关键特性详见[架构介绍](docs/zh/architecture.md)。
   - `eagle_quant_batch_matmul_swiglu` 基于 CANN [QuantBatchMatmulV3](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/matmul/quant_batch_matmul_v3) 的量化矩阵乘实现，参考 [SwiGlu](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/activation/swi_glu) 的门控计算，在同一算子内完成 INT8 矩阵乘、FP32 反量化和 SwiGLU 激活。
   - [EagleHadamardQuant](https://gitcode.com/gcw_t2Nl6ebF/MindIE-SD_Hadamard/tree/f06dbfa2407e1981189a96dcfe5b9c8d713b0548/csrc/ops/eagle_hadamard_quant)融合了 [MatMul](https://gitcode.com/cann/ops-nn/tree/master/matmul/mat_mul_v3) 和 [DynamicMxQuant](https://gitcode.com/cann/ops-nn/tree/master/quant/dynamic_mx_quant)，分别对应旋转矩阵乘和动态 MX 量化。参考 CANN [RotateQuant](https://gitcode.com/cann/ops-nn/tree/366f71944fbe6788139af2d4ac6242cf529b0eb7/matmul/rotate_quant) 的分块调度、Cube 矩阵乘和 Vector 量化流程。
 
-感谢以下贡献者在相关 CANN 算子上的工作：[cardiac_index](https://gitcode.com/cardiac_index), [XiyueL](https://gitcode.com/XiyueL), [jiang-lirui](https://gitcode.com/jiang-lirui), [monologue815](https://gitcode.com/monologue815), [chenyizhou](https://gitcode.com/chenyizhou), [liwenguihw](https://gitcode.com/liwenguihw), [wmg1](https://gitcode.com/wmg1), [liyuanqiang](https://gitcode.com/liyuanqiang), [llqx-1](https://gitcode.com/llqx-1), [wuyi_huawei](https://gitcode.com/wuyi_huawei), [merlinsantosh](https://gitcode.com/merlinsantosh), [lhlll](https://gitcode.com/lhlll), [pingchuantang](https://gitcode.com/pingchuantang), [F0rty-tw0](https://gitcode.com/F0rty-tw0), [pyq17870581669](https://gitcode.com/pyq17870581669), [luo-yong-qing](https://gitcode.com/luo-yong-qing), [ji-jun1](https://gitcode.com/ji-jun1)。
+感谢以下贡献者在相关 CANN 算子上的工作：[cardiac_index](https://gitcode.com/cardiac_index)、[XiyueL](https://gitcode.com/XiyueL)、[jiang-lirui](https://gitcode.com/jiang-lirui)、[monologue815](https://gitcode.com/monologue815)、[chenyizhou](https://gitcode.com/chenyizhou)、[liwenguihw](https://gitcode.com/liwenguihw)、[wmg1](https://gitcode.com/wmg1)、[liyuanqiang](https://gitcode.com/liyuanqiang)、[llqx-1](https://gitcode.com/llqx-1)、[wuyi_huawei](https://gitcode.com/wuyi_huawei)、[merlinsantosh](https://gitcode.com/merlinsantosh)、[lhlll](https://gitcode.com/lhlll)、[pingchuantang](https://gitcode.com/pingchuantang)、[F0rty-tw0](https://gitcode.com/F0rty-tw0)、[pyq17870581669](https://gitcode.com/pyq17870581669)、[luo-yong-qing](https://gitcode.com/luo-yong-qing)、[ji-jun1](https://gitcode.com/ji-jun1)。
 
 <a id="paper-citations"></a>
 

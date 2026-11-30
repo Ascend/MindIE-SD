@@ -4,7 +4,7 @@
 
 ## 1. 背景与问题
 
-MindIE-SD 提供以存代算的缓存加速能力（`AttentionCache` / `DiTBlockCache`），通过在
+MindIE SD 提供以存代算的缓存加速能力（`AttentionCache` / `DiTBlockCache`），通过在
 block / Attention 粒度上复用中间结果，减少扩散模型相邻采样步之间的冗余计算。
 
 **问题**：使能 cache 后，模型原本自带的 hook 操作会被跳过。例如用户通过

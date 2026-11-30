@@ -1,8 +1,10 @@
 # 安装指导
 
-## Python包安装
+本文档介绍 MindIE SD 的安装指导，涵盖 Python 包安装（安装依赖、快速安装、源码安装）与 vLLM-Omni 镜像安装两种方式，适用于需要安装 MindIE SD 的用户。
 
-MindIE SD 是一个 Python 包，它基于PyTorch构建，可以轻松集成到 Python 应用程序中。
+## Python 包安装
+
+MindIE SD 是一个 Python 包，它基于 PyTorch 构建，可以轻松集成到 Python 应用程序中。
 
 Python 包安装适用于大多数使用场景，但需要手动安装 CANN。如果希望免去手动安装 CANN 的步骤，也可以选择镜像安装：直接从昇腾社区拉取镜像并启动容器即可。
 
@@ -15,7 +17,7 @@ Python 包安装适用于大多数使用场景，但需要手动安装 CANN。�
 
 #### CANN 安装
 
-MindIE SD 依赖 CANN Toolkit 开发套件包和 CANN ops 算子包，请参考 <a href="https://gitcode.com/cann/ops-cv/blob/master/docs/zh/install/quick_install.md" target="_blank" rel="noopener noreferrer">CANN 软件安装指南</a>
+MindIE SD 依赖 CANN Toolkit 开发套件包和 CANN ops 算子包，请参考 <a href="https://gitcode.com/cann/ops-cv/blob/master/docs/zh/install/quick_install.md" target="_blank" rel="noopener noreferrer">CANN 软件安装指南</a>。
 
 安装完成后，执行以下命令设置环境变量（以默认安装路径为例）：
 
@@ -25,8 +27,8 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 #### 注意事项
 
-1. MindIE SD主要依赖TorchNPU的版本，会尽力满足其要求的CANN以及Python版本要求。
-2. CANN版本安装后，安装路径下提供进程级环境变量设置脚本`set_env.sh`，以自动完成环境变量设置，该脚本包含如[表1 环境变量](#table_environment0001)所示中的LD_LIBRARY_PATH和ASCEND_CUSTOM_OPP_PATH，用户进程结束后自动失效。
+1. MindIE SD主要依赖TorchNPU的版本，会尽力满足其对CANN以及Python版本的要求。
+2. CANN版本安装后，安装路径下提供进程级环境变量设置脚本`set_env.sh`，以自动完成环境变量设置，该脚本包含如[表1 环境变量](#table_environment0001)所示的LD_LIBRARY_PATH和ASCEND_CUSTOM_OPP_PATH，用户进程结束后自动失效。
 
 **表 1** 环境变量<a id="table_environment0001"></a>
 
@@ -38,7 +40,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 ### 快速安装
 
-现在最简单的方式是通过 pip 源安装，我们的软件包名字叫 mindiesd，与仓库名有些不一样。在安装 mindiesd 之前，需要先安装相关 python 依赖包：
+现在最简单的方式是通过 pip 源安装，我们的软件包名字叫 mindiesd，与仓库名有些不一样。在安装 mindiesd 之前，需要先安装相关 Python 依赖包。
 
 > `requirements.txt` 位于本仓库根目录，执行下面的命令前需先获取该文件：克隆仓库（`git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD`）或从仓库单独下载 `requirements.txt`。
 

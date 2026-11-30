@@ -1,14 +1,14 @@
 # 编译特性
 
-MindIE SD 基于 PyTorch 的 `torch.compile` 编译器提供自定义后端 `MindieSDBackend()`，在昇腾芯片上提供两套互补的加速能力：
+MindIE SD 基于 PyTorch 的 `torch.compile` 编译器提供自定义后端 `MindieSDBackend()`，在昇腾芯片上提供两种互补的加速能力。
 
 - **Pattern 融合**：利用 Pattern Matcher 将常见算子组合自动替换为昇腾融合算子，减少 kernel 启动开销
 - **ACLGraph 加速**：通过 `torch.npu.NPUGraph` 将计算图捕获为静态执行图，replay 时跳过动态图调度
 
 两项能力通过 `CompilationConfig` 统一控制。
 
->[!NOTE]说明
->当使能该特性后，模型运行初期存在一定的编译耗时（默认最多进行8次尝试），但是在后续运行中，一般不会再次编译。在实际benchmark测试过程中，需要将预热阶段的耗时去除。
+>[!NOTE] 说明
+>使能该特性后，模型运行初期存在一定的编译耗时（默认最多进行8次尝试），但是在后续运行中，一般不会再次编译。在实际benchmark测试过程中，需要将预热阶段的耗时去除。
 
 ## 基本用法
 
@@ -73,14 +73,14 @@ Pattern 融合的开关通过 `fusion_patterns` 控制：
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
-| `fusion_patterns.enable_rms_norm` | `True` | RMSNorm 融合 |
-| `fusion_patterns.enable_rope` | `True` | RoPE 融合 |
-| `fusion_patterns.enable_adalayernorm` | `True` | AdaLayerNorm 融合 |
-| `fusion_patterns.enable_fast_gelu` | `True` | fastGELU 融合 |
-| `fusion_patterns.enable_mul_add` | `True` | Mul+Add 融合 |
-| `fusion_patterns.enable_gelu_quant_fusion` | `False` | gelu → 动态 MX 量化链融合为 `npu_gelu_quant`；默认关闭，需 NPU 数值回归后再开启 |
-| `fusion_patterns.enable_rope_cast_fusion` | `False` | 消除 `npu_rotary_mul` 两端的 fp32 cast；默认关闭，需质量回归后再开启 |
-| `fusion_patterns.gelu_quant_approximate` | `"tanh"` | gelu-quant 融合在链头为 `npu_fast_gelu`（无可透传的近似参数）时采用的近似模式；链头为 `aten.gelu` 时透传其自身设置 |
+|fusion_patterns.enable_rms_norm| `True` | RMSNorm 融合 |
+|fusion_patterns.enable_rope| `True` | RoPE 融合 |
+|fusion_patterns.enable_adalayernorm| `True` | AdaLayerNorm 融合 |
+|fusion_patterns.enable_fast_gelu| `True` | fastGELU 融合 |
+|fusion_patterns.enable_mul_add| `True` | Mul+Add 融合 |
+|fusion_patterns.enable_gelu_quant_fusion| `False` | gelu → 动态 MX 量化链融合为 `npu_gelu_quant`；默认关闭，需 NPU 数值回归后再开启 |
+|fusion_patterns.enable_rope_cast_fusion| `False` | 消除 `npu_rotary_mul` 两端的 fp32 cast；默认关闭，需质量回归后再开启 |
+|fusion_patterns.gelu_quant_approximate| `"tanh"` | gelu-quant 融合在链头为 `npu_fast_gelu`（无可透传的近似参数）时采用的近似模式；链头为 `aten.gelu` 时透传其自身设置 |
 
 ## 后端选择（backend_mode）
 
@@ -88,10 +88,10 @@ Pattern 融合的开关通过 `fusion_patterns` 控制：
 
 | 取值 | 说明 |
 |------|------|
-| `"default"` | 仅 Pattern 融合（AOT Autograd），不做图捕获 |
-| `"aclgraph_only"` | 仅 ACLGraph 捕获；`aclgraph_enable_patterns=True` 时先施加轻量算子展开与 Pattern 融合 |
-| `"aclgraph_with_compile"` | 先完整编译（Pattern 融合 + AOT Autograd），再捕获为 ACLGraph |
-| `"npugraph_ex"` | 走 torch_npu 的 `npugraph_ex.compile_fx` 入口 |
+|"default"| 仅 Pattern 融合（AOT Autograd），不做图捕获 |
+|"aclgraph_only"| 仅 ACLGraph 捕获；`aclgraph_enable_patterns=True` 时先施加轻量算子展开与 Pattern 融合 |
+|"aclgraph_with_compile"| 先完整编译（Pattern 融合 + AOT Autograd），再捕获为 ACLGraph |
+|"npugraph_ex"| 走 torch_npu 的 `npugraph_ex.compile_fx` 入口 |
 
 `BackendMode` 枚举成员名（如 `"NPUGRAPH_EX"`）与取值字符串等价。无法识别的取值会告警并被忽略，回退到按布尔字段推导；目标后端不可用时（NPU 不可用、`npugraph_ex` 不可用）自动降级到 `default` 并告警。
 
@@ -162,13 +162,13 @@ MindIE SD 在未显式配置该项时默认置为 `True`，首次生效时打印
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
-| `aclgraph_only` | `False` | 仅 ACLGraph，跳过 Pattern 融合 |
-| `aclgraph_with_compile` | `False` | 先 Pattern 融合，再捕获为 ACLGraph |
-| `aclgraph_breakpoints` | `None` | 分段捕获断点节点名列表，为空时整图单段捕获（见 [Breakable Graph 分段捕获](#breakable-graph-分段捕获)） |
-| `aclgraph_enable_patterns` | `False` | `aclgraph_only` / `npugraph_ex` 下是否在捕获前做轻量算子展开与 Pattern 融合 |
-| `enable_freezing` | `True` | 编译前是否执行常量折叠 |
-| `safe_output_mode` | `True` | ACLGraph replay 时是否 clone 输出 |
-| `graph_log_url` | `None` | 调试用 graph transform 日志 URL |
+|aclgraph_only| `False` | 仅 ACLGraph，跳过 Pattern 融合 |
+|aclgraph_with_compile| `False` | 先 Pattern 融合，再捕获为 ACLGraph |
+|aclgraph_breakpoints| `None` | 分段捕获断点节点名列表，为空时整图单段捕获（见 [Breakable Graph 分段捕获](#breakable-graph-分段捕获)） |
+|aclgraph_enable_patterns| `False` | `aclgraph_only` / `npugraph_ex` 下是否在捕获前做轻量算子展开与 Pattern 融合 |
+|enable_freezing| `True` | 编译前是否执行常量折叠 |
+|safe_output_mode| `True` | ACLGraph replay 时是否 clone 输出 |
+|graph_log_url| `None` | 调试用 graph transform 日志 URL |
 
 ### 使用示例
 
@@ -220,7 +220,7 @@ for audio_chunk in chunks:
 - **环境依赖**：仅昇腾 NPU 环境支持
 - **输入 shape**：运行时输入 shape 须与捕获时一致，变更会触发重新捕获
 - **动态特性**：不支持动态 shape、动态 control flow 或 conditional branching
-- **首次耗时**：首次触发图捕获存在一次性耗时开销
+- **首次耗时**：首次触发图捕获存在一次性耗时
 - **graph.update**：不提供 `graph.update` 接口（该接口用于 LLM 场景动态注入 attention metadata，SD 场景不需要）
 - **配置时机**：`CompilationConfig` 需在 `torch.compile()` 调用前完成配置
 
@@ -230,9 +230,9 @@ for audio_chunk in chunks:
 
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
-| `MINDIE_SD_ATTENTION_DYNAMO_DISABLE` | `1` | 对 `attention_forward` 关闭 Dynamo 追踪。关闭追踪是为绕开旧环境 autocast 相关的 trace 崩溃，避免打断整图编译。设为 `0` 可让 attention 回到图内，用于在 NPU 上复验该崩溃是否已消失并做 A/B 对比 |
-| `MINDIE_SD_DYNAMO_COMPAT_PATCHES` | `1` | 进程级 Dynamo 兼容补丁：NPU 下的 triton/TMA 设备探测、`torch_npu` 对 `os.getenv` 的包装（会导致 trace 期碎图）。设为 `0` 整体关闭，用于与 torch_npu 官方补丁共存或排除本补丁影响 |
-| `MINDIE_SD_ADALN_DTYPE_ALIGN` | `1` | AdaLayerNorm 融合前把调制量对齐到 `x.dtype`。融合算子要求所有输入 dtype 一致，不能依赖 eager 的类型提升。设为 `0` 关闭对齐，此时需调用方自行保证 dtype 一致 |
+|MINDIE_SD_ATTENTION_DYNAMO_DISABLE| `1` | 对 `attention_forward` 关闭 Dynamo 追踪。关闭追踪是为绕开旧环境 autocast 相关的 trace 崩溃，避免打断整图编译。设为 `0` 可让 attention 回到图内，用于在 NPU 上复验该崩溃是否已消失并做 A/B 对比 |
+|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | 进程级 Dynamo 兼容补丁：NPU 下的 triton/TMA 设备探测、`torch_npu` 对 `os.getenv` 的包装（会导致 trace 期碎图）。设为 `0` 整体关闭，用于与 torch_npu 官方补丁共存或排除本补丁影响 |
+|MINDIE_SD_ADALN_DTYPE_ALIGN| `1` | AdaLayerNorm 融合前把调制量对齐到 `x.dtype`。融合算子要求所有输入 dtype 一致，不能依赖 eager 的类型提升。设为 `0` 关闭对齐，此时需调用方自行保证 dtype 一致 |
 
 ### 问题定位技巧
 

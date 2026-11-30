@@ -1,5 +1,7 @@
 # 稀疏
 
+本文档介绍稀疏注意力特性，通过sparse_attention接口提供rf_v2、rf_v3和ada_bsa三种稀疏方案及参数说明，适用于在昇腾NPU上优化图像和视频生成模型推理性能的用户。
+
 ## 稀疏注意力概述
 
 注意力机制是 DiT 类模型的核心计算瓶颈。在推理过程中，Q 和 K 的注意力分数矩阵中有大量冗余计算——部分 Token 对之间的相关性极低，对生成结果几乎没有贡献。稀疏注意力的基本思想是：跳过这些不重要的计算，只保留关键 Token 对之间的注意力交互，从而减少计算量，降低推理延迟。
@@ -54,7 +56,7 @@ RainFusion2.0 是一种在线自适应的块稀疏注意力方案，通过以下
 
 - **优先使用 rf_v2（RainFusion2.0）**：端到端加速 1.5–1.8×，质量基本无损，覆盖图像和视频模型。
 <!-- npu="950" id2 -->
-- **Ascend 950PR&950DT系列产品使用 rf_v3**：rf_v2 在 Ascend 950PR&950DT系列产品上自动路由到 rf_v3；需要量化加速时可选 `precision="fp8"` 或 `"mxfp4"`。
+- **Ascend 950PR&950DT系列产品使用 rf_v3**：rf_v2 在 Ascend 950PR&950DT系列产品上自动路由到 rf_v3。需要量化加速时可选 `precision="fp8"` 或 `"mxfp4"`。
 <!-- end id2 -->
 - **ada_bsa 备选**：当 rf_v2 不满足模型兼容性要求时尝试。
 - **默认 sparsity 建议**：图像任务从 0.6 起步，视频任务从 0.8 起步，根据生成质量微调。
@@ -75,17 +77,17 @@ out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="r
 
 | 参数 | 必选 | 说明 |
 |------|------|------|
-| `sparse_type` | 否 | 稀疏策略：`None`（全注意力）、`"rf_v2"`、`"ada_bsa"` |
-| `sparsity` | 否 | 稀疏率，取值范围 `[0, 1]`，`0` 表示不稀疏 |
-| `video_spans` | 否 | 视频区间列表，每项为 `{"start": int, "latent_shape": [T, H, W]}`，支持多个视频片段 |
-| `image_spans` | 否 | 参考图区间列表，每项为 `{"start": int, "latent_shape": [H, W]}`，需同时提供 `video_spans` 和 `image_sparsity` |
-| `image_sparsity` | 否 | 参考图独立稀疏率，范围 `[0, 1]`；`0` 表示保留全部参考图块，默认 `None` |
-| `txt_len` | 否 | 文本 Token 长度，仅在 `sparse_type="rf_v2"` 时生效 |
-| `latent_shape_q` | 否 | Query 潜空间形状 `[t, h, w]`，仅在 `sparse_type="rf_v2"` 时生效 |
-| `latent_shape_k` | 否 | Key 潜空间形状 `[t, h, w]`，仅在 `sparse_type="rf_v2"` 时生效 |
-| `keep_sink` | 否 | 是否保留 Sink Token，仅在 `sparse_type="ada_bsa"` 时生效 |
-| `keep_recent` | 否 | 是否保留 Recent Token，仅在 `sparse_type="ada_bsa"` 时生效 |
-| `cdf_threshold` | 否 | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
+| sparse_type | 否 | 稀疏策略：`None`（全注意力）、`"rf_v2"`、`"ada_bsa"` |
+| sparsity | 否 | 稀疏率，取值范围 `[0, 1]`，`0` 表示不稀疏 |
+| video_spans | 否 | 视频区间列表，每项为 `{"start": int, "latent_shape": [T, H, W]}`，支持多个视频片段 |
+| image_spans | 否 | 参考图区间列表，每项为 `{"start": int, "latent_shape": [H, W]}`，需同时提供 `video_spans` 和 `image_sparsity` |
+| image_sparsity | 否 | 参考图独立稀疏率，范围 `[0, 1]`；`0` 表示保留全部参考图块，默认 `None` |
+| txt_len | 否 | 文本 Token 长度，仅在 `sparse_type="rf_v2"` 时生效 |
+| latent_shape_q | 否 | Query 潜空间形状 `[t, h, w]`，仅在 `sparse_type="rf_v2"` 时生效 |
+| latent_shape_k | 否 | Key 潜空间形状 `[t, h, w]`，仅在 `sparse_type="rf_v2"` 时生效 |
+| keep_sink | 否 | 是否保留 Sink Token，仅在 `sparse_type="ada_bsa"` 时生效 |
+| keep_recent | 否 | 是否保留 Recent Token，仅在 `sparse_type="ada_bsa"` 时生效 |
+| cdf_threshold | 否 | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
 
 ### 使用示例
 
@@ -121,8 +123,8 @@ out = sparse_attention(
 `rf_v2`、`rf_v3` 支持通过 `video_spans` 描述拼接序列中的视频片段，并通过 `image_spans`、`image_sparsity` 对参考图单独设置稀疏率；`sparsity` 仍控制视频稀疏率。
 
 - `start` 为原始 Q/K/V 序列中的 Token 偏移，区间长度为潜空间形状各维的乘积。区间须按起点排序、互不重叠，并位于未填充的有效序列内。
-- 提供 `video_spans` 时，不再设置 `txt_len`、`latent_shape_q`、`latent_shape_k`；适用于 Q/K/V 等长的自注意力。
-- `image_spans` 与 `image_sparsity` 必须同时提供或同时省略（均默认 `None`）。无参考图时省略两者；不单独配置的非视频 Token 保持全注意力。
+- 提供 `video_spans` 时，不再设置 `txt_len`、`latent_shape_q`、`latent_shape_k`，适用于 Q/K/V 等长的自注意力。
+- `image_spans` 与 `image_sparsity` 必须同时提供或同时省略（均默认 `None`）。无参考图时省略两者；未单独配置的非视频 Token 保持全注意力。
 - 参考图稀疏作用于视频 Query 对参考图 Key 块的访问，保留首帧保护，每张参考图至少保留一个块。
 
 例如，有效序列依次包含 256 个文本 Token、256 个参考图 Token 和 1024 个视频 Token：
@@ -142,6 +144,6 @@ out = sparse_attention(
 
 ### 注意事项
 
-- 稀疏率的取值需要在加速比和生成质量间权衡。参考实验数据：`sparsity=0.8` 时端到端加速 1.5–1.8×，质量指标与全注意力基本持平；建议图像任务从 0.6 开始调试，视频任务从 0.8 开始调试。
+- 稀疏率的取值需要在加速比和生成质量间权衡。参考实验数据：`sparsity=0.8` 时端到端加速 1.5–1.8×，质量指标与全注意力基本持平。建议图像任务从 0.6 开始调试，视频任务从 0.8 开始调试。
 - `block_size` 参数当前仅支持 128。
 - 本接口仅提供前向推理，不支持反向梯度计算。

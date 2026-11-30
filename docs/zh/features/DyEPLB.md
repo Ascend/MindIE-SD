@@ -1,5 +1,7 @@
 # 动态专家负载均衡
 
+本文档介绍动态专家负载均衡方案，通过负载信息动态调整Rank上的专家权重实现专家负载均衡与模型推理加速，适用于DiT-MoE模型专家并行推理场景。
+
 ## 通用原理
 
 随着视觉生成模型向 DiT 架构演进，引入 MoE 机制以突破 Scaling Law 已成为行业共识。然而，DiT-MoE 庞大的参数规模迫使我们采用专家并行（EP）策略。与 LLM 不同，视觉数据的强空间局部性极易诱发特定专家过载，导致严重的计算负载不均。更进一步，扩散模型的去噪过程中专家激活分布呈现出显著的时序动态变化，这意味着传统的静态负载均衡策略在面对这种时空双重异构性时彻底失效。
@@ -25,22 +27,22 @@
 
 ### 适配流程
 
-> [!NOTE]说明
-> 为了最小程度地减少对主推理的影响，将算法和专家权重的拼接使用额外的线程和进程来处理。
+>[!NOTE] 说明
+> 为了最大限度地减少对主推理的影响，算法和专家权重的拼接使用额外的线程和进程来处理。
 
 1. 启动 EPLB 算法进程。启动参数如下：
 
    | 参数 | 默认值 | 说明 |
    |------|--------|------|
-   | `world_size` | 必填 | EP 数 |
-   | `expert_num` | 必填 | 全局专家数量 |
-   | `block_num` | 必填 | MoE 层数 |
-   | `max_move` | — | EX 模式下最大移动专家数量 |
-   | `redundant` | — | 冗余专家数 |
-   | `mode` | 必填 | A2A / AG / EX |
-   | `auth_key` | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥 |
+   | world_size | 必填 | EP 数 |
+   | expert_num | 必填 | 全局专家数量 |
+   | block_num | 必填 | MoE 层数 |
+   | max_move | — | EX 模式下最大移动专家数量 |
+   | redundant | — | 冗余专家数 |
+   | mode | 必填 | A2A / AG / EX |
+   | auth_key | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥 |
 
-   调度器和所有 worker 主机必须配置相同的非空密钥。例如，使用 `python -c "import secrets; print(secrets.token_hex(16))"` 生成密钥，并在所有主机上将 `EPLB_AUTH_KEY` 设置为该值。空字符串或仅含空白的密钥会被拒绝。调度器自动生成的密钥不会写入日志或分发给 worker；需要 worker 连接时请配置共享密钥。
+   调度器和所有 worker 主机必须配置相同的非空密钥。例如，使用 `python -c "import secrets; print(secrets.token_hex(16))"` 生成密钥，并在所有主机上将 `EPLB_AUTH_KEY` 设置为该值。空字符串或仅含空白的密钥会被拒绝。调度器自动生成的密钥不会写入日志或分发给 worker。需要 worker 连接时请配置共享密钥。
 
    ```shell
    python -m mindiesd.eplb.eplb_scheduler \
@@ -100,7 +102,7 @@
        self.local_expert_num = local_expert_num
 
    tokens = torch_npu.npu_grouped_matmul_finalize_routing()
-    ```
+   ```
 
 ### 类说明
 
@@ -112,8 +114,8 @@ from mindiesd.eplb.collector import ExpertLoadCollector
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `expert_num` | `int` | 是 | - | 全局专家数 |
-| `lb_interval` | `int` | 否 | `1` | EPLB 间隔步数 |
+|expert_num| `int` | 是 | - | 全局专家数 |
+|lb_interval| `int` | 否 | `1` | EPLB 间隔步数 |
 
 #### DynamicDispatcher
 
@@ -123,11 +125,11 @@ from mindiesd.eplb.dispatcher import DynamicDispatcher
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `expert_num` | `int` | 是 | - | 全局专家数 |
-| `weight1` | `Tensor` | 是 | - | UP 权重 |
-| `weight2` | `Tensor` | 是 | - | DOWN 权重 |
-| `rank_in_group` | `int` | 是 | - | EP 通信组组内编号 |
-| `ep_size` | `int` | 是 | - | EP 数 |
+|expert_num| `int` | 是 | - | 全局专家数 |
+|weight1| `Tensor` | 是 | - | UP 权重 |
+|weight2| `Tensor` | 是 | - | DOWN 权重 |
+|rank_in_group| `int` | 是 | - | EP 通信组内编号 |
+|ep_size| `int` | 是 | - | EP 数 |
 
 #### construct_expert_info_transfer_pool
 
@@ -137,9 +139,9 @@ from mindiesd.eplb.task_manager import construct_expert_info_transfer_pool
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `module` | `Module` | 是 | - | 初始化后的 model |
-| `rank_in_group` | `int` | 是 | - | EP 通信组组内编号 |
-| `device` | `int` | 是 | - | rank 对应的 device 编号 |
-| `ip` | `str` | 是 | - | 与服务端 ip 一致 |
-| `port` | `int` | 是 | - | 与服务端 port 一致 |
-| `auth_key` | `str` | 是 | - | 显式传入与调度器相同的非空密钥；worker 接口不会自动读取环境变量 |
+|module| `Module` | 是 | - | 初始化后的 model |
+|rank_in_group| `int` | 是 | - | EP 通信组内编号 |
+|device| `int` | 是 | - | rank 对应的 device 编号 |
+|ip| `str` | 是 | - | 与服务端 ip 一致 |
+|port| `int` | 是 | - | 与服务端 port 一致 |
+|auth_key| `str` | 是 | - | 显式传入与调度器相同的非空密钥；worker 接口不会自动读取环境变量 |

@@ -1,6 +1,6 @@
 # QuantBatchMatmulV3 + SwiGLU + DynamicMxQuant
 
-CATLASS Python-DSL 融合算子（Ascend 950 / DAV_3510）：MXFP8/MXFP4 输入的量化
+CATLASS Python-DSL 融合算子（Ascend 950PR&950DT系列产品 / DAV_3510）：MXFP8/MXFP4 输入的量化
 matmul，接 SwiGLU，再输出 Dynamic MX 量化的 MXFP8/MXFP4。
 
 ## 语义
@@ -20,13 +20,13 @@ Y, SY = dynamic_mx_quant(S16)                 # 32 元素一块，输出 MXFP8 �
 
 | 名称 | FP8 模式 | FP4 模式 |
 | --- | --- | --- |
-| `a` | `uint8 [M, K]` E4M3FN | `uint8 [M, K/2]` E2M1 沿 K 打包 |
-| `scale_a` | `uint8 [M, K/64, 2]` E8M0 | 同左 |
-| `b` | `uint8 [K, N]` E4M3FN | `uint8 [N, K/2]`，逻辑 `[K, N]` 列主序 |
-| `scale_b` | `uint8 [K/64, N, 2]` E8M0 | 同左 |
-| `in_fp4` / `out_fp4` | `int` 0/1 选择输入/输出格式 | |
-| `y` | `uint8 [M, N/2]`（out_fp4=0）或 `[M, N/4]`（out_fp4=1） | |
-| `scale_y` | `uint8 [M, N/128, 2]` E8M0 | |
+|a| `uint8 [M, K]` E4M3FN | `uint8 [M, K/2]` E2M1 沿 K 打包 |
+|scale_a| `uint8 [M, K/64, 2]` E8M0 | 同左 |
+|b| `uint8 [K, N]` E4M3FN | `uint8 [N, K/2]`，逻辑 `[K, N]` 列主序 |
+|scale_b| `uint8 [K/64, N, 2]` E8M0 | 同左 |
+| in_fp4 / out_fp4 | `int` 0/1 选择输入/输出格式 | |
+|y| `uint8 [M, N/2]`（out_fp4=0）或 `[M, N/4]`（out_fp4=1） | |
+|scale_y| `uint8 [M, N/128, 2]` E8M0 | |
 
 约束：`K % 64 == 0`，`N % 128 == 0`。`N` 是 matmul 输出宽度；SwiGLU 将宽度减半，
 随后每 32 个输出共享一个 E8M0 scale，因此每行有 `N/64` 个 scale 字节，每两个
@@ -68,7 +68,7 @@ CPU golden 位于 `tests/ops/qbmm_swiglu_mxquant/reference.py`，随算子测试
 | ATK 500 例泛化 | 500/500，Pass |
 | 与官方 `quant_matmul_activation_quant` 60 例 mxFP8 对比 | 60/60，cross y/scale 匹配率 1.0 |
 
-性能（Ascend950DT，msprof kernel）：
+性能（Ascend 950DT，msprof kernel）：
 
 | 用例 | kernel | 对小算子拼接基线 |
 | --- | ---: | ---: |

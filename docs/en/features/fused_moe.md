@@ -50,31 +50,31 @@ fused_moe(
 
 | Parameter | Type | Required | Default | Description |
 | ------ | ------ | ------ | -------- | ------ |
-| `hidden_states` | `torch.Tensor` | Yes | - | Input activations, shape `[..., hidden_size]`, at least 2 dimensions. |
-| `router_logits` | `torch.Tensor` | Yes | - | Router logits, shape `[..., num_experts]`, at least 2 dimensions; leading dimensions must match `hidden_states`. |
-| `num_experts` | `int` | Yes | - | Total number of experts, must match the last dimension of `router_logits`. Must be divisible by EP group size when using EP. |
-| `top_k` | `int` | Yes | - | Number of experts selected per token, range `[1, num_experts]`. |
-| `w13_weight` | `torch.Tensor` | Yes | - | Fused gate/up projection weight, shape `[local_experts, hidden_size, 2 * intermediate_size]`, must be a 3D tensor. |
-| `w2_weight` | `torch.Tensor` | Yes | - | Down projection weight, shape `[local_experts, intermediate_size, hidden_size]`, must have the same `local_experts` as `w13_weight`. |
-| `w13_bias` | `torch.Tensor` / `None` | No | `None` | Gate/up projection bias, shape `[local_experts, 2 * intermediate_size]`, must match `w13_weight` expert and output dimensions. |
-| `w2_bias` | `torch.Tensor` / `None` | No | `None` | Down projection bias, shape `[local_experts, hidden_size]`, must match `w2_weight` expert and output dimensions. |
-| `quant_config` | `QuantConfig` / `None` | No | `None` | MindIE SD quantization config for enabling quantization in the MoE forward flow. |
-| `w13_weight_scale` | `torch.Tensor` / `None` | No | `None` | Quantization scale for `w13_weight`. |
-| `w2_weight_scale` | `torch.Tensor` / `None` | No | `None` | Quantization scale for `w2_weight`. |
-| `tp_group` | `dist.ProcessGroup` / `None` | No | `None` | TP communication group. Takes effect when EP is not enabled and TP group size > 1. |
-| `ep_group` | `dist.ProcessGroup` / `None` | No | `None` | EP communication group. Takes priority when EP group size > 1. |
-| `dispatcher_type` | `str` / `None` | No | `None` | Token dispatch strategy. Options: `"static"`, `"dynamic"`; `None` auto-selects based on platform and communication config. `"dynamic"` is only supported in EP scenarios. |
-| `inputs_sharded` | `bool` | No | `False` | Whether inputs are already sharded along the token dimension across the current MoE communication group. |
-| `k_group` | `int` | No | `1` | Number of expert groups selected per token in grouped routing, range `[1, group_count]`. |
-| `group_count` | `int` | No | `1` | Total number of expert groups; `num_experts` must be divisible by `group_count`. |
-| `group_select_mode` | `int` | No | `0` | Expert group scoring method. `0` uses max score within group, `1` uses sum of top-2 scores within group. Each group must have at least 2 experts when using `1`. |
-| `routing_method` | `str` | No | `"softmax"` | Router logit scoring method, options: `"softmax"` or `"sigmoid"`. |
-| `renormalize` | `bool` | No | `False` | Whether to re-normalize top-k routing weights selected by softmax routing. Sigmoid routing outputs normalized weights per NPU gating top-k operator semantics. |
-| `routed_scaling_factor` | `float` | No | `1.0` | Routing weight scaling factor, applied during expert selection. |
-| `custom_routing_function` | `callable` / `None` | No | `None` | Custom routing function, called as `custom_routing_function(hidden_states, gating_output, topk, renormalize)`, must return `(topk_weights, topk_ids)`. |
-| `reduce_routed_out` | `bool` | No | `True` | Whether the static dispatcher all-reduces routed output when `inputs_sharded=False`. |
-| `return_dispatcher_type` | `bool` | No | `False` | Whether to return the resolved dispatcher type together with the MoE output. The dispatcher type is `"static"` or `"dynamic"`. |
-| `use_fused_op` | `bool` | No | `False` | Whether to prefer the fused operator path. Currently unsupported; setting `True` falls back to the non-fused path. Default `False` directly uses the non-fused path. |
+|hidden_states| `torch.Tensor` | Yes | - | Input activations, shape `[..., hidden_size]`, at least 2 dimensions. |
+|router_logits| `torch.Tensor` | Yes | - | Router logits, shape `[..., num_experts]`, at least 2 dimensions; leading dimensions must match `hidden_states`. |
+|num_experts| `int` | Yes | - | Total number of experts, must match the last dimension of `router_logits`. Must be divisible by EP group size when using EP. |
+|top_k| `int` | Yes | - | Number of experts selected per token, range `[1, num_experts]`. |
+|w13_weight| `torch.Tensor` | Yes | - | Fused gate/up projection weight, shape `[local_experts, hidden_size, 2 * intermediate_size]`, must be a 3D tensor. |
+|w2_weight| `torch.Tensor` | Yes | - | Down projection weight, shape `[local_experts, intermediate_size, hidden_size]`, must have the same `local_experts` as `w13_weight`. |
+|w13_bias| `torch.Tensor` / `None` | No | `None` | Gate/up projection bias, shape `[local_experts, 2 * intermediate_size]`, must match `w13_weight` expert and output dimensions. |
+|w2_bias| `torch.Tensor` / `None` | No | `None` | Down projection bias, shape `[local_experts, hidden_size]`, must match `w2_weight` expert and output dimensions. |
+|quant_config| `QuantConfig` / `None` | No | `None` | MindIE SD quantization config for enabling quantization in the MoE forward flow. |
+|w13_weight_scale| `torch.Tensor` / `None` | No | `None` | Quantization scale for `w13_weight`. |
+|w2_weight_scale| `torch.Tensor` / `None` | No | `None` | Quantization scale for `w2_weight`. |
+|tp_group| `dist.ProcessGroup` / `None` | No | `None` | TP communication group. Takes effect when EP is not enabled and TP group size > 1. |
+|ep_group| `dist.ProcessGroup` / `None` | No | `None` | EP communication group. Takes priority when EP group size > 1. |
+|dispatcher_type| `str` / `None` | No | `None` | Token dispatch strategy. Options: `"static"`, `"dynamic"`; `None` auto-selects based on platform and communication config. `"dynamic"` is only supported in EP scenarios. |
+|inputs_sharded| `bool` | No | `False` | Whether inputs are already sharded along the token dimension across the current MoE communication group. |
+|k_group| `int` | No | `1` | Number of expert groups selected per token in grouped routing, range `[1, group_count]`. |
+|group_count| `int` | No | `1` | Total number of expert groups; `num_experts` must be divisible by `group_count`. |
+|group_select_mode| `int` | No | `0` | Expert group scoring method. `0` uses max score within group, `1` uses sum of top-2 scores within group. Each group must have at least 2 experts when using `1`. |
+|routing_method| `str` | No | `"softmax"` | Router logit scoring method, options: `"softmax"` or `"sigmoid"`. |
+|renormalize| `bool` | No | `False` | Whether to re-normalize top-k routing weights selected by softmax routing. Sigmoid routing outputs normalized weights per NPU gating top-k operator semantics. |
+|routed_scaling_factor| `float` | No | `1.0` | Routing weight scaling factor, applied during expert selection. |
+|custom_routing_function| `callable` / `None` | No | `None` | Custom routing function, called as `custom_routing_function(hidden_states, gating_output, topk, renormalize)`, must return `(topk_weights, topk_ids)`. |
+|reduce_routed_out| `bool` | No | `True` | Whether the static dispatcher all-reduces routed output when `inputs_sharded=False`. |
+|return_dispatcher_type| `bool` | No | `False` | Whether to return the resolved dispatcher type together with the MoE output. The dispatcher type is `"static"` or `"dynamic"`. |
+|use_fused_op| `bool` | No | `False` | Whether to prefer the fused operator path. Currently unsupported; setting `True` falls back to the non-fused path. Default `False` directly uses the non-fused path. |
 
 ### Return Value
 
@@ -110,13 +110,13 @@ Two token dispatch strategies are supported:
 When `dispatcher_type=None`, the API auto-selects based on communication mode and NPU model:
 
 <!-- npu="A3" id1 -->
-- Atlas 800I A3 SuperPoD Server use dynamic dispatcher in EP scenarios.
+- Atlas 800I A3 SuperPoD Server uses dynamic dispatcher in EP scenarios.
 <!-- end id1 -->
 <!-- npu="950" id2 -->
 - 950PR&950DT products use dynamic dispatcher in EP scenarios.
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- Atlas 800I A2 inference server use static dispatcher.
+- Atlas 800I A2 inference server uses the static dispatcher.
 <!-- end id3 -->
 - non-EP scenarios (single-card/TP) always use static dispatcher.
 
@@ -136,7 +136,12 @@ Callers must ensure that input activation and router logit layouts are consisten
 
 When `quant_config` is not provided, or `quant_config.quant_algo` is `None` / `NO_QUANT`, the MoE forward flow runs in non-quantized mode. The following quantization configuration is currently supported:
 
-- `QuantConfig(quant_algo=QuantAlgorithm.W8A8_DYNAMIC)`: W8A8 dynamic quantization, weights using INT8.
+<!-- npu="A3,910b" id4 -->
+- `QuantConfig(quant_algo=QuantAlgorithm.W8A8_DYNAMIC)`: W8A8 dynamic quantization, supported on Atlas 800I A2 inference server / Atlas 800I A3 SuperPoD Server.
+<!-- end id4 -->
+<!-- npu="950" id5 -->
+- `QuantConfig(quant_algo=QuantAlgorithm.W8A8_MXFP8)`: W8A8 MXFP8 quantization, supported on 950PR&950DT products.
+<!-- end id5 -->
 
 ### Routing Selection
 
@@ -230,9 +235,10 @@ out = fused_moe(
 )
 ```
 
-#### INT8 Dynamic Quant MoE
+<!-- npu="A3,910b" id6 -->
+#### W8A8 Dynamic Quant MoE (Atlas 800I A2 inference server / Atlas 800I A3 SuperPoD Server)
 
-The INT8 path requires `w13_weight` and `w2_weight` to be `torch.int8`, along with corresponding quantization scales. MindIE SD checks weight format before MLP computation; if weights are not in NPU NZ format, they are automatically converted to NZ before calling INT8 grouped MLP operators.
+The W8A8 dynamic quant path requires `w13_weight` and `w2_weight` to be `torch.int8`, along with corresponding quantization scales. MindIE SD checks weight format before MLP computation; if weights are not in NPU NZ format, they are automatically converted to NZ before calling INT8 grouped MLP operators.
 
 ```python
 import torch
@@ -281,6 +287,76 @@ out = fused_moe(
     inputs_sharded=False,
 )
 ```
+
+<!-- end id6 -->
+
+<!-- npu="950" id7 -->
+#### MXFP8 Dynamic Quant MoE (950PR&950DT products)
+
+The MXFP8 path uses the `QuantAlgorithm.W8A8_MXFP8` quantization config. `w13_weight` and `w2_weight` use
+`torch.float8_e4m3fn`, together with the corresponding quantization scales.
+
+```python
+import torch
+import torch_npu
+from mindiesd import fused_moe
+from mindiesd.quantization.config import QuantConfig
+from mindiesd.quantization.mode import QuantAlgorithm
+
+num_tokens = 8
+hidden_size = 4096
+intermediate_size = 14336
+num_experts = 8
+top_k = 2
+dtype = torch.bfloat16
+device = "npu"
+
+
+def prepare_mxfp8_moe_weight(weight):
+    num_experts, _, n_size = weight.shape
+    quant_weight, weight_scale = torch_npu.npu_dynamic_mx_quant(
+        weight.transpose(1, 2),
+        dst_type=torch.float8_e4m3fn,
+    )
+    weight_scale = weight_scale.reshape(num_experts, n_size, -1, 2)
+    return quant_weight.transpose(1, 2), weight_scale.transpose(1, 2)
+
+
+hidden_states = torch.randn(num_tokens, hidden_size, device=device, dtype=dtype)
+router_logits = torch.randn(num_tokens, num_experts, device=device, dtype=dtype)
+w13_weight_fp = torch.randn(
+    num_experts,
+    hidden_size,
+    2 * intermediate_size,
+    device=device,
+    dtype=dtype,
+)
+w2_weight_fp = torch.randn(
+    num_experts,
+    intermediate_size,
+    hidden_size,
+    device=device,
+    dtype=dtype,
+)
+w13_weight, w13_weight_scale = prepare_mxfp8_moe_weight(w13_weight_fp)
+w2_weight, w2_weight_scale = prepare_mxfp8_moe_weight(w2_weight_fp)
+
+out = fused_moe(
+    hidden_states=hidden_states,
+    router_logits=router_logits,
+    num_experts=num_experts,
+    top_k=top_k,
+    w13_weight=w13_weight,
+    w2_weight=w2_weight,
+    quant_config=QuantConfig(quant_algo=QuantAlgorithm.W8A8_MXFP8),
+    w13_weight_scale=w13_weight_scale,
+    w2_weight_scale=w2_weight_scale,
+    dispatcher_type="static",
+    inputs_sharded=False,
+)
+```
+
+<!-- end id7 -->
 
 #### TP Static MoE
 
@@ -437,8 +513,8 @@ out = fused_moe(
 ### Notes
 
 - The current API only supports forward inference; backward gradient computation is not supported.
-- Currently supports non-quantized MoE and INT8 dynamic quant MoE paths.
-- `w13_weight` and `w2_weight` must use the weight layout required by grouped matmul.
+- Currently supports non-quantized MoE, W8A8 dynamic quant MoE, and W8A8 MXFP8 quant MoE paths.
+- Non-quantized weights must use the layout required by grouped matmul; quantized weights and scales must match `quant_config`.
 - The last dimension of `router_logits` must equal `num_experts`.
 - The `dynamic` dispatcher must be used in EP communication scenarios.
 - When using distributed communication, callers must initialize communication groups in advance and ensure consistent input layout across all ranks.

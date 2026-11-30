@@ -2,7 +2,7 @@
 
 MindIE SD provides multiple parallelism strategies to solve the problems of insufficient single-card memory and inference speed bottlenecks. Different strategies split computation and memory from different dimensions:
 
-- **Tensor Parallel (TP)**: Splits along the rows or columns of weight matrices, distributing matrix computation across multiple cards. Suitable for models with large hidden dimensions.
+- **Tensor Parallelism (TP)**: Splits along the rows or columns of weight matrices, distributing matrix computation across multiple cards. Suitable for models with large hidden dimensions.
 - **Ring Sequence Parallel (RSP)**: Splits Q along the sequence dimension, transfers KV between devices in a ring communication pattern, hiding communication overhead through computation.
 - **Ulysses Sequence Parallel (USP)**: Splits input along the sequence dimension, reorganizes across attention head dimensions via AlltoAll, and computes different attention heads in parallel on each card.
 - **CFG Parallel**: Distributes positive and negative sample inference to different devices for parallel execution. Suitable for diffusion models using Classifier-Free Guidance.
@@ -11,7 +11,7 @@ Each strategy can be used independently or combined. For specific support detail
 
 **Recommendations:**
 
-- **Tensor Parallel (TP)**: Can effectively reduce memory usage, but has significant communication overhead. Not recommended as a first choice.
+- **Tensor Parallelism (TP)**: Can effectively reduce memory usage, but has significant communication overhead. Not recommended as a first choice.
 - **Ulysses Sequence Parallel (USP)**: Low communication overhead. Recommended as a first choice. Constraint: USP parallelism degree must be divisible by FA's head num.
 - **Ring Sequence Parallel (RSP)**: Can be used together with Ulysses to complement the part where USP cannot be divided by head num.
 - **CFG Parallel**: Low communication overhead. Recommended when the model's CFG > 1.
@@ -27,25 +27,25 @@ Suppose the input data is X, the parameter is W, the dimensions of X = (b, s, h)
 - h: hidden_size, representing the dimension of each token vector.
 - h': hidden_size of parameter W.
 
-![](../../figures/tensor_parallel_image_1.png)
+![Matrix multiplication of X (b, s, h) by W (h, h′), before splitting](../../figures/tensor_parallel_image_1.png)
 
 There are two optimization methods:
 
 - Row-wise splitting: Split along the rows of weight W. Taking N=2 as an example, the matrix is split along the dashed line.
 
-    ![](../../figures/tensor_parallel_image_2.png)
+    ![Row-wise split of W along the dashed line, N=2, each shard on one NPU](../../figures/tensor_parallel_image_2.png)
 
     The figure below shows the result after splitting, converting one matrix multiplication into two, each computed on a different NPU. The complete result is obtained by adding the individual results through inter-card communication.
 
-    ![](../../figures/tensor_parallel_image_3.png)
+    ![Row-wise split result: one matmul becomes two, partial sums added via all-reduce](../../figures/tensor_parallel_image_3.png)
 
 - Column-wise splitting: Split along the columns of weight W. Taking N=2 as an example, the matrix is split along the dashed line.
 
-    ![](../../figures/tensor_parallel_image_4.png)
+    ![Column-wise split of W along the dashed line, N=2, each shard on one NPU](../../figures/tensor_parallel_image_4.png)
 
     The figure below shows the result after splitting, converting one matrix multiplication into two, each computed on a different NPU. The complete result is obtained by concatenating the individual results through inter-card communication.
 
-    ![](../../figures/tensor_parallel_image_5.png)
+    ![Column-wise split result: partial outputs concatenated via all-gather](../../figures/tensor_parallel_image_5.png)
 
 ### Code Example
 
@@ -95,7 +95,7 @@ Suitable for models with large hidden dimensions (hidden_size). Particularly eff
 
 Q is split across devices. During computation, after each device computes the current KV pair, it sends its KV pair to the next device and continues to receive the KV pair from the previous device, forming a ring communication structure. When inter-card communication time ≤ computation time, the communication overhead can be hidden by computation.
 
-![](../../figures/ring.png)
+![Ring sequence parallel: Q split across NPUs, KV pairs passed round in a ring](../../figures/ring.png)
 
 ### Communication Method
 
@@ -148,7 +148,7 @@ for step in range(1, world_size):
 
 Each sample is split along the sequence dimension and distributed to different devices. Before attention computation, AlltoAll is performed on the split Q, K, and V. Each device exchanges information with all other devices, and each device receives a non-overlapping subset of attention heads. Each device computes different attention heads in parallel, and after computation, the results are gathered via AlltoAll again.
 
-![](../../figures/ulysses.png)
+![Ulysses parallel: Q/K/V regrouped across attention heads via AlltoAll](../../figures/ulysses.png)
 
 ### Communication Method
 
@@ -246,7 +246,7 @@ CP combinations and `mix` / `mxfp8` cache policies are unchanged.
 
 For a noisy image and text prompt, the model needs to perform inference twice, computing positive and negative samples separately. This computation process is serial, causing each denoising step to require two forward passes, increasing inference time. CFG parallel can distribute positive and negative sample computation to different devices, merging two serial computations into one parallel computation, significantly improving inference speed.
 
-![](../../figures/cfg_parallel.png)
+![CFG parallel: positive and negative samples computed on separate NPUs, then merged](../../figures/cfg_parallel.png)
 
 ### Communication Method
 
@@ -291,4 +291,4 @@ CFG fusion is another optimization approach: instead of parallelizing across dev
 
 Compared with CFG parallel, CFG fusion does not consume additional device resources and is suitable for scenarios with limited devices where reducing single-inference latency is desired. Both can be selected based on hardware conditions.
 
-![](../../figures/cfg_fusion_en.png)
+![CFG fusion: positive and negative samples concatenated on batch dim, one forward pass](../../figures/cfg_fusion_en.png)

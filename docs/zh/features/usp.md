@@ -78,11 +78,11 @@ options 容器。
 
 并行模式由传入的 group 决定：
 
-| `ulysses_group` | `kv_gather_group` | 执行模式 |
+| ulysses_group | kv_gather_group | 执行模式 |
 |---|---|---|
-| `None` 或 world size 1 | `None` 或 world size 1 | 本地 FA |
-| world size > 1 | `None` 或 world size 1 | Ulysses |
-| `None` 或 world size 1 | world size > 1 | KV-AllGather |
+| None 或 world size 1 | None 或 world size 1 | 本地 FA |
+| world size > 1 | None 或 world size 1 | Ulysses |
+| None 或 world size 1 | world size > 1 | KV-AllGather |
 | world size > 1 | world size > 1 | Ulysses + KV-AllGather |
 
 ## 接口
@@ -126,27 +126,27 @@ output = usp_attention(
 
 | 参数 | 类型 | 必填 | 含义、默认值与范围（单位） |
 | --- | --- | --- | --- |
-| `q`, `k`, `v` | Tensor | 是 | 本地四维分片；同设备/dtype，K/V等形，Q/K头维相同；Q头数可整除KV头数，dtype须被后端支持。 |
-| `ulysses_group`, `kv_gather_group` | ProcessGroup / None | 否 | 调用方已初始化的进程组；默认None或size=1不启用对应通信；Ulysses需Q/KV头数整除组大小。 |
-| `scatter_dim`, `gather_dim` | int | 否 | 标准化BSND下固定为2（head）和1（sequence），也是默认值。 |
-| `seq_lens` | Tensor / None | 否 | 默认None；int32/int64，shape=[batch]，token数范围[1, 全局KV长度]，长度包括joint KV。 |
-| `chunk_size` | int / None | 否 | Q块大小，单位token，须>0；默认None；不能与head_chunk_size、overlap或attn_mask组合。 |
-| `head_chunk_size` | int / None | 否 | 全局Q头数块，须>0、整除Q头数且被Ulysses size整除；映射后的KV头块也须兼容；默认None，双流默认组大小。 |
-| `layout` | str | 否 | BSND（默认）或BNSD。 |
-| `joint_k`, `joint_v` | Tensor / None | 否 | 默认None；必须同时提供，shape/dtype/device一致且匹配KV的batch/head/head维；跨rank复制而非gather。 |
-| `attn_mask` | Tensor / None | 否 | 默认None；shape/dtype需符合所选FA后端，带mask的query分块需调用方自行切分Q/mask并分次调用，不能设chunk_size。 |
-| `comm_dtype` | str | 否 | none（默认）、fp8_e4m3或mxfp8；none时不可提供通信scale。 |
-| `comm_tensors` | tuple[str, ...] | 否 | 只允许q/k/v/out，默认(k,v,out)；仅选中张量参与通信量化。 |
-| `comm_quant_scope` | str | 否 | exposed（默认）或all；同步时全部选中通信暴露，双流exposed仅首/末边界。 |
-| `q_block_size` | int | 否 | 默认128，须>0；FA量化沿Q序列按token分块（算子支持128/256/512）；Q/out通信codec按展平元素分块。 |
-| `kv_block_size` | int | 否 | 默认256，须>0；FA量化沿KV序列按token分块（128/256/512）；KV通信codec按展平元素分块，无需等于q_block_size。 |
-| `q_scale`, `k_scale`, `v_scale` | Tensor / None | 否 | 默认None；仅对应前向通信量化的scale覆盖，转换为FP32；标量或[C, ceil(flat_width/block_size)]，C为该阶段首维chunk数、flat_width为每chunk展平元素数，须正且有限；不是quant_fa内部scale。 |
-| `overlap` | bool | 否 | 默认False；True需NPU流运行时且不能指定chunk_size。 |
-| `backend` | str | 否 | auto（默认）、npu_fa或quant_fa；quant_fa需block FP8算子。 |
-| `out_dtype` | torch.dtype / None | 否 | 默认None保持Q dtype；指定值必须被后端支持；out须匹配最终dtype。 |
-| `workspace` | Tensor / None | 否 | 默认None；预留缓冲须uint8、连续并与Q同设备；不保证当前执行路径使用该缓冲。 |
-| `out` | Tensor / None | 否 | 默认None；连续、与Q同设备，shape/dtype与最终结果一致。 |
-| `return_lse` | bool | 否 | 默认False；True仅支持backend=quant_fa，返回(output, softmax LSE)。 |
+| q, k, v | Tensor | 是 | 本地四维分片；同设备/dtype，K/V等形，Q/K头维相同；Q头数可整除KV头数，dtype须被后端支持。 |
+| ulysses_group, kv_gather_group | ProcessGroup / None | 否 | 调用方已初始化的进程组；默认None或size=1不启用对应通信；Ulysses需Q/KV头数整除组大小。 |
+| scatter_dim, gather_dim | int | 否 | 标准化BSND下固定为2（head）和1（sequence），也是默认值。 |
+| seq_lens | Tensor / None | 否 | 默认None；int32/int64，shape=[batch]，token数范围[1, 全局KV长度]，长度包括joint KV。 |
+| chunk_size | int / None | 否 | Q块大小，单位token，须>0；默认None；不能与head_chunk_size、overlap或attn_mask组合。 |
+| head_chunk_size | int / None | 否 | 全局Q头数块，须>0、整除Q头数且被Ulysses size整除；映射后的KV头块也须兼容；默认None，双流默认组大小。 |
+| layout | str | 否 | BSND（默认）或BNSD。 |
+| joint_k, joint_v | Tensor / None | 否 | 默认None；必须同时提供，shape/dtype/device一致且匹配KV的batch/head/head维；跨rank复制而非gather。 |
+| attn_mask | Tensor / None | 否 | 默认None；shape/dtype需符合所选FA后端，带mask的query分块需调用方自行切分Q/mask并分次调用，不能设chunk_size。 |
+| comm_dtype | str | 否 | none（默认）、fp8_e4m3或mxfp8；none时不可提供通信scale。 |
+| comm_tensors | tuple[str, ...] | 否 | 只允许q/k/v/out，默认(k,v,out)；仅选中张量参与通信量化。 |
+| comm_quant_scope | str | 否 | exposed（默认）或all；同步时全部选中通信暴露，双流exposed仅首/末边界。 |
+| q_block_size | int | 否 | 默认128，须>0；FA量化沿Q序列按token分块（算子支持128/256/512）；Q/out通信codec按展平元素分块。 |
+| kv_block_size | int | 否 | 默认256，须>0；FA量化沿KV序列按token分块（128/256/512）；KV通信codec按展平元素分块，无需等于q_block_size。 |
+| q_scale, k_scale, v_scale | Tensor / None | 否 | 默认None；仅对应前向通信量化的scale覆盖，转换为FP32；标量或[C, ceil(flat_width/block_size)]，C为该阶段首维chunk数、flat_width为每chunk展平元素数，须正且有限；不是quant_fa内部scale。 |
+| overlap | bool | 否 | 默认False；True需NPU流运行时且不能指定chunk_size。 |
+| backend | str | 否 | auto（默认）、npu_fa或quant_fa；quant_fa需block FP8算子。 |
+| out_dtype | torch.dtype / None | 否 | 默认None保持Q dtype；指定值必须被后端支持；out须匹配最终dtype。 |
+| workspace | Tensor / None | 否 | 默认None；预留缓冲须uint8、连续并与Q同设备；不保证当前执行路径使用该缓冲。 |
+| out | Tensor / None | 否 | 默认None；连续、与Q同设备，shape/dtype与最终结果一致。 |
+| return_lse | bool | 否 | 默认False；True仅支持backend=quant_fa，返回(output, softmax LSE)。 |
 
 ## 使用方法
 
@@ -240,10 +240,10 @@ output = usp_attention(
 
 | 异常 | 含义 |
 |---|---|
-| `USPNotSupported` | 参数合法，但当前 executor 或 FA backend 不支持该组合 |
-| `USPTopologyError` | group world size 与 Q/K/V head 分片不一致 |
-| `USPShapeError` | tensor、layout、dtype、scale 或长度不符合契约 |
-| `USPWorkspaceError` | workspace 或 output buffer 不符合契约 |
+|USPNotSupported| 参数合法，但当前 executor 或 FA backend 不支持该组合 |
+|USPTopologyError| group world size 与 Q/K/V head 分片不一致 |
+|USPShapeError| tensor、layout、dtype、scale 或长度不符合契约 |
+|USPWorkspaceError| workspace 或 output buffer 不符合契约 |
 
 仅在调用方有明确恢复策略时捕获对应的 USP 异常，不建议捕获所有异常后静默改变执行策略。
 
@@ -282,8 +282,8 @@ Q/K/V等形为[1,S_local,H,128]，H可被Ulysses size整除；used_len是全局�
 | --- | --- | --- | --- | --- |
 | RainFusionAttention | rf_v2 | bf16/fp16 | cann | A2/A3 |
 | Eagle BSA | rf_v3 | bf16/fp16 | eagle | A2/A3 |
-| EagleQBSA | rf_v3 | mix | eagle | A5 |
-| 原生MXFP8 BSA | rf_v3 | mxfp8 | cann | A5 |
+| EagleQBSA | rf_v3 | mix | eagle | 950 |
+| 原生MXFP8 BSA | rf_v3 | mxfp8 | cann | 950 |
 
 省略bsa_backend或传None按表选择；仅fp16要求FP16输入，其他档输入BF16。 原生MXFP8需CANN 9.2.0 beta 2或以上及匹配的算子包、PyTorch BSA/metadata扩展，在每个rank加载。
 

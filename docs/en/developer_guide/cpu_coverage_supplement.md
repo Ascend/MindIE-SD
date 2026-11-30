@@ -20,11 +20,11 @@ The table shows coverage's combined statement/branch percentage: `(covered state
 
 | Module | Baseline | Supplement |
 | --- | ---: | ---: |
-| `utils/env.py` | 78.31% | 100% |
-| `utils/get_platform.py` | 43.18% | 100% |
-| `eplb/task_payload.py` | 75.00% | 100% |
-| `eplb/collector.py` | 0% | 100% |
-| `eplb/dispatcher.py` | 0% | 100% |
+|utils/env.py| 78.31% | 100% |
+|utils/get_platform.py| 43.18% | 100% |
+|eplb/task_payload.py| 75.00% | 100% |
+|eplb/collector.py| 0% | 100% |
+|eplb/dispatcher.py| 0% | 100% |
 | Total | 16.78% | 18.26% |
 
 Total statement coverage rises from 21.07% to 22.64%. The denominators remain 8862 statements and 2888 branches. The baseline has 217 passed and 5 skipped tests; the supplement has 243 passed and 5 skipped tests.

@@ -69,7 +69,7 @@ docker run -it -u root --name ${CONTAINER_NAME} \
 >
 > 启动容器时需添加 `--privileged=true` 参数以获取 NPU 访问权限。
 
-Ascend 950 场景下，创建容器时需增加 `-v /usr/local/Ascend/driver/topo:/usr/local/Ascend/driver/topo`，将宿主机的驱动拓扑目录挂载到容器内的相同路径。
+Ascend 950PR&950DT系列产品场景下，创建容器时需增加 `-v /usr/local/Ascend/driver/topo:/usr/local/Ascend/driver/topo`，将宿主机的驱动拓扑目录挂载到容器内的相同路径。
 
 #### 2）安装MindIE SD【可选】
 
@@ -719,7 +719,7 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
 
 ## SLA 与 QAT 推理
 
-本节面向 Ascend 950（A5），介绍四步模型、原生 C7 W4A4 与 FP8 SLA 的组合推理。SLA 与 QAT 可分别启用：SLA 选择注意力后端，QAT 配置线性层的权重和激活量化。
+本节面向 Ascend 950PR&950DT系列产品，介绍四步模型、原生 C7 W4A4 与 FP8 SLA 的组合推理。SLA 与 QAT 可分别启用：SLA 选择注意力后端，QAT 配置线性层的权重和激活量化。
 
 ### 环境要求
 
@@ -728,7 +728,7 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
 - 原生 C7 使用支持 FP4 `npu_quant_matmul` 的 torch-npu/CANN。每个量化线性层的本地 K 维必须能被 64 整除。
 - 示例使用八卡、USP8、Ring1、文本编码器 TP8 和 VAE tile 并行8，不开启 DLO、CPU offload 或普通逐层 offload。
 
-固定版本的 A5 基础镜像可从 Quay 拉取：
+固定版本的 Ascend 950PR&950DT系列产品基础镜像可从 Quay 拉取：
 
 ```bash
 docker pull --platform linux/arm64 \
@@ -1001,7 +1001,7 @@ ffmpeg -v error -xerror -i fl2va_w4a4_fp8_sla.mp4 \
 <!-- end id4 -->
 
 <!-- npu="950" id5 -->
-### Atlas 850服务器（单机8卡 Ascend 950PR）
+### Atlas 850风冷超节点（单机8卡 Ascend 950PR）
 
 测试环境镜像：`quay.io/ascend/vllm-omni:nightly-20261122-df1bd5c-a5`（MindIE-SD 3.2.0，驱动版本 `25.6.rc3.1`）。
 

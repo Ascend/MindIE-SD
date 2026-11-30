@@ -1,6 +1,6 @@
 # QuantBatchMatmulV3 + SwiGLU + DynamicMxQuant
 
-CATLASS Python-DSL fused operator (Ascend 950 / DAV_3510): a quantized matmul
+CATLASS Python-DSL fused operator (950PR&950DT products / DAV_3510): a quantized matmul
 with MXFP8/MXFP4 inputs, followed by SwiGLU and Dynamic MX quantization to
 MXFP8/MXFP4.
 
@@ -22,13 +22,13 @@ All tensors are byte tensors (the benchmark/ATK dtype set has no fp8/fp4 entry).
 
 | Name | FP8 mode | FP4 mode |
 | --- | --- | --- |
-| `a` | `uint8 [M, K]` E4M3FN | `uint8 [M, K/2]` E2M1 packed along K |
-| `scale_a` | `uint8 [M, K/64, 2]` E8M0 | same |
-| `b` | `uint8 [K, N]` E4M3FN | `uint8 [N, K/2]`, logical `[K, N]` column-major |
-| `scale_b` | `uint8 [K/64, N, 2]` E8M0 | same |
-| `in_fp4` / `out_fp4` | `int` 0/1 selecting the input/output format | |
-| `y` | `uint8 [M, N/2]` (out_fp4=0) or `[M, N/4]` (out_fp4=1) | |
-| `scale_y` | `uint8 [M, N/128, 2]` E8M0 | |
+|a| `uint8 [M, K]` E4M3FN | `uint8 [M, K/2]` E2M1 packed along K |
+|scale_a| `uint8 [M, K/64, 2]` E8M0 | same |
+|b| `uint8 [K, N]` E4M3FN | `uint8 [N, K/2]`, logical `[K, N]` column-major |
+|scale_b| `uint8 [K/64, N, 2]` E8M0 | same |
+| in_fp4 / out_fp4 | `int` 0/1 selecting the input/output format | |
+|y| `uint8 [M, N/2]` (out_fp4=0) or `[M, N/4]` (out_fp4=1) | |
+|scale_y| `uint8 [M, N/128, 2]` E8M0 | |
 
 Constraints: `K % 64 == 0`, `N % 128 == 0`. `N` is the matmul output width;
 SwiGLU halves it, and every 32 outputs share one E8M0 scale, so each row
@@ -75,7 +75,7 @@ fused/official semantics; `matmul_bf16=True` is the small-op stitching semantics
 | ATK 500-case generalization | 500/500, Pass |
 | 60-case mxFP8 comparison with official `quant_matmul_activation_quant` | 60/60, cross y/scale match ratio 1.0 |
 
-Performance (Ascend950DT, msprof kernel):
+Performance (Ascend 950DT, msprof kernel):
 
 | Case | Kernel | vs. small-op stitching baseline |
 | --- | ---: | ---: |
