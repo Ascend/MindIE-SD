@@ -43,6 +43,7 @@ SUPPORTED_TORCH_PLUGIN_VARIANTS = (
     "torch212",
     "torch213",
 )
+FLEX_PACKAGER = runpy.run_path(os.path.join(os.path.dirname(VERSION_FILE), "build/block_causal/package_flash_attn.py"))
 
 
 def get_mindiesd_version():
@@ -361,6 +362,8 @@ class CustomBuildPy(_build_py):
             raise
 
         super().run()
+        multi_variants = SUPPORTED_TORCH_PLUGIN_VARIANTS if wheel_mode == MULTI_TORCH_WHEEL_MODE else None
+        FLEX_PACKAGER["package_flex"](self.build_lib, multi_variants)
 
 
 class BDistWheel(_bdist_wheel):
@@ -379,6 +382,10 @@ if __name__ == "__main__":
     requirements = ["torch", "torch_npu"]
     mindie_sd_version = get_mindiesd_version()
     build_wheel_mode = get_wheel_mode()
+    # Keep fixed wheels opt-in until the CPU CI workflows disable Flex explicitly.
+    if build_wheel_mode == FIXED_WHEEL_MODE:
+        os.environ.setdefault("MINDIESD_BUILD_FLASH_ATTN", "0")
+    requirements.extend(FLEX_PACKAGER["runtime_requirements"](current_only=build_wheel_mode == FIXED_WHEEL_MODE))
     ensure_plugin_init()
     package_data = {"mindiesd": ["ops/**/*"]}
     if build_wheel_mode == MULTI_TORCH_WHEEL_MODE:
@@ -392,6 +399,8 @@ if __name__ == "__main__":
         author="ascend",
         description="build wheel for mindie sd",
         setup_requires=[],
+        # Keep setuptools' generated files separate from the release scripts included in sdists.
+        options={"build": {"build_base": "build/setuptools"}},
         install_requires=requirements,
         zip_safe=False,
         python_requires=">=3.10",

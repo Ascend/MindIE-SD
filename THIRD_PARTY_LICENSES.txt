@@ -16,6 +16,12 @@ The full license text is reproduced below.
 
 Runtime dependencies
 --------------------
+- flash-attn-npu (Python DSL bundled with the optional spans Flex kernels)
+  Upstream: https://pypi.org/project/flash-attn-npu/
+  License: BSD-3-Clause; upstream LICENSE and AUTHORS accompany each bundled runtime.
+- ascend-catlass-dsl
+  Upstream: https://pypi.org/project/ascend-catlass-dsl/
+  License: CANN Open Software License Agreement Version 2.0
 - torch
   Upstream: https://github.com/pytorch/pytorch
   License: BSD-3-Clause

@@ -22,6 +22,8 @@ VARIANTS=(
     "torch213:mindiesd_torch213"
 )
 
+source "${SCRIPT_DIR}/block_causal/multi_torch_flex.sh"
+
 mkdir -p "${VARIANT_ROOT}"
 
 copy_plugin_from_container() {
@@ -53,8 +55,11 @@ for item in "${VARIANTS[@]}"; do
     copy_plugin_from_container "${container}" "${variant}"
 done
 
+prepare_spans_targets "${VARIANTS[@]}"
+
 echo "Building multi torch wheel..."
 docker exec \
+    "${FLEX_ENV[@]}" \
     -e MINDIESD_WHEEL_MODE=multi_torch \
     -e MINDIESD_MULTI_TORCH_PLUGIN_DIR="${VARIANT_ROOT}" \
     -e MINDIESD_SKIP_OPS_BUILD="${MINDIESD_SKIP_OPS_BUILD}" \
