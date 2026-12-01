@@ -29,7 +29,13 @@ RUN apt-get update && \
 
 COPY . /tmp/MindIE-SD
 
-RUN cd /tmp/MindIE-SD && \
+# Some build farm nodes disable AVX via the Gather Data Sampling (GDS)
+# mitigation while GnuTLS still reports it as available, which makes
+# git-remote-https die of signal 4 (SIGILL) when the wheel build pulls
+# ops-tensor. The override is exported inside this RUN only, so it stays out
+# of the image config. See issue #513.
+RUN export GNUTLS_CPUID_OVERRIDE=0x1 && \
+    cd /tmp/MindIE-SD && \
     PYTHON_BIN=$(command -v python3.12 || command -v python3) && \
     "${PYTHON_BIN}" -c "import sys; assert sys.version_info[:2] == (3, 12), 'Python 3.12 required, got %s' % sys.version" && \
     "${PYTHON_BIN}" -m pip install --no-cache-dir build wheel packaging && \
@@ -71,7 +77,10 @@ RUN pip uninstall -y mindiesd && \
 
 # Fetch and apply all Git-tracked patches in the current Modelers revision.
 SHELL ["/bin/bash", "-c"]
+# Same override as the build stage, again scoped to this RUN: the patch clone
+# below also reaches a TLS endpoint through git-remote-https (issue #513).
 RUN set -eu; \
+    export GNUTLS_CPUID_OVERRIDE=0x1; \
     patch_dir="$(mktemp -d)"; \
     trap 'rm -rf -- "$patch_dir"' EXIT; \
     GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -c credential.helper= clone \
