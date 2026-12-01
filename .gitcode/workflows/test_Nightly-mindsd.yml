@@ -1,15 +1,61 @@
 name: test_Nightly-MindIE-SD
 
 on:
-  workflow_dispatch:
   schedule:
     - cron: '0 8 * * *'
-
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch level of the OBS path (empty/invalid -> ATOMGIT_REF_NAME)"
+        type: string
+        required: false
+        default: "dev"
+      release_type:
+        description: "Which wheel to package: daily | release (must match the OBS build pointer)"
+        type: string
+        required: false
+        default: "daily"
+      package_name:
+        description: "Package version expected in the OBS pointer (prefix of build_version)"
+        type: string
+        required: false
+        default: "3.3.0"
+      mindiesd_version:
+        description: "MindIE-SD version used for the image labels/banner"
+        type: string
+        required: false
+        default: "3.3.0"
+  workflow_call:
+    inputs:
+      branch:
+        description: "Branch level of the OBS path (empty/invalid -> ATOMGIT_REF_NAME)"
+        type: string
+        required: false
+        default: "dev"
+      release_type:
+        description: "Which wheel to package: daily | release (must match the OBS build pointer)"
+        type: string
+        required: false
+        default: "daily"
+      package_name:
+        description: "Package version expected in the OBS pointer (prefix of build_version)"
+        type: string
+        required: false
+        default: "3.3.0"
+      mindiesd_version:
+        description: "MindIE-SD version used for the image labels/banner"
+        type: string
+        required: false
+        default: "3.3.0"
 env:
   # ========== Image SWR info (kept in sync with the buildkit build output) ==========
   NIGHTLY_IMAGE: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/ascend_mindie_sd"
   # Output tag consumed by the smoke test: the ubuntu / aarch64 / 910b lane in the buildkit workflow
   NIGHTLY_IMAGE_TAG: "gitcode-action-test-latest"
+  SD_BRANCH: ${{ inputs.branch != '' && inputs.branch || atomgit.ref_name }}
+  SD_RELEASE_TYPE: ${{ inputs.release_type }}
+  SD_PACKAGE_NAME: ${{ inputs.package_name }}
+  SD_MINDIESD_VERSION: ${{ inputs.mindiesd_version }}
 
 permissions:
   project: read
@@ -26,6 +72,8 @@ stages:
         name: Build_nightly_image
         # 13 lanes (legacy + 12 cells) and all BuildKit parameters live in the called workflow.
         uses: .gitcode/workflows/test_Nightly-mindie-sd-buildkit.yml
+        with:
+          branch: "${{ atomgit.ref_name }}"
 
   stage_1:
     name: smoke test
@@ -35,7 +83,4 @@ stages:
         name: Test_nightly_smoke
         uses: .gitcode/workflows/.test_nightly_smoke.yml
         with:
-          testcase_config_file: "resources/pytest_mindie_sd.ini"
-          # Hand the image pushed by stage_0 to pytest-orch; the scheduler then creates the NPU test environment.
-          # NIGHTLY_IMAGE_TAG is the fixed output tag of the legacy single lane, not one of the 12 cells.
-          image_label: "${{ env.NIGHTLY_IMAGE }}:${{ env.NIGHTLY_IMAGE_TAG }}"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/ascend_mindie_sd:gitcode-action-test-latest"

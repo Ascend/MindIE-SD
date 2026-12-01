@@ -1,196 +1,149 @@
 name: test_Nightly-MindIE-SD-buildkit
-
+# Omni daily image chain (remote BuildKit via the shared build-and-push script):
+#   oidc/build-and-push.sh from pipelineascode/buildkit-dev@v1.1.0
+#   6 lanes = {a2, a3, a5} x {arm64, x86_64}, expanded from one matrix job.
+#   stamp finishes first; then six lanes run independently: build/push, export, and obs-upload.
+#   All six lanes run concurrently without a per-device dependency chain. Each lane retries its
+#   BuildKit invocation up to three times because the shared remote service can disconnect transiently.
+# Each lane builds docker/omni/daily/Dockerfile.<device>.ubuntu with the repository root as build context.
+#   Wheel acquisition is controlled by the selected branch's Dockerfile; OBS_AK / OBS_SK are passed as
+#   build args from repo secrets for Dockerfiles that download the nightly package from OBS.
+# The dockerfile_url ref must be the branch that actually carries these files: dev.
+#   (master does not contain docker/omni/daily, so a master URL fails with
+#    "Dockerfile not found in cloned context"; the ref is derived from the blob URL.)
+# What the old CodeArts shell did and how it maps here:
+#   ORIGINAL_IMAGE -> images_sync/vllm-omni:<tag>      => OMNI_BASE_IMAGE build arg; the source tag is read from the Dockerfile
+#   sed PIP_EXTRA_INDEX_URL mirrors.huaweicloud -> repo.huaweicloud
+#                                                      => NOT ported: there is no step to patch the Dockerfile before the
+#                                                         build; the Dockerfiles keep the mirror as committed. Tell us if the
+#                                                         build pod cannot reach mirrors.huaweicloud.com and we will commit the
+#                                                         repo.huaweicloud.com variant instead.
+#   docker build -t mindiesd:v<ver>-<device>-ubuntu22.04-py3.12-<arch>
+#                                                      => HARBOR_IMAGE/HARBOR_TAG below
+#   crane pull + gzip + OBS upload (tar.gz)             => after pushing to SWR, each lane exports with crane and then
+#                                                          uploads with the obs-upload action to obs://mindie/artifact/gitcode/
+#                                                          mindiesd_vllm_omni_test/<branch>/<Beijing timestamp +08:00>/.
+#                                                          No docker daemon or obsutil installation is needed for the upload.
+#                                                          OBS_AK / OBS_SK come from repo secrets.
+#   A2 extra push atlas-ci/mindie:latest                 => NOT expressible in one lane (the build script pushes a
+#                                                          single tag); still pending a decision.
+# Version: MINDIESD_VERSION / package_name default to 3.3.0 (same as the Dockerfile ARG defaults).
+# Wheel selection: four inputs, all with defaults (branch=dev / release_type=daily /
+#   package_name=3.3.0 / mindiesd_version=3.3.0).
+#   branch          -> extra OBS path level
+#   release_type    -> Dockerfile build arg; checked against the release_type in the OBS
+#                      build pointer, a mismatch fails the build
+#   package_name    -> Dockerfile build arg; build_version must start with it
+#   mindiesd_version-> Dockerfile build arg; image labels + banner version
+# Wheel-selection BUILD_ARGS below are literals: keep them in sync with the input defaults by hand.
+#   The SWR tag stays literal (v3.2.0-...), so bump it together with mindiesd_version.
 on:
   workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch level of the OBS path (empty/invalid -> ATOMGIT_REF_NAME)"
+        type: string
+        required: false
+        default: "dev"
+      release_type:
+        description: "Which wheel to package: daily | release (must match the OBS build pointer)"
+        type: string
+        required: false
+        default: "daily"
+      package_name:
+        description: "Package version expected in the OBS pointer (prefix of build_version)"
+        type: string
+        required: false
+        default: "3.3.0"
+      mindiesd_version:
+        description: "MindIE-SD version used for the image labels/banner"
+        type: string
+        required: false
+        default: "3.3.0"
   workflow_call:
+    inputs:
+      branch:
+        description: "Branch level of the OBS path (empty/invalid -> ATOMGIT_REF_NAME)"
+        type: string
+        required: false
+        default: "dev"
+      release_type:
+        description: "Which wheel to package: daily | release (must match the OBS build pointer)"
+        type: string
+        required: false
+        default: "daily"
+      package_name:
+        description: "Package version expected in the OBS pointer (prefix of build_version)"
+        type: string
+        required: false
+        default: "3.3.0"
+      mindiesd_version:
+        description: "MindIE-SD version used for the image labels/banner"
+        type: string
+        required: false
+        default: "3.3.0"
 permissions:
   project: read
   repository: read
   id-token: write
 
+env:
+  # Same path the swr-login action writes; crane reads the auth from here.
+  # OBS_AK / OBS_SK are injected into each build_push job from repo secrets.
+  DOCKER_CONFIG: /home/user/.docker
+  # Branch level of the OBS output path, from the `branch` input (workflow_dispatch or the caller's
+  # with:). If the platform fails to substitute it (empty or literal "${{ ... }}"), the build_push jobs
+  # fall back to the runner-injected ATOMGIT_REF_NAME.
+  SD_BRANCH: ${{ inputs.branch }}
+
 jobs:
-  # ============================================================
-  # Prerequisite: original single-lane build (ubuntu / aarch64 / legacy build-environment image)
-  #   Equivalent to the pre-refactor Build_nightly_image; the output tag stays gitcode-action-test-latest.
-  #   The matrix job below depends on this job: run the original build first, then fan out to the matrix.
-  # ============================================================
-  build_run_legacy_ubuntu_aarch64:
-    name: build_run_legacy_ubuntu_aarch64
-    runs-on: [self-hosted, buildkitTest]
-    env:
-      DOCKERFILE_URL: "https://gitcode.com/AscendTest/pytest-infra/blob/main/resources/dockerfile/mindie-sd_Dockerfile_run_abi1.ubuntu"
-      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
-      HARBOR_IMAGE: "atlas-ci/ascend_mindie_sd"
-      HARBOR_TAG: "gitcode-action-test-latest"
-      TARGET_PLATFORMS: "linux/arm64"
-      BUILD_CONTEXT: "resources/dockerfile"
-      NO_CACHE: "1"
-      BUILD_ARGS: |
-        SWR_REGISTRY_BASE=swr.cn-north-4.myhuaweicloud.com
-        BASE_REPO=ascend_mindie_ubuntu_aarch64
-        BASE_TAG=20260908_ubuntu24_3.2.0_cann9.1.0_torch2.9.0_py311
-        SD_REPO_URL=https://gitcode.com/ascend/MindIE-SD.git
-        SD_BRANCH=master
-        MINDIE_VERSION=3.1.0
-        MINDIE_NEW_VERSION=3.1.0
-        ASCEND_COMPUTE_UNIT=ascend910b
-      OIDC_ACCOUNT_ID: "0d336831568090260fd5c01450729240"
-      # The runner pod environment is not inherited by the step shells, so these two must be declared explicitly.
-      DOCKER_CONFIG: /home/user/.docker
-      PATH: /root/.cache/buildkit/bin/amd64:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  # Shared timestamp for the OBS folders: taken once when the pipeline starts, so all
+  # six images land under the same obs://.../mindiesd_vllm_omni_test/<branch>/<ts>/ directory.
+  # The platform has no `needs` context (its documented contexts are atomgit/env/vars/job/jobs/steps/
+  # runner/secrets/strategy/matrix/inputs), so ${{ needs.stamp.outputs.ts }} is always empty.
+  # Workaround: stamp publishes the start time to a fixed latest.txt OBS object. A fixed key avoids
+  # empty atomgit.run_id expansion in obs-download's with.key on this platform.
+  stamp:
+    name: stamp
+    runs-on: [ self-hosted, buildkitTest ]
     steps:
-      - name: fetch build script
-        run: git clone --depth 1 https://gitcode.com/pipelineascode/buildkit-dev.git /tmp/buildkit-dev
+      - name: record build start time
+        run: |
+          set -euo pipefail
+          # Beijing time (UTC+8) with an explicit offset, e.g. 20261126T171117+08:00.
+          TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)+08:00"
+          mkdir -p stamp
+          echo "$TS" > stamp/latest.txt
+          echo "build start ts=${TS}"
 
-      - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@main
+      - name: publish build start time to OBS
+        # Never fail the pipeline here: export falls back to its own clock if the pointer is absent.
+        continue-on-error: true
+        uses: obs-upload
         with:
-          account_id: "0d336831568090260fd5c01450729240"
-          registry: "swr.cn-north-4.myhuaweicloud.com"
-          region: "cn-north-4"
-          provider_name: "pta_swr_nightly"
-          audience: "pta_swr_nightly"
-          agency_name: "pta_swr_nightly"
-          # Hard cap: the pta_swr_nightly agency allows at most 1h per session (STS5.1102 when asking for more),
-          # so the build+push of a job has to finish within 1h of the login.
-          duration_seconds: "3600"
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          artifact-path: "stamp/*.txt"
+          object-prefix: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp"
+          if-no-files-found: error
 
-      - name: build and push
-        run: bash /tmp/buildkit-dev/oidc/build-and-push.sh
-
-  # ============================================================
-  # 12 image cells, one matrix branch each, all running in parallel
-  #   after the legacy job succeeds. fail-fast is off: one cell failing does not stop the rest,
-  #   but the matrix job still ends failed.
-  # ============================================================
-  build_run_all_cells:
-    name: build_run_all_cells
-    needs: [build_run_legacy_ubuntu_aarch64]
-    runs-on: [self-hosted, buildkitTest]
+  # Six independent lanes start only after stamp completes and run concurrently.
+  # Each lane retries a failed BuildKit build, then performs its own SWR push + export + OBS upload.
+  build_push:
+    name: build_push
+    needs: [ stamp ]
+    runs-on: [ self-hosted, buildkitTest ]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu
-            arch: aarch64
-            device: 910b
-            dockerfile: mindie-sd_Dockerfile_run_abi1.ubuntu
-            platform: linux/arm64
-            base_repo: base-ubuntu24.04-aarch64
-            base_tag: 910b-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910b
-          - os: ubuntu
-            arch: x86_64
-            device: 910b
-            dockerfile: mindie-sd_Dockerfile_run_abi1.ubuntu
-            platform: linux/amd64
-            base_repo: base-ubuntu24.04-x86_64
-            base_tag: 910b-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910b
-          - os: ubuntu
-            arch: aarch64
-            device: a3
-            dockerfile: mindie-sd_Dockerfile_run_abi1.ubuntu
-            platform: linux/arm64
-            base_repo: base-ubuntu24.04-aarch64
-            base_tag: a3-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910_93
-          - os: ubuntu
-            arch: x86_64
-            device: a3
-            dockerfile: mindie-sd_Dockerfile_run_abi1.ubuntu
-            platform: linux/amd64
-            base_repo: base-ubuntu24.04-x86_64
-            base_tag: a3-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910_93
-          - os: ubuntu
-            arch: aarch64
-            device: a5
-            dockerfile: mindie-sd_Dockerfile_run_abi1.ubuntu
-            platform: linux/arm64
-            base_repo: base-ubuntu24.04-aarch64
-            base_tag: a5-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend950
-          - os: ubuntu
-            arch: x86_64
-            device: a5
-            dockerfile: mindie-sd_Dockerfile_run_abi1.ubuntu
-            platform: linux/amd64
-            base_repo: base-ubuntu24.04-x86_64
-            base_tag: a5-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend950
-          - os: openeuler
-            arch: aarch64
-            device: 910b
-            dockerfile: mindie-sd_Dockerfile_run_abi1.openeuler
-            platform: linux/arm64
-            base_repo: base-openeuler-aarch64
-            base_tag: 910b-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910b
-          - os: openeuler
-            arch: x86_64
-            device: 910b
-            dockerfile: mindie-sd_Dockerfile_run_abi1.openeuler
-            platform: linux/amd64
-            base_repo: base-openeuler-x86_64
-            base_tag: 910b-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910b
-          - os: openeuler
-            arch: aarch64
-            device: a3
-            dockerfile: mindie-sd_Dockerfile_run_abi1.openeuler
-            platform: linux/arm64
-            base_repo: base-openeuler-aarch64
-            base_tag: a3-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910_93
-          - os: openeuler
-            arch: x86_64
-            device: a3
-            dockerfile: mindie-sd_Dockerfile_run_abi1.openeuler
-            platform: linux/amd64
-            base_repo: base-openeuler-x86_64
-            base_tag: a3-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend910_93
-          - os: openeuler
-            arch: aarch64
-            device: a5
-            dockerfile: mindie-sd_Dockerfile_run_abi1.openeuler
-            platform: linux/arm64
-            base_repo: base-openeuler-aarch64
-            base_tag: a5-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend950
-          - os: openeuler
-            arch: x86_64
-            device: a5
-            dockerfile: mindie-sd_Dockerfile_run_abi1.openeuler
-            platform: linux/amd64
-            base_repo: base-openeuler-x86_64
-            base_tag: a5-cann9.2.1_20261027213200_torch2.9.0_v2.0
-            compute_unit: ascend950
+        device: [ a2, a3, a5 ]
+        arch: [ arm64, x86_64 ]
     env:
-      DOCKERFILE_URL: "https://gitcode.com/AscendTest/pytest-infra/blob/main/resources/dockerfile/${{ matrix.dockerfile }}"
-      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
-      HARBOR_IMAGE: "atlas-ci/ascend_mindie_sd"
-      HARBOR_TAG: "gitcode-action-test-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.device }}-latest"
-      TARGET_PLATFORMS: ${{ matrix.platform }}
-      BUILD_CONTEXT: "resources/dockerfile"
-      NO_CACHE: "1"
-      BUILD_ARGS: |
-        SWR_REGISTRY_BASE=swr.cn-north-4.myhuaweicloud.com
-        BASE_REPO=${{ matrix.base_repo }}
-        BASE_TAG=${{ matrix.base_tag }}
-        SD_REPO_URL=https://gitcode.com/ascend/MindIE-SD.git
-        SD_BRANCH=master
-        MINDIE_VERSION=3.1.0
-        MINDIE_NEW_VERSION=3.1.0
-        ASCEND_COMPUTE_UNIT=${{ matrix.compute_unit }}
-      OIDC_ACCOUNT_ID: "0d336831568090260fd5c01450729240"
-      DOCKER_CONFIG: /home/user/.docker
-      PATH: /root/.cache/buildkit/bin/amd64:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      OBS_AK: "${{ secrets.MINDIE_OBS_AK }}"
+      OBS_SK: "${{ secrets.MINDIE_OBS_SK }}"
     steps:
-      - name: fetch build script
-        run: git clone --depth 1 https://gitcode.com/pipelineascode/buildkit-dev.git /tmp/buildkit-dev
-
       - name: swr login via oidc
         uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@main
         with:
@@ -202,5 +155,123 @@ jobs:
           agency_name: "pta_swr_nightly"
           duration_seconds: "3600"
 
-      - name: build and push
-        run: bash /tmp/buildkit-dev/oidc/build-and-push.sh
+      - name: build and push image to SWR
+        run: |
+          set -euo pipefail
+          DEVICE="${{ matrix.device }}"
+          ARCH="${{ matrix.arch }}"
+          case "$ARCH" in
+            arm64) TARGET_PLATFORMS="linux/arm64" ;;
+            x86_64) TARGET_PLATFORMS="linux/amd64" ;;
+            *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
+          esac
+
+          # Derive the base image from the Dockerfile so tag updates need no workflow change.
+          source_repo="$(mktemp -d)"
+          git init -q "$source_repo"
+          git -C "$source_repo" remote add origin https://gitcode.com/ascend/MindIE-SD.git
+          git -C "$source_repo" fetch -q --depth 1 origin dev
+          SOURCE_BASE_IMAGE="$(git -C "$source_repo" show "FETCH_HEAD:docker/omni/daily/Dockerfile.${DEVICE}.ubuntu" | sed -n 's/^ARG[[:space:]]\+OMNI_BASE_IMAGE=//p' | head -n 1)"
+          case "$SOURCE_BASE_IMAGE" in
+            quay.io/ascend/vllm-omni:*) ;;
+            *) echo "unsupported or missing OMNI_BASE_IMAGE: ${SOURCE_BASE_IMAGE:-<empty>}" >&2; exit 1 ;;
+          esac
+          OMNI_BASE_IMAGE="swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni${SOURCE_BASE_IMAGE#quay.io/ascend/vllm-omni}"
+          echo "DEBUG: OMNI_BASE_IMAGE=${OMNI_BASE_IMAGE}"
+
+          buildkit_dir="$(mktemp -d)"
+          git init "$buildkit_dir"
+          git -C "$buildkit_dir" remote add origin https://gitcode.com/pipelineascode/buildkit-dev.git
+          git -C "$buildkit_dir" fetch --depth 1 origin v1.1.0
+          git -C "$buildkit_dir" checkout --detach FETCH_HEAD
+          script="${buildkit_dir}/oidc/build-and-push.sh"
+
+          export DOCKERFILE_URL="https://gitcode.com/ascend/MindIE-SD/blob/dev/docker/omni/daily/Dockerfile.${DEVICE}.ubuntu"
+          export BUILD_CONTEXT="."
+          export TARGET_PLATFORMS
+          export HARBOR_REGISTRY="swr.cn-north-4.myhuaweicloud.com"
+          export HARBOR_IMAGE="atlas-ci/mindiesd"
+          export HARBOR_TAG="v3.2.0-${DEVICE}-ubuntu22.04-py3.12-${ARCH}"
+          export REGISTRY_AUTH_FILE="${DOCKER_CONFIG}/config.json"
+          export NO_CACHE="1"
+          printf -v BUILD_ARGS '%s\n' \
+            "OMNI_BASE_IMAGE=${OMNI_BASE_IMAGE}" \
+            "MINDIESD_VERSION=3.3.0" \
+            "RELEASE_TYPE=daily" \
+            "PACKAGE_NAME=3.3.0" \
+          export BUILD_ARGS
+          echo "DEBUG: HARBOR=${HARBOR_REGISTRY}/${HARBOR_IMAGE}:${HARBOR_TAG}"
+          echo "DEBUG: DOCKERFILE_URL=${DOCKERFILE_URL} PLATFORM=${TARGET_PLATFORMS}"
+          rc=0
+          for attempt in 1 2 3; do
+            echo "BuildKit attempt ${attempt}/3"
+            if bash "$script"; then
+              rc=0
+              break
+            else
+              rc=$?
+              echo "BuildKit attempt ${attempt} failed with exit code ${rc}"
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep 20
+            fi
+          done
+          if [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+          echo "BuildKit build and push completed successfully"
+
+      - name: download build start time from OBS
+        continue-on-error: true
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/latest.txt"
+          path: "stamp/"
+
+      - name: export image
+        id: export_image
+        run: |
+          set -euo pipefail
+          DEVICE="${{ matrix.device }}"
+          ARCH="${{ matrix.arch }}"
+          case "$ARCH" in
+            arm64) PLATFORM="linux/arm64" ;;
+            x86_64) PLATFORM="linux/amd64" ;;
+            *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
+          esac
+          IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindiesd:v3.2.0-${DEVICE}-ubuntu22.04-py3.12-${ARCH}"
+          mkdir -p image_artifacts
+          TAR="image_artifacts/mindiesd:v3.2.0-${DEVICE}-ubuntu22.04-py3.12-${ARCH}.tar.gz"
+          if ! command -v crane >/dev/null 2>&1; then
+            curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.20.2/go-containerregistry_Linux_x86_64.tar.gz" -o /tmp/crane.tar.gz
+            tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane
+          fi
+          crane pull --platform "$PLATFORM" "$IMAGE" image.tar
+          if command -v pigz >/dev/null 2>&1; then pigz -p 8 image.tar; else gzip -1 image.tar; fi
+          mv image.tar.gz "$TAR"
+
+          TS=""
+          if [ -s stamp/latest.txt ]; then
+            TS=$(tr -d ' \r\n' < stamp/latest.txt)
+          fi
+          case "$TS" in ''|*'{'*) TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)+08:00"; echo "WARNING: OBS stamp pointer unavailable, using this job's clock" ;; esac
+          # Source branch as an extra path level; '/' is flattened so feature branches stay one level.
+          BRANCH="${SD_BRANCH:-}"
+          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
+          BRANCH="${BRANCH//\//-}"
+          echo "object_prefix=artifact/gitcode/mindiesd_vllm_omni_test/${BRANCH}/${TS}" >> "$ATOMGIT_OUTPUT"
+
+      - name: upload image to OBS
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          artifact-path: "image_artifacts/*.tar.gz"
+          object-prefix: "${{ steps.export_image.outputs.object_prefix }}"
+          if-no-files-found: error
