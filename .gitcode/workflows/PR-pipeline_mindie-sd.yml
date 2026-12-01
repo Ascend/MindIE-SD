@@ -26,8 +26,8 @@ stages:
     select: selected_by_default
     jobs:
 
-      CodeCheck_pre_commit:
-        name: CodeCheck_pre_commit
+      pre_commit:
+        name: pre_commit
         runs-on: [ self-hosted, default, x86, cpu=4 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/common:latest
