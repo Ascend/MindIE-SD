@@ -19,11 +19,10 @@
 #else
 #include "kernel_operator.h"
 #endif
-#include "blaze/gemm/utils/common_utils.h"
-#include "blaze/gemm/utils/sync.h"
 #include "tensor_api/tensor.h"
+#include "rotate_quant_tiling_data.h"
 
-namespace Blaze::Epilogue::RotateQuantTile {
+namespace HadamardQuantKernelArch35 {
 
 template <typename DataTypeOut_> class MxQuant {
   public:
@@ -56,7 +55,7 @@ template <typename DataTypeOut_> class MxQuant {
             return;
         }
         constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
-        const auto loops = static_cast<uint16_t>(Gemm::CeilDiv(totalScale, static_cast<uint32_t>(VL_FOR_16F)));
+        const auto loops = static_cast<uint16_t>(CeilDiv(totalScale, static_cast<uint32_t>(VL_FOR_16F)));
         constexpr uint16_t fpEmax =
             AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value ? FP4_E2M1_MAX_EXP : FP8_E4M3_MAX_EXP;
         MxScaleVfParams params{maxExp, scale, reciprocal, loops, fpEmax, totalScale};
@@ -99,8 +98,8 @@ template <typename DataTypeOut_> class MxQuant {
             return;
         }
         const uint32_t packedBytes = static_cast<uint32_t>(nSize) / 2;
-        MxTransFp4OutVfParams params{src, dst, mSize, static_cast<uint16_t>(packedBytes),
-            static_cast<uint32_t>(Gemm::Align16(packedBytes)), static_cast<uint32_t>(Gemm::Align32(packedBytes))};
+        MxTransFp4OutVfParams params{
+            src, dst, mSize, static_cast<uint16_t>(packedBytes), AlignUp(packedBytes, 16U), AlignUp(packedBytes, 32U)};
         asc_vf_call<TransFp4OutVf>(params);
     }
 
@@ -174,8 +173,7 @@ template <typename DataTypeOut_> class MxQuant {
     // ---- Loop count derivation ----
     __aicore__ inline static uint16_t DataLoopCount(uint32_t totalCount) {
         constexpr uint16_t VL_FOR_16F = static_cast<uint16_t>(asc_get_vf_len() / sizeof(bfloat16_t));
-        return static_cast<uint16_t>(
-            Gemm::CeilDiv(totalCount, static_cast<uint32_t>(VL_FOR_16F) * INTERLEAVED_REG_FACTOR));
+        return static_cast<uint16_t>(CeilDiv(totalCount, static_cast<uint32_t>(VL_FOR_16F) * INTERLEAVED_REG_FACTOR));
     }
 
     static __simd_callee__ inline void ScaleReciprocalTailCallee(AscendC::Reg::RegTensor<uint16_t> &sharedExp,
@@ -405,12 +403,6 @@ template <typename DataTypeOut_> class MxQuant {
     }
 };
 
-} // namespace Blaze::Epilogue::RotateQuantTile
-
-namespace Blaze {
-namespace Epilogue {
-namespace Block {
-
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> class BlockEpilogueRotateQuant {
   public:
     using DataTypeIn = DataTypeIn_;
@@ -458,11 +450,10 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
         return X_PONG_OFFSET + slot * MN_SIZE * sizeof(float);
     }
 
-    template <uint16_t SyncMode, bool paired = false>
+    template <bool paired = false>
     __aicore__ inline void ProcessTile(const BlockShape &blockShape, const BlockCoord &blockCoord,
         bool releaseBeforeWriteback, uint16_t inputFreeFlag, uint32_t inputOffset, uint16_t outputSlot);
 
-    template <uint16_t SyncMode>
     __aicore__ inline void ProcessPanelPair(const BlockCoord &blockCoord, uint16_t pairColumn, bool lastPair,
         bool reuseInput, uint16_t inputFreeFlag, uint32_t inputOffset);
 
@@ -530,11 +521,11 @@ template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_> 
     }
 
   public:
-    template <uint16_t SyncMode> __aicore__ inline void RingQuant(uint16_t lane, uint16_t freeFlag, bool reuse) {
+    __aicore__ inline void RingQuant(uint16_t lane, uint16_t freeFlag, bool reuse) {
         ComputeMxQuant(
             16384, lane * INPUT_SLOT_BYTES, PAIR_Y + lane * RING_TILE_BYTES, PAIR_SCALE + lane * 512, PAIR_SCRATCH);
         if (reuse) {
-            Gemm::Sync::NotifyCube<SyncMode, PIPE_V>(freeFlag);
+            AscendC::CrossCoreSetFlag<4, PIPE_V>(freeFlag);
         }
     }
     __aicore__ inline void RingPack(uint64_t gm, uint16_t pairColumn, uint16_t issuePair, bool lastRow) {
@@ -661,16 +652,15 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
-template <uint16_t SyncMode, bool paired>
+template <bool paired>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::ProcessTile(
     const BlockShape &blockShape, const BlockCoord &blockCoord, bool releaseBeforeWriteback, uint16_t inputFreeFlag,
     uint32_t inputOffset, uint16_t outputSlot) {
-    const int64_t blkM = AscendC::Te::Get<Gemm::MNK_M>(blockShape) / (paired ? 2 : 1);
-    const int64_t groupWidth = AscendC::Te::Get<Gemm::MNK_K>(blockShape);
+    const int64_t blkM = AscendC::Te::Get<MNK_M>(blockShape) / (paired ? 2 : 1);
+    const int64_t groupWidth = AscendC::Te::Get<MNK_K>(blockShape);
     const int64_t k = (paired ? 2 : 1) * groupWidth;
-    const uint64_t firstRow =
-        AscendC::Te::Get<Gemm::MNK_M>(blockCoord) + (paired ? AscendC::GetSubBlockIdx() * blkM : 0);
-    const uint64_t offset = firstRow * shape_.b + AscendC::Te::Get<Gemm::MNK_B>(blockCoord);
+    const uint64_t firstRow = AscendC::Te::Get<MNK_M>(blockCoord) + (paired ? AscendC::GetSubBlockIdx() * blkM : 0);
+    const uint64_t offset = firstRow * shape_.b + AscendC::Te::Get<MNK_B>(blockCoord);
     uint32_t mnSize = blkM * k;
     uint64_t yOffset = offset * static_cast<uint64_t>(groupWidth);
     const uint32_t yUbOffset = outputSlot == 0 ? Y_UB_OFFSET : Y_PONG_OFFSET;
@@ -682,14 +672,14 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
     }
     ComputeMxQuant(mnSize, inputOffset, yUbOffset);
 
-    uint32_t nScaleSize = Gemm::CeilDiv<int64_t>(shape_.n, GROUP_SIZE);
+    uint32_t nScaleSize = CeilDiv<int64_t>(shape_.n, GROUP_SIZE);
     uint32_t isOdd = nScaleSize & 1;
     nScaleSize += isOdd;
     if (shape_.b > 1) {
         uint64_t mIdx = offset / shape_.b;
         uint64_t bIdx = offset % shape_.b;
-        uint64_t scaleOffset = mIdx * nScaleSize + Gemm::CeilDiv<uint64_t>(bIdx * groupWidth, GROUP_SIZE);
-        uint16_t scaleBlockN = Gemm::CeilDiv<int64_t>(k, GROUP_SIZE);
+        uint64_t scaleOffset = mIdx * nScaleSize + CeilDiv<uint64_t>(bIdx * groupWidth, GROUP_SIZE);
+        uint16_t scaleBlockN = CeilDiv<int64_t>(k, GROUP_SIZE);
         uint16_t dataSize = scaleBlockN + ((bIdx == shape_.b - 1) ? isOdd : 0);
 
         // CopyScaleFromUbToGm 按行距 SCALE_STORE_STRIDE(32B) 读取, 清零必须覆盖每行完整行距,
@@ -711,7 +701,7 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(outputSlot);
         if (releaseBeforeWriteback) {
             // Both GM stores read output slots; Fixpipe may now reuse X.
-            Gemm::Sync::NotifyCube<SyncMode, PIPE_MTE3>(inputFreeFlag);
+            AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(inputFreeFlag);
         }
         CopyOutputFromUbToGm(yOffset, blkM, k, shape_.n, writebackOffset);
         CopyScaleFromUbToGm(scaleOffset, scaleBlockOffset, blkM, dataSize, nScaleSize, SCALE_STORE_STRIDE);
@@ -730,11 +720,11 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
         CopyOutputFromUbToGm(yOffset, 1, mnSize, 0);
         CopyPadScaleFromUbToGm(scaleOffset, nKRatio, nkIdx, firstNum, rowLoopNum, lastNum);
     } else {
-        uint64_t scaleOffset = offset * Gemm::CeilDiv<int64_t>(k, GROUP_SIZE);
+        uint64_t scaleOffset = offset * CeilDiv<int64_t>(k, GROUP_SIZE);
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(0);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(0);
         CopyOutputFromUbToGm(yOffset, 1, mnSize, 0);
-        uint32_t scaleSize = Gemm::CeilDiv<uint32_t>(mnSize, GROUP_SIZE);
+        uint32_t scaleSize = CeilDiv<uint32_t>(mnSize, GROUP_SIZE);
         CopyScaleFromUbToGm(scaleOffset, SCALE_UB_OFFSET, 1, scaleSize, 0, scaleSize);
     }
 
@@ -750,13 +740,12 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
-template <uint16_t SyncMode>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::ProcessPanelPair(
     const BlockCoord &blockCoord, uint16_t pairColumn, bool lastPair, bool reuseInput, uint16_t inputFreeFlag,
     uint32_t inputOffset) {
     CastPairInput(inputOffset, PANEL_ROWS * PAIR_COLUMNS);
     if (reuseInput) {
-        Gemm::Sync::NotifyCube<SyncMode, PIPE_V>(inputFreeFlag);
+        AscendC::CrossCoreSetFlag<4, PIPE_V>(inputFreeFlag);
     }
     // pairColumn is the physical group (0 or 2), independent of issue order.
     const uint16_t half = pairColumn / 2;
@@ -773,8 +762,8 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
         reinterpret_cast<__ubuf__ int8_t *>(SCALE_BLOCK_PONG_OFFSET));
     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(0);
     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(0);
-    const uint64_t row = AscendC::Te::Get<Gemm::MNK_M>(blockCoord) + AscendC::GetSubBlockIdx() * PANEL_ROWS;
-    const uint64_t group = AscendC::Te::Get<Gemm::MNK_B>(blockCoord) - pairColumn;
+    const uint64_t row = AscendC::Te::Get<MNK_M>(blockCoord) + AscendC::GetSubBlockIdx() * PANEL_ROWS;
+    const uint64_t group = AscendC::Te::Get<MNK_B>(blockCoord) - pairColumn;
     const uint64_t offset = row * shape_.n + group * (PANEL_COLUMNS / 4);
     CopyOutputFromUbToGm(offset, PANEL_ROWS, PANEL_COLUMNS, shape_.n, Y_PONG_OFFSET);
     CopyScaleFromUbToGm(offset / GROUP_SIZE, SCALE_BLOCK_PONG_OFFSET, PANEL_ROWS, PANEL_COLUMNS / GROUP_SIZE,
@@ -819,9 +808,9 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::InitProblemShape(
     const ProblemShape &problemShape) {
-    shape_.m = AscendC::Te::Get<Gemm::MNK_M>(problemShape);
-    shape_.n = AscendC::Te::Get<Gemm::MNK_N>(problemShape);
-    shape_.b = AscendC::Te::Get<Gemm::MNK_B>(problemShape);
+    shape_.m = AscendC::Te::Get<MNK_M>(problemShape);
+    shape_.n = AscendC::Te::Get<MNK_N>(problemShape);
+    shape_.b = AscendC::Te::Get<MNK_B>(problemShape);
 }
 
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
@@ -867,11 +856,11 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
     uint32_t srcOffset = SCALE_BLOCK_UB_OFFSET;
     CopyScaleFromUbToGm(offset, srcOffset, 1, dataSize, dataSize, dataSize);
     offset += dataSize;
-    srcOffset += Gemm::CeilAlign<uint32_t>(firstNum + 1, SCALE_STORE_STRIDE);
+    srcOffset += AlignUp<uint32_t>(firstNum + 1, SCALE_STORE_STRIDE);
 
     if (rowLoopNum > 0) {
         dataSize = nKRatio + 1;
-        uint32_t srcStride = Gemm::CeilAlign<uint32_t>(dataSize, SCALE_STORE_STRIDE);
+        uint32_t srcStride = AlignUp<uint32_t>(dataSize, SCALE_STORE_STRIDE);
         CopyScaleFromUbToGm(offset, srcOffset, rowLoopNum, dataSize, dataSize, srcStride);
         offset += rowLoopNum * dataSize;
         srcOffset += rowLoopNum * srcStride;
@@ -885,14 +874,14 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
 template <typename DataTypeIn_, typename DataTypeOut_, typename DataTypeScale_>
 __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataTypeScale_>::ComputeMxQuant(
     uint32_t totalDataInUB, uint32_t inputOffset, uint32_t yUbOffset, uint32_t scaleUbOffset, uint32_t scratch) {
-    const uint32_t totalScale = Gemm::CeilDiv<uint32_t>(totalDataInUB, GROUP_SIZE);
+    const uint32_t totalScale = CeilDiv<uint32_t>(totalDataInUB, GROUP_SIZE);
     auto *src = reinterpret_cast<__ubuf__ bfloat16_t *>(inputOffset);
     auto *output = reinterpret_cast<__ubuf__ int8_t *>(yUbOffset);
     auto *maxExp = reinterpret_cast<__ubuf__ uint16_t *>(scratch + MAX_EXP_UB_OFFSET - LIMIT_UB_OFFSET);
     auto *scale = reinterpret_cast<__ubuf__ uint16_t *>(scaleUbOffset);
     auto *reciprocal = reinterpret_cast<__ubuf__ uint16_t *>(scratch + RECIPROCAL_UB_OFFSET - LIMIT_UB_OFFSET);
 
-    RotateQuantTile::MxQuant<DataTypeOut> mx;
+    MxQuant<DataTypeOut> mx;
     mx.GroupMaxExp(src, maxExp, totalDataInUB);
     mx.GenScale(maxExp, scale, reciprocal, totalScale);
     mx.Quantize(src, reciprocal, output, totalDataInUB);
@@ -905,7 +894,7 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
     if (count == 0) {
         return;
     }
-    const auto repeats = static_cast<uint16_t>(Gemm::CeilDiv<uint64_t>(count, AscendC::VECTOR_REG_WIDTH));
+    const auto repeats = static_cast<uint16_t>(CeilDiv<uint64_t>(count, AscendC::VECTOR_REG_WIDTH));
     asc_vf_call<ClearScaleBlockVf>(reinterpret_cast<__ubuf__ int8_t *>(scaleBlockOffset), count, repeats);
 }
 
@@ -915,7 +904,7 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
     // scale 布局: (M, scaleBlockN) -> (M, 32B 行块)，供 MTE 按行距 SCALE_STORE_STRIDE 搬运
     auto *src = reinterpret_cast<__ubuf__ int8_t *>(SCALE_UB_OFFSET);
     auto *dst = reinterpret_cast<__ubuf__ int8_t *>(scaleBlockOffset);
-    RotateQuantTile::MxQuant<DataTypeOut> mx;
+    MxQuant<DataTypeOut> mx;
     mx.TransScaleLayout(src, dst, mSize, scaleBlockN);
 }
 
@@ -924,7 +913,7 @@ __aicore__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, DataT
     uint16_t mSize, uint16_t kSize, uint32_t srcOffset, uint32_t dstOffset) {
     auto *src = reinterpret_cast<__ubuf__ int8_t *>(srcOffset);
     auto *dst = reinterpret_cast<__ubuf__ int8_t *>(dstOffset);
-    RotateQuantTile::MxQuant<DataTypeOut> mx;
+    MxQuant<DataTypeOut> mx;
     mx.TransFp4OutLayout(src, dst, mSize, kSize);
 }
 
@@ -979,6 +968,4 @@ __simd_callee__ inline void BlockEpilogueRotateQuant<DataTypeIn_, DataTypeOut_, 
     }
 }
 
-} // namespace Block
-} // namespace Epilogue
-} // namespace Blaze
+} // namespace HadamardQuantKernelArch35

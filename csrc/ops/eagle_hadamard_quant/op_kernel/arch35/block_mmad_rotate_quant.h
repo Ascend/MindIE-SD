@@ -15,17 +15,19 @@
 
 #pragma once
 
+#include "kernel_operator.h"
 #include "rotate_quant_tiling_data.h"
 #include "tensor_api/tensor.h"
-#include "blaze/gemm/utils/buffer_manager.h"
-#include "blaze/gemm/utils/common_utils.h"
 
-namespace Blaze {
-namespace Gemm {
-namespace Block {
+namespace HadamardQuantKernelArch35 {
+constexpr uint64_t BLOCK_CUBE = 16;
+constexpr uint64_t C0_SIZE_L0C = 16;
+constexpr uint64_t DOUBLE_BUFFER_COUNT = 2;
+constexpr uint16_t L1_BUFFER_ID_BASE = 0;
+constexpr uint16_t L0_BUFFER_ID_BASE = 4;
+constexpr uint16_t L0C_BUFFER_ID_BASE = 6;
+
 #if MINDIESD_EAGLE_PAIR_FIXPIPE
-// Keep the required Fixpipe trait local: unrelated Blaze tile traits may require
-// a newer CANN API even though split-M L0C-to-UB is supported by this SDK.
 struct RotateQuantCopyL0C2UBSplitM {
     using TraitType = AscendC::Te::CopyL0C2UBTrait;
     static constexpr TraitType value{
@@ -78,12 +80,11 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         const uint64_t mL1 = tiling.mL1;
         const uint64_t nL1 = tiling.nL1;
         const uint64_t kL1 = tiling.kL1;
-        uint64_t aL1OneBuffer = Gemm::CeilAlign(mL1, Gemm::BLOCK_CUBE) * Gemm::CeilAlign(kL1, Gemm::BLOCK_CUBE);
+        uint64_t aL1OneBuffer = AlignUp(mL1, BLOCK_CUBE) * AlignUp(kL1, BLOCK_CUBE);
         uint64_t aL1OneBufferBytes = aL1OneBuffer * sizeof(Input);
-        uint64_t rotL1OneBufferBytes =
-            Gemm::CeilAlign(kL1, Gemm::BLOCK_CUBE) * Gemm::CeilAlign(nL1, Gemm::BLOCK_CUBE) * sizeof(Input);
-        uint64_t rotL1Base = aL1OneBufferBytes * Gemm::DOUBLE_BUFFER_COUNT;
-        for (uint32_t i = 0; i < Gemm::DOUBLE_BUFFER_COUNT; ++i) {
+        uint64_t rotL1OneBufferBytes = AlignUp(kL1, BLOCK_CUBE) * AlignUp(nL1, BLOCK_CUBE) * sizeof(Input);
+        uint64_t rotL1Base = aL1OneBufferBytes * DOUBLE_BUFFER_COUNT;
+        for (uint32_t i = 0; i < DOUBLE_BUFFER_COUNT; ++i) {
             aL1Buffer_[i] = aL1OneBufferBytes * i;
             rotL1Buffer_[i] = rotL1Base + rotL1OneBufferBytes * i;
         }
@@ -117,11 +118,11 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         uint32_t rotationK = 0, L1Batch batch = {}, uint32_t inputUbOffset = 0, uint16_t lane = 0,
         uint16_t panelColumn = 0, uint16_t issueColumn = 0, bool firstRow = false, uint16_t panel = 0,
         int16_t owner = -1) {
-        uint64_t curML1 = AscendC::Te::Get<Gemm::MNK_M>(blockShape);
-        uint64_t curNL1 = AscendC::Te::Get<Gemm::MNK_N>(blockShape);
-        uint64_t curKL1 = AscendC::Te::Get<Gemm::MNK_K>(blockShape);
+        uint64_t curML1 = AscendC::Te::Get<MNK_M>(blockShape);
+        uint64_t curNL1 = AscendC::Te::Get<MNK_N>(blockShape);
+        uint64_t curKL1 = AscendC::Te::Get<MNK_K>(blockShape);
 
-        static constexpr uint64_t HALF_L0C_SIZE = AscendC::TOTAL_L0C_SIZE / Gemm::DOUBLE_BUFFER_COUNT;
+        static constexpr uint64_t HALF_L0C_SIZE = AscendC::TOTAL_L0C_SIZE / DOUBLE_BUFFER_COUNT;
         const uint16_t blockSlot = blockPingPong_ & 0x1;
         const bool streamRotation = b_ > 1 && !residentRotation_;
         const uint16_t rotL1BufferId = streamRotation ? blockSlot : 0;
@@ -137,7 +138,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         auto tensorAL1 = AscendC::Te::MakeTensor(
             AscendC::Te::MakeMemPtr<AscendC::Te::Location::L1, Input>(al1OffsetBytes), layoutAL1);
         if (!batch.rows) {
-            CopyGM2L1(tensorAL1, gmA, blockSlot + Gemm::L1_BUFFER_ID_BASE);
+            CopyGM2L1(tensorAL1, gmA, blockSlot + L1_BUFFER_ID_BASE);
         }
 
         // Resident rotations use L1 only to stage the first load of a column.
@@ -181,7 +182,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         // Never multiply the structural zeros between rotations: NaN/Inf in A
         // would otherwise contaminate unrelated blocks through NaN/Inf * 0.
         const uint64_t stepK = BlockDiagonal ? rotationK : baseK_;
-        uint64_t kL0Iter = Gemm::CeilDiv(curKL1, stepK);
+        uint64_t kL0Iter = CeilDiv(curKL1, stepK);
         uint64_t curNL0 = AscendC::Te::Get<5>(blockShape); // baseN
         for (uint64_t iter = 0; iter < kL0Iter; ++iter) {
             uint64_t curK0 = (iter + 1 == kL0Iter) ? (curKL1 - iter * stepK) : stepK;
@@ -197,10 +198,9 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
 
             // NZ packs whole 16-row slabs, including an M tail. Each small
             // MMAD initializes a disjoint N slice of the same L0C output bank.
-            const uint64_t sliceOffset = columnOffset * Gemm::CeilAlign(curML1, Gemm::BLOCK_CUBE) * sizeof(float);
+            const uint64_t sliceOffset = columnOffset * AlignUp(curML1, BLOCK_CUBE) * sizeof(float);
             auto layoutL0C =
-                AscendC::Te::MakeFrameLayout<AscendC::Te::NZLayoutPtn, AscendC::Std::Int<Gemm::C0_SIZE_L0C>>(
-                    curML1, sliceN);
+                AscendC::Te::MakeFrameLayout<AscendC::Te::NZLayoutPtn, AscendC::Std::Int<C0_SIZE_L0C>>(curML1, sliceN);
             auto tensorL0C = AscendC::Te::MakeTensor(
                 AscendC::Te::MakeMemPtr<AscendC::Te::Location::L0C, float>(l0cOffset + sliceOffset), layoutL0C);
             auto mnkShape = AscendC::Std::make_tuple(curML1, sliceN, curK0);
@@ -213,18 +213,17 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         // Cross-core PIPE_FIX waits protect the destination AIV UB, not the M pipeline.
         if (owner >= 0) {
             auto srcLayout =
-                AscendC::Te::MakeFrameLayout<AscendC::Te::NZLayoutPtn, AscendC::Std::Int<Gemm::C0_SIZE_L0C>>(
-                    curML1, curNL1);
+                AscendC::Te::MakeFrameLayout<AscendC::Te::NZLayoutPtn, AscendC::Std::Int<C0_SIZE_L0C>>(curML1, curNL1);
             auto src = AscendC::Te::MakeTensor(
                 AscendC::Te::MakeMemPtr<AscendC::Te::Location::L0C, float>(l0cOffset), srcLayout);
             auto dstLayout = AscendC::Te::MakeFrameLayout<AscendC::Te::NDExtLayoutPtn>(curML1, curNL1);
             auto dst = AscendC::Te::MakeTensor(
                 AscendC::Te::MakeMemPtr<AscendC::Te::Location::UB, bfloat16_t>(inputUbOffset), dstLayout);
-            Gemm::LockFix(blockSlot + Gemm::L0C_BUFFER_ID_BASE);
+            AscendC::Mutex::Lock<PIPE_FIX>(blockSlot + L0C_BUFFER_ID_BASE);
             auto copy = AscendC::Te::MakeCopy(AscendC::Te::CopyL0C2UB{});
             AscendC::Te::FixpipeParams params{uint8_t{0}, static_cast<bool>(owner)};
             AscendC::Te::Copy(copy.with(params), dst, src);
-            Gemm::UnLockFix(blockSlot + Gemm::L0C_BUFFER_ID_BASE);
+            AscendC::Mutex::Unlock<PIPE_FIX>(blockSlot + L0C_BUFFER_ID_BASE);
             if (lane == 1) {
                 ++blockPingPong_;
             }
@@ -236,9 +235,9 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
             }
         }
         const uint64_t outN = (paired ? 2 : 1) * curNL0;
-        uint64_t nAlign = Gemm::CeilAlign(outN, Gemm::BLOCK_CUBE);
+        uint64_t nAlign = AlignUp(outN, BLOCK_CUBE);
         auto layoutL0COut =
-            AscendC::Te::MakeFrameLayout<AscendC::Te::NZLayoutPtn, AscendC::Std::Int<Gemm::C0_SIZE_L0C>>(curML1, outN);
+            AscendC::Te::MakeFrameLayout<AscendC::Te::NZLayoutPtn, AscendC::Std::Int<C0_SIZE_L0C>>(curML1, outN);
         auto tensorL0COut = AscendC::Te::MakeTensor(
             AscendC::Te::MakeMemPtr<AscendC::Te::Location::L0C, float>(bankOffset), layoutL0COut);
         auto layoutUB = AscendC::Te::MakeFrameLayout<AscendC::Te::NDExtLayoutPtn>(curML1, nAlign);
@@ -252,7 +251,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
     }
 
   private:
-    static constexpr uint16_t ROT_L1_BUFFER_ID_BASE = Gemm::L1_BUFFER_ID_BASE + Gemm::DOUBLE_BUFFER_COUNT;
+    static constexpr uint16_t ROT_L1_BUFFER_ID_BASE = L1_BUFFER_ID_BASE + DOUBLE_BUFFER_COUNT;
 
     // Stage GM [128/k,k,k] on the diagonal of NZ [128,128] in L1.
     // Only diagonal slices are loaded into L0B; the gaps are never read.
@@ -263,7 +262,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         AscendC::LocalTensor<Input> dst(AscendC::TPosition::B1, l1Offset, width * width);
         AscendC::GlobalTensor<Input> src;
         src.SetGlobalBuffer(gm);
-        Gemm::LockMte2(mutexId);
+        AscendC::Mutex::Lock<PIPE_MTE2>(mutexId);
         if (rotationLayout_ == RotateQuantAptOpt::ROTATION_ND) {
             AscendC::Nd2NzParams copy{};
             copy.ndNum = width / k;
@@ -293,7 +292,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
                 }
             }
         }
-        Gemm::UnLockMte2(mutexId);
+        AscendC::Mutex::Unlock<PIPE_MTE2>(mutexId);
     }
 
     // L1 order [n1,k1,k0,n0] is contiguous. Legacy [k1,n1,k0,n0] needs
@@ -307,7 +306,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         AscendC::GlobalTensor<Input> src;
         src.SetGlobalBuffer(gm);
         AscendC::LocalTensor<Input> dst(AscendC::TPosition::B1, l1Offset, k * n);
-        Gemm::LockMte2(mutexId);
+        AscendC::Mutex::Lock<PIPE_MTE2>(mutexId);
         if (rotationLayout_ == RotateQuantAptOpt::ROTATION_L1_NZ) {
             AscendC::DataCopy(dst, src, static_cast<uint32_t>(k * n));
         } else {
@@ -317,22 +316,22 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
                 AscendC::DataCopy(dst[col * kTiles * tile * tile], src[col * tile * tile], params);
             }
         }
-        Gemm::UnLockMte2(mutexId);
+        AscendC::Mutex::Unlock<PIPE_MTE2>(mutexId);
     }
 
     template <typename TensorDst, typename TensorSrc>
     __aicore__ inline void CopyGM2L1(TensorDst &dst, const TensorSrc &src, uint16_t bufferId) {
         auto copyGM2L1 = AscendC::Te::MakeCopy(AscendC::Te::CopyGM2L1{});
-        Gemm::LockMte2(bufferId);
+        AscendC::Mutex::Lock<PIPE_MTE2>(bufferId);
         AscendC::Te::Copy(copyGM2L1, dst, src);
-        Gemm::UnLockMte2(bufferId);
+        AscendC::Mutex::Unlock<PIPE_MTE2>(bufferId);
     }
 
     template <bool paired, int columns, typename L1Tensors, typename L0Shape>
     __aicore__ inline auto CopyL1ToL0(const L1Tensors &l1Tensors, const L0Shape &l0Shape, uint16_t l0BufferId,
         uint16_t aL1BufferId, uint16_t rotL1BufferId, bool rotationChanged, const L1Batch &batch, uint16_t panelColumn,
         uint16_t issueColumn, uint16_t lane, bool firstSlice, bool lastSlice) {
-        static constexpr uint64_t HALF_L0_SIZE = AscendC::TOTAL_L0A_SIZE / Gemm::DOUBLE_BUFFER_COUNT;
+        static constexpr uint64_t HALF_L0_SIZE = AscendC::TOTAL_L0A_SIZE / DOUBLE_BUFFER_COUNT;
         uint64_t l0Offset = HALF_L0_SIZE * l0BufferId;
         const auto &tensorAL1 = AscendC::Te::Get<0>(l1Tensors);
         const auto &tensorBL1 = AscendC::Te::Get<1>(l1Tensors);
@@ -350,14 +349,14 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
             AscendC::Te::MakeShape(curML0, curK0));
         auto copyL12L0A = AscendC::Te::MakeCopy(AscendC::Te::CopyL12L0A{});
         if (!batch.rows && firstSlice) {
-            Gemm::LockMte1(aL1BufferId + Gemm::L1_BUFFER_ID_BASE);
+            AscendC::Mutex::Lock<PIPE_MTE1>(aL1BufferId + L1_BUFFER_ID_BASE);
         } else if (batch.rows && batch.row == 0 && issueColumn == 0 && firstSlice) {
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(batch.bank);
         }
-        Gemm::LockMte1(l0BufferId + Gemm::L0_BUFFER_ID_BASE);
+        AscendC::Mutex::Lock<PIPE_MTE1>(l0BufferId + L0_BUFFER_ID_BASE);
         AscendC::Te::Copy(copyL12L0A, tensorL0A, tensorBlockAL1);
         if (!batch.rows && lastSlice) {
-            Gemm::UnLockMte1(aL1BufferId + Gemm::L1_BUFFER_ID_BASE);
+            AscendC::Mutex::Unlock<PIPE_MTE1>(aL1BufferId + L1_BUFFER_ID_BASE);
         } else if (batch.rows && batch.row + static_cast<int64_t>(curML0) == batch.rows && issueColumn + 1 == columns &&
             lastSlice) {
             AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(batch.bank);
@@ -379,9 +378,9 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
             // slices instead keep a fixed A-slot parity: each column issues
             // four K=32 or two K=64 MMADs, and every slice has its own B range.
             // The current A lock therefore also protects its compact B slice.
-            const uint16_t otherSlotMutex = (l0BufferId ^ 1U) + Gemm::L0_BUFFER_ID_BASE;
+            const uint16_t otherSlotMutex = (l0BufferId ^ 1U) + L0_BUFFER_ID_BASE;
             if (residentRotation_ && !paired && !BlockDiagonal) {
-                Gemm::LockMte1(otherSlotMutex);
+                AscendC::Mutex::Lock<PIPE_MTE1>(otherSlotMutex);
             }
             auto tensorBlockBL1 =
                 tensorBL1.Slice(AscendC::Te::MakeCoord(kOffset, bColumnOffset), AscendC::Te::MakeShape(curK0, curNL0));
@@ -390,7 +389,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(L1Batch::ROTATION_BANK);
             }
             if (firstSlice) {
-                Gemm::LockMte1(rotL1BufferId + ROT_L1_BUFFER_ID_BASE);
+                AscendC::Mutex::Lock<PIPE_MTE1>(rotL1BufferId + ROT_L1_BUFFER_ID_BASE);
             }
             // A shared full tile stays at the same address in each of the two L0B slots.
             if (!sharedRotation_ || !rotationLoaded_[l0BufferId]) {
@@ -400,16 +399,16 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
                 }
             }
             if (lastSlice) {
-                Gemm::UnLockMte1(rotL1BufferId + ROT_L1_BUFFER_ID_BASE);
+                AscendC::Mutex::Unlock<PIPE_MTE1>(rotL1BufferId + ROT_L1_BUFFER_ID_BASE);
             }
             if (columns != 4 && batch.rows && lastSlice) {
                 AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(L1Batch::ROTATION_BANK);
             }
             if (residentRotation_ && !paired && !BlockDiagonal) {
-                Gemm::UnLockMte1(otherSlotMutex);
+                AscendC::Mutex::Unlock<PIPE_MTE1>(otherSlotMutex);
             }
         }
-        Gemm::UnLockMte1(l0BufferId + Gemm::L0_BUFFER_ID_BASE);
+        AscendC::Mutex::Unlock<PIPE_MTE1>(l0BufferId + L0_BUFFER_ID_BASE);
 
         return AscendC::Std::make_tuple(tensorL0A, tensorL0B);
     }
@@ -425,12 +424,12 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
 
         AscendC::Te::MmadParams mmadParams{static_cast<uint16_t>(curM), static_cast<uint16_t>(curN),
             static_cast<uint16_t>(curK), unitFlag, cmatrixInitVal};
-        Gemm::LockM(l0BufferId + Gemm::L0_BUFFER_ID_BASE);
-        Gemm::LockM(l0cBufferId + Gemm::L0C_BUFFER_ID_BASE);
+        AscendC::Mutex::Lock<PIPE_M>(l0BufferId + L0_BUFFER_ID_BASE);
+        AscendC::Mutex::Lock<PIPE_M>(l0cBufferId + L0C_BUFFER_ID_BASE);
         AscendC::Te::Mmad(AscendC::Te::MmadAtom<AscendC::Te::MmadTraits<AscendC::Te::MmadOperation>>{}.with(mmadParams),
             tensorL0C, tensorL0A, tensorL0B);
-        Gemm::UnLockM(l0cBufferId + Gemm::L0C_BUFFER_ID_BASE);
-        Gemm::UnLockM(l0BufferId + Gemm::L0_BUFFER_ID_BASE);
+        AscendC::Mutex::Unlock<PIPE_M>(l0cBufferId + L0C_BUFFER_ID_BASE);
+        AscendC::Mutex::Unlock<PIPE_M>(l0BufferId + L0_BUFFER_ID_BASE);
     }
 
     template <bool paired, typename TensorsTuple>
@@ -438,7 +437,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
         const auto &dst = AscendC::Te::Get<0>(tensors);
         const auto &src = AscendC::Te::Get<1>(tensors);
 
-        Gemm::LockFix(l0cBufferId + Gemm::L0C_BUFFER_ID_BASE);
+        AscendC::Mutex::Lock<PIPE_FIX>(l0cBufferId + L0C_BUFFER_ID_BASE);
 #if MINDIESD_EAGLE_PAIR_FIXPIPE
         if constexpr (paired) {
             auto copy = AscendC::Te::MakeCopy(AscendC::Te::CopyL0C2UB{}, RotateQuantCopyL0C2UBSplitM{});
@@ -450,7 +449,7 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
             auto copy = AscendC::Te::MakeCopy(AscendC::Te::CopyL0C2UB{});
             AscendC::Te::Copy(copy.with(params), dst, src);
         }
-        Gemm::UnLockFix(l0cBufferId + Gemm::L0C_BUFFER_ID_BASE);
+        AscendC::Mutex::Unlock<PIPE_FIX>(l0cBufferId + L0C_BUFFER_ID_BASE);
     }
 
     uint8_t rotationLayout_{RotateQuantAptOpt::ROTATION_ND};
@@ -463,10 +462,8 @@ template <typename Input, bool BlockDiagonal = false> class RotateQuantMmad {
     uint64_t blockPingPong_{0};
     uint64_t subBlockId_{0};
 
-    uint64_t aL1Buffer_[Gemm::DOUBLE_BUFFER_COUNT] = {0};
-    uint64_t rotL1Buffer_[Gemm::DOUBLE_BUFFER_COUNT] = {0};
+    uint64_t aL1Buffer_[DOUBLE_BUFFER_COUNT] = {0};
+    uint64_t rotL1Buffer_[DOUBLE_BUFFER_COUNT] = {0};
 };
 
-} // namespace Block
-} // namespace Gemm
-} // namespace Blaze
+} // namespace HadamardQuantKernelArch35

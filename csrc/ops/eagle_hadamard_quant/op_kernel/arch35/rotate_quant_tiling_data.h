@@ -18,6 +18,18 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "rotation_layout.h"
 
+namespace HadamardQuantKernelArch35 {
+enum ShapeAxis { MNK_M, MNK_N, MNK_K, MNK_B };
+
+template <typename T> __aicore__ inline constexpr T CeilDiv(T value, T divisor) {
+    return divisor == 0 ? value : (value + divisor - 1) / divisor;
+}
+
+template <typename T> __aicore__ inline T AlignUp(T value, T alignment) {
+    return alignment == 0 ? value : CeilDiv(value, alignment) * alignment;
+}
+} // namespace HadamardQuantKernelArch35
+
 namespace RotateQuantAptOpt {
 constexpr uint64_t STRUCT_ALIGNAS = 8;
 #pragma pack(push, 8)

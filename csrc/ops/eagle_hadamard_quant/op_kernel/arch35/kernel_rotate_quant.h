@@ -18,8 +18,6 @@
 #include "kernel_basic_intf.h"
 #include "basic_api/kernel_operator_scalar_intf.h"
 
-#include "blaze/gemm/utils/common_utils.h"
-#include "blaze/gemm/utils/sync.h"
 #include "rotate_quant_tiling_data.h"
 // DAV-3510 full-tile paths share batching and the paired/panel scheduler.
 // Explicit zero definitions retain the corresponding fallback for comparisons.
@@ -40,9 +38,7 @@
 #define MINDIESD_EAGLE_REUSE_L0B 1
 #endif
 
-namespace Blaze {
-namespace Gemm {
-namespace Block {
+namespace HadamardQuantKernelArch35 {
 
 template <class ProblemShape_, bool EnableGrouped_ = false> class BlockSchedulerRotateQuant {
   public:
@@ -90,10 +86,10 @@ template <class ProblemShape_, bool EnableGrouped_ = false> class BlockScheduler
     __aicore__ inline BlockSchedulerRotateQuant(
         const ProblemShape &shape, int64_t blockNum, const Params &params, const GroupParams &groups)
         : params_(params), groups_(groups) {
-        m_ = AscendC::Te::Get<Gemm::MNK_M>(shape);
-        int64_t n = AscendC::Te::Get<Gemm::MNK_N>(shape);
-        k_ = AscendC::Te::Get<Gemm::MNK_K>(shape);
-        b_ = AscendC::Te::Get<Gemm::MNK_B>(shape);
+        m_ = AscendC::Te::Get<MNK_M>(shape);
+        int64_t n = AscendC::Te::Get<MNK_N>(shape);
+        k_ = AscendC::Te::Get<MNK_K>(shape);
+        b_ = AscendC::Te::Get<MNK_B>(shape);
         if (m_ < 0 || n <= 0 || k_ <= 0 || n % k_ != 0 || params_.mL1 <= 0) {
             return;
         }
@@ -219,10 +215,6 @@ template <class ProblemShape_, bool EnableGrouped_ = false> class BlockScheduler
     bool valid_{false};
 };
 
-} // namespace Block
-
-namespace Kernel {
-
 // Whole waves keep their columns. The last incomplete wave is partitioned in
 // column-major tile order, so two neighboring cores may share a rotation.
 struct RotateQuantCoreWork {
@@ -265,9 +257,9 @@ struct RotateQuantCoreWork {
 template <typename Input, typename Output, typename Scale, bool Grouped, bool BlockDiagonal = false>
 class RotateQuantKernel {
     using ProblemShape = AscendC::Te::Shape<int64_t, int64_t, int64_t, int64_t>;
-    using BlockScheduler = Block::BlockSchedulerRotateQuant<ProblemShape, Grouped>;
-    using L1Batch = Block::RotateQuantL1Batch;
-    using BlockEpilogue = Blaze::Epilogue::Block::BlockEpilogueRotateQuant<bfloat16_t, Output, Scale>;
+    using BlockScheduler = BlockSchedulerRotateQuant<ProblemShape, Grouped>;
+    using L1Batch = RotateQuantL1Batch;
+    using BlockEpilogue = BlockEpilogueRotateQuant<bfloat16_t, Output, Scale>;
 
   public:
     __aicore__ inline void Run(GM_ADDR x, GM_ADDR rot, GM_ADDR y, GM_ADDR scale,
@@ -319,9 +311,12 @@ class RotateQuantKernel {
     __aicore__ inline void RunTiles(GM_ADDR x, GM_ADDR rot, GM_ADDR y, GM_ADDR scale,
         const RotateQuantAptOpt::RotateQuantAptTilingData &t, GM_ADDR groups, uint32_t rotationK) {
         static_assert(!BlockDiagonal || !Grouped);
-        Block::RotateQuantMmad<Input, BlockDiagonal> blockMmadOp;
+        RotateQuantMmad<Input, BlockDiagonal> blockMmadOp;
         BlockEpilogue epilogueOp;
-        int64_t curBlockIdx = Gemm::GetCurrentBlockIdx();
+        int64_t curBlockIdx = AscendC::GetBlockIdx();
+        if ASCEND_IS_AIV {
+            curBlockIdx /= AscendC::GetTaskRation();
+        }
         int64_t coreNums = AscendC::GetBlockNum();
         if (coreNums <= 0) {
             return;
@@ -430,12 +425,17 @@ class RotateQuantKernel {
             if ASCEND_IS_AIC {
                 const uint16_t subBlockFlagOffset = paired ? 0 : (roundIdx & 1) * ROTATE_QUANT_FLAG_ID_MAX;
                 if (!ring && roundIdx >= inputReuseDistance) {
-                    Gemm::Sync::WaitForVector<ROTATE_QUANT_SYNC_MODE, PIPE_FIX>(
-                        inputFreeFlag + subBlockFlagOffset, paired);
+                    AscendC::CrossCoreWaitFlag<4, PIPE_FIX>(inputFreeFlag + subBlockFlagOffset);
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+                    if constexpr (paired) {
+                        AscendC::CrossCoreWaitFlag<4, PIPE_FIX>(
+                            inputFreeFlag + subBlockFlagOffset + ROTATE_QUANT_FLAG_ID_MAX);
+                    }
+#endif
                 }
-                int64_t coordM = AscendC::Te::Get<Gemm::MNK_M>(blockCoord);
-                int64_t coordB = AscendC::Te::Get<Gemm::MNK_B>(blockCoord);
-                int64_t blkM = AscendC::Te::Get<Gemm::MNK_M>(blockShape);
+                int64_t coordM = AscendC::Te::Get<MNK_M>(blockCoord);
+                int64_t coordB = AscendC::Te::Get<MNK_B>(blockCoord);
+                int64_t blkM = AscendC::Te::Get<MNK_M>(blockShape);
                 auto column = gmA.Slice(AscendC::Te::MakeCoord(coordB / columns, AscendC::Te::MakeCoord(coordM, 0L)),
                     AscendC::Te::MakeShape(1L, AscendC::Te::MakeShape(blkM, static_cast<int64_t>(t.K))));
                 auto gmBlockA = AscendC::Te::MakeTensor(column.Data(),
@@ -459,8 +459,7 @@ class RotateQuantKernel {
                     const uint16_t delta = panel * ROTATE_QUANT_FLAG_ID_MAX;
                     if constexpr (ring) {
                         if (roundIdx / (pairsPerRow * panels) != 0 || pair != 0) {
-                            Gemm::Sync::WaitForVector<ROTATE_QUANT_SYNC_MODE, PIPE_FIX>(
-                                ROTATE_QUANT_SYNC_AIV_AIC_FLAG + lane * 2 + delta, false);
+                            AscendC::CrossCoreWaitFlag<4, PIPE_FIX>(ROTATE_QUANT_SYNC_AIV_AIC_FLAG + lane * 2 + delta);
                         }
                     }
                     blockMmadOp.template operator()<paired, columns>(gmBlockA,
@@ -469,14 +468,18 @@ class RotateQuantKernel {
                         ring ? lane * BlockEpilogue::INPUT_SLOT_BYTES : inputOffset, lane, pairColumn + lane,
                         pair * issuedColumns + lane, rowTile == 0, panel, ring ? static_cast<int16_t>(panel) : -1);
                     if constexpr (ring) {
-                        Gemm::Sync::NotifyVector<ROTATE_QUANT_SYNC_MODE, PIPE_FIX>(
-                            ROTATE_QUANT_SYNC_AIC_AIV_FLAG + lane * 2 + delta, false);
+                        AscendC::CrossCoreSetFlag<4, PIPE_FIX>(ROTATE_QUANT_SYNC_AIC_AIV_FLAG + lane * 2 + delta);
                     }
                 }
                 loadedRotationOffset = rotationOffset;
                 if constexpr (!ring) {
-                    Gemm::Sync::NotifyVector<ROTATE_QUANT_SYNC_MODE, PIPE_FIX>(
-                        inputReadyFlag + subBlockFlagOffset, paired);
+                    AscendC::CrossCoreSetFlag<4, PIPE_FIX>(inputReadyFlag + subBlockFlagOffset);
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+                    if constexpr (paired) {
+                        AscendC::CrossCoreSetFlag<4, PIPE_FIX>(
+                            inputReadyFlag + subBlockFlagOffset + ROTATE_QUANT_FLAG_ID_MAX);
+                    }
+#endif
                 }
                 if constexpr (ring) {
                     const int64_t nextRow = rowTile + issuePanel;
@@ -512,33 +515,31 @@ class RotateQuantKernel {
                     if (panel == AscendC::GetSubBlockIdx()) {
                         const bool reuse = roundIdx / (pairsPerRow * panels) + 1 < work.rounds || pair == 0;
                         for (uint16_t lane = 0; lane < 2; ++lane) {
-                            Gemm::Sync::WaitForCube<ROTATE_QUANT_SYNC_MODE, PIPE_V>(
-                                ROTATE_QUANT_SYNC_AIC_AIV_FLAG + 2 * lane);
-                            epilogueOp.template RingQuant<ROTATE_QUANT_SYNC_MODE>(
-                                lane, ROTATE_QUANT_SYNC_AIV_AIC_FLAG + 2 * lane, reuse);
+                            AscendC::CrossCoreWaitFlag<4, PIPE_V>(ROTATE_QUANT_SYNC_AIC_AIV_FLAG + 2 * lane);
+                            epilogueOp.RingQuant(lane, ROTATE_QUANT_SYNC_AIV_AIC_FLAG + 2 * lane, reuse);
                         }
-                        const uint64_t gm = AscendC::Te::Get<Gemm::MNK_M>(blockCoord) * t.N +
-                            (AscendC::Te::Get<Gemm::MNK_B>(blockCoord) - pairColumn) * t.K;
+                        const uint64_t gm = AscendC::Te::Get<MNK_M>(blockCoord) * t.N +
+                            (AscendC::Te::Get<MNK_B>(blockCoord) - pairColumn) * t.K;
                         epilogueOp.RingPack(gm, pairColumn, pair, rowTile + 1 == span.tiles);
                     }
                 } else if (paired || (roundIdx & 1) == AscendC::GetSubBlockIdx()) {
-                    Gemm::Sync::WaitForCube<ROTATE_QUANT_SYNC_MODE, PIPE_V>(inputReadyFlag);
+                    AscendC::CrossCoreWaitFlag<4, PIPE_V>(inputReadyFlag);
                     const bool reuseInput = roundIdx + inputReuseDistance < localRounds;
                     if constexpr (columns == 4) {
-                        epilogueOp.template ProcessPanelPair<ROTATE_QUANT_SYNC_MODE>(
+                        epilogueOp.ProcessPanelPair(
                             blockCoord, pairColumn, pair == 1, reuseInput, inputFreeFlag, inputOffset);
                     } else {
                         const uint16_t outputSlot = doubleBufferOutputs ? localSlot : 0;
                         if (doubleBufferOutputs) {
                             AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(outputSlot);
                         }
-                        epilogueOp.template ProcessTile<ROTATE_QUANT_SYNC_MODE, paired>(blockShape, blockCoord,
+                        epilogueOp.template ProcessTile<paired>(blockShape, blockCoord,
                             reuseInput && releaseBeforeWriteback, inputFreeFlag, inputOffset, outputSlot);
                         if (!doubleBufferOutputs) {
                             AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(0);
                         }
                         if (reuseInput && !releaseBeforeWriteback) {
-                            Gemm::Sync::NotifyCube<ROTATE_QUANT_SYNC_MODE, PIPE_MTE3>(inputFreeFlag);
+                            AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(inputFreeFlag);
                         }
                     }
                 }
@@ -587,13 +588,10 @@ class RotateQuantKernel {
             shape, stride);
     }
 
-    static constexpr uint16_t ROTATE_QUANT_SYNC_MODE = 4;
     static constexpr uint16_t ROTATE_QUANT_SYNC_AIV_AIC_FLAG = 8;
     static constexpr uint16_t ROTATE_QUANT_SYNC_AIC_AIV_FLAG = 9;
     static constexpr uint16_t ROTATE_QUANT_FLAG_ID_MAX = 16;
     static constexpr uint16_t ROTATE_QUANT_FLOAT_OVERFLOW_MODE_CTRL = 60;
 };
 
-} // namespace Kernel
-} // namespace Gemm
-} // namespace Blaze
+} // namespace HadamardQuantKernelArch35

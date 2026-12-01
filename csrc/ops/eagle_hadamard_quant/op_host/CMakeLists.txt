@@ -8,44 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-function(mindiesd_prepare_eagle_blaze result)
-    set(revision cee7d18649df06467384d275aed40f4c33169188)
-    set(MINDIESD_BLAZE_INCLUDE_DIR "$ENV{MINDIESD_BLAZE_INCLUDE_DIR}" CACHE PATH "Offline ops-tensor/include for EagleHadamardQuant")
-    if(MINDIESD_BLAZE_INCLUDE_DIR)
-        get_filename_component(include_dir "${MINDIESD_BLAZE_INCLUDE_DIR}" ABSOLUTE)
-    else()
-        include(FetchContent)
-        message(STATUS "Fetching ops-tensor ${revision} for EagleHadamardQuant. Set MINDIESD_BLAZE_INCLUDE_DIR for an offline build.")
-        FetchContent_Declare(eagle_ops_tensor
-            GIT_REPOSITORY https://gitcode.com/cann/ops-tensor.git
-            GIT_TAG ${revision}
-            GIT_SUBMODULES ""
-            SOURCE_SUBDIR include/blaze)
-        if(CMAKE_VERSION VERSION_LESS 3.18)
-            FetchContent_GetProperties(eagle_ops_tensor)
-            if(NOT eagle_ops_tensor_POPULATED)
-                FetchContent_Populate(eagle_ops_tensor)
-            endif()
-        else()
-            FetchContent_MakeAvailable(eagle_ops_tensor)
-        endif()
-        set(include_dir "${eagle_ops_tensor_SOURCE_DIR}/include")
-    endif()
-
-    if(NOT IS_DIRECTORY "${include_dir}/blaze" OR NOT EXISTS "${include_dir}/../LICENSE")
-        message(FATAL_ERROR "EagleHadamardQuant requires ops-tensor ${revision}: expected ${include_dir}/blaze and ${include_dir}/../LICENSE.")
-    endif()
-    set(dest "${IMPL_INSTALL_DIR}/ascendc/common")
-    install(DIRECTORY "${include_dir}/blaze" DESTINATION "${dest}")
-    install(FILES "${include_dir}/../LICENSE" DESTINATION "${dest}/blaze")
-    set(${result} "${include_dir}" PARENT_SCOPE)
-endfunction()
-
 set(eagle_options --cce-auto-sync=off --cce-no-dcache-flush -DENABLE_CV_COMM_VIA_SSBUF=true)
-if("ascend950" IN_LIST ASCEND_COMPUTE_UNIT)
-    mindiesd_prepare_eagle_blaze(eagle_blaze_include)
-    list(APPEND eagle_options "-I${eagle_blaze_include}")
-endif()
 # Preserve the ASC tensor API include paths used by the arch35 implementation.
 foreach(eagle_include IN ITEMS
     asc/include asc/include/basic_api asc/include/utils include pkg_inc compiler/tikcpp/include
