@@ -42,7 +42,7 @@ template <typename ElementQ_, typename ElementK_, typename ElementS_> class AdaR
     static constexpr uint32_t QUANT_BLOCK_SIZE = 64;
     static constexpr uint32_t Q_SCALE_SIZE = Q_BLOCK_NUM_PER_VEC * 2U;
     static constexpr uint32_t K_SCALE_SIZE = MAX_KV_BLOCK_NUM_PER_L1_TILE * 2U;
-    static constexpr uint32_t SCALE_UB_OFFSET = 2U * 256U * 128U * sizeof(ElementQ);
+    static constexpr uint32_t SCALE_UB_OFFSET = S_UB_OFFSET + S_UB_TOTAL_BYTES;
     static constexpr uint32_t Q_SCALE_OFFSET = SCALE_UB_OFFSET;
     static constexpr uint32_t K_SCALE_OFFSET = Q_SCALE_OFFSET + Q_SCALE_SIZE * sizeof(float);
     static constexpr uint32_t DEQUANT_SCALE_OFFSET = K_SCALE_OFFSET + K_SCALE_SIZE * sizeof(float);
