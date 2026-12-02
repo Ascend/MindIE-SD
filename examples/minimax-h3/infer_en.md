@@ -1,12 +1,12 @@
 # MiniMax-H3
 
-## Overview
+## 1. Overview
 
 On August 3, 2026, MiniMax officially open-sourced MiniMax-H3, a general omni-modal generation model with 33B parameters that covers workflows such as text-to-audio-video (T2VA), first/last frame to audio-video (FL2VA), and multimodal reference to audio-video (Ref2VA). The model uniformly understands multimodal context such as text, images, video, and audio, and generates native dual-channel audio-video with up to 15 seconds of 2K output, showing strong controllable generation capabilities in scenarios such as instruction following, brand and text rendering, and video motion transfer.
 
-## Environment Preparation
+## 2. Environment Preparation
 
-### Model Weights
+### 2.1 Model Weights
 
 MiniMax-H3: [Download the model weights](https://huggingface.co/MiniMaxAI/MiniMax-H3)
 
@@ -24,24 +24,24 @@ MiniMax-H3/
 └── model_index.json
 ```
 
-4-step FlashGen inference loads an online LoRA and does not require merging weights; for the LoRA weights, see [FlashGen 4-Step Online LoRA (T2VA)](#flashgen-4-step-online-lora-t2va).
+### 2.2 Deployment Environment
 
-### Deployment Environment
+#### 2.2.1 Official Docker Image
 
-#### 1) Official Docker Image
+You can deploy by downloading the officially released vLLM-Omni Docker image from the [vLLM-Omni image repository](https://quay.io/repository/ascend/vllm-omni?tab=tags). The official image already has the matching vLLM / vLLM-Ascend / vLLM-Omni installed. The procedure is as follows, using the Ascend 950PR series as an example:
 
-You can deploy by downloading the officially released vllm-omni Docker image from the [vllm-omni image repository](https://quay.io/repository/ascend/vllm-omni?tab=tags). The official image already has the matching vllm/vllm-ascend/vllm-omni installed. The procedure is as follows, using the Atlas 800I A3 as an example:
+<details>
+<summary>Pull image and create container commands</summary>
 
 ```bash
-# Pull the Atlas 800I A3 image; the latest version is recommended, and the newest release so far is 0.28.0
-docker pull quay.io/ascend/vllm-omni:v0.28.0-a3
+# Pull the Ascend 950PR series image; the latest version is recommended
+docker pull quay.io/ascend/vllm-omni:v0.34.0-a5
 
 # Create the container
-export IMAGE=quay.io/ascend/vllm-omni:v0.28.0-a3
+export IMAGE=quay.io/ascend/vllm-omni:v0.34.0-a5
 export CONTAINER_NAME=h3
 
 docker run -it -u root --name ${CONTAINER_NAME} \
-  --privileged=true \
   --shm-size=2000g \
   --net=host \
   --device /dev/davinci0 \
@@ -58,30 +58,26 @@ docker run -it -u root --name ${CONTAINER_NAME} \
   -v /home:/home \
   -v /usr/local/dcmi:/usr/local/dcmi \
   -v /usr/local/bin/npu-smi:/usr/local/bin/npu-smi \
-  -v /usr/local/Ascend/driver/lib64/:/usr/local/Ascend/driver/lib64/ \
-  -v /usr/local/Ascend/driver/version.info:/usr/local/Ascend/driver/version.info \
+  -v /usr/local/Ascend/driver:/usr/local/Ascend/driver \
   -v /etc/ascend_install.info:/etc/ascend_install.info \
   -v /root/.cache:/root/.cache \
   ${IMAGE} \
   /bin/bash
 ```
 
-In the 950PR&950DT products scenario, add `-v /usr/local/Ascend/driver/topo:/usr/local/Ascend/driver/topo` when creating the container to mount the host driver topology directory to the same path in the container.
+</details>
 
-#### 2) (Optional) Installing MindIE SD
+>[!NOTE] Note
+>
+> When starting the container, add the `--privileged=true` flag to obtain NPU access permissions.
 
-If mindiesd is not installed in the official image, build and install it from source as follows:
+#### 2.2.2 Install MindIE SD [Optional]
 
-```bash
-git clone https://gitcode.com/Ascend/MindIE-SD.git
-cd MindIE-SD
-python setup.py bdist_wheel
-pip install dist/mindiesd-*.whl
-```
+If `mindiesd` is not installed in the official image or needs to be upgraded, refer to the [MindIE SD Installation Guide](../../docs/en/installation.md#source-build).
 
-#### 3) (Optional) Installing the Latest vLLM-Omni
+#### 2.2.3 Install the Latest vLLM-Omni [Optional]
 
-To try the latest vllm-omni, follow the guidance below:
+If you want to try the latest vLLM-Omni, refer to the following instructions:
 
 ```bash
 git clone https://github.com/vllm-project/vllm-omni.git
@@ -89,30 +85,9 @@ cd vllm-omni
 VLLM_OMNI_TARGET_DEVICE=npu pip install -e . --no-build-isolation -i https://mirrors.aliyun.com/pypi/simple
 ```
 
-#### 4) (Optional) Installing Other Dependencies
+## 3. Starting the Service
 
-Only the Ref2VA workflow requires the following dependencies; preprocessing of the reference video/audio depends on ffmpeg and decord.
-
-```bash
-apt update
-
-# Install ffmpeg
-apt install -y ffmpeg
-
-# Install decord
-apt install -y pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavfilter-dev libavdevice-dev
-git clone --depth 1 --recursive https://github.com/dmlc/decord.git
-cd decord
-mkdir -p build && cd build
-cmake .. -DUSE_CUDA=0 -DDECODE_FFMPEG=1 -DCMAKE_BUILD_TYPE=Release
-make
-cd ../python
-pip3 install . --no-build-isolation
-```
-
-## Start the Service
-
-T2VA/FL2VA tasks share the same model weights, while Ref2VA uses different weights. When starting the service, pass the **--task-type** parameter to specify the task type and load the corresponding model weights. All other environment variables and parameter configurations are shared by T2VA/FL2VA/Ref2VA. If it is not specified, only the T2VA/FL2VA weights are loaded by default.
+T2VA and FL2VA share the same model weights, while Ref2VA uses a different set of weights. Pass the **--task-type** argument when starting the service to specify the task type and load the corresponding weights. All other environment variables and CLI arguments are shared across T2VA/FL2VA/Ref2VA. If omitted, only the T2VA/FL2VA weights are loaded by default.
 
 Start the T2VA/FL2VA service:
 
@@ -126,100 +101,14 @@ Start the Ref2VA service:
 --task-type ref2va
 ```
 
-<!-- npu="A3,910b" id1 -->
-### Atlas 800I A2 / Atlas 800I A3
-
-The following 8-card startup commands are adapted for the Atlas 800I A2 / Atlas 800I A3; all of them use 8-card USP, 8-card text encoder TP, layerwise offload, and VAE `tile` parallelism.
-The recommended lossless configuration section enables only lossless optimizations (fused operators and the high-performance FA backend). The recommended lossy configuration section adds DiT sparse FA and online INT8 quantization on top of the recommended lossless configuration. Other optional lossy configurations are also provided.
-
-#### Recommended Lossless Configuration
-
-```bash
-export PORT=9098
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export VLLM_OMNI_VIDEO_SYNC_TIMEOUT=4000
-export PYTHONDONTWRITEBYTECODE=1
-export HF_HUB_OFFLINE=1
-export TRANSFORMERS_OFFLINE=1
-export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
-export MINDIE_SD_FA_TYPE="ascend_laser_attention"
-export HCCL_NPU_SOCKET_PORT_RANGE="auto"
-
-vllm serve "${MODEL}" \
-  --omni \
-  --host 0.0.0.0 \
-  --port "${PORT}" \
-  --trust-remote-code \
-  --task-type fl2va \
-  --num-gpus 8 \
-  --usp 8 \
-  --ring 1 \
-  --text-encoder-tp-size 8 \
-  --vae-parallel-mode tile \
-  --vae-use-tiling \
-  --vae-patch-parallel-size 8 \
-  --enable-distributed-layerwise-offload \
-  --enable-diffusion-pipeline-profiler \
-  --diffusion-attention-backend FLASH_ATTN
-```
-
-#### Recommended Lossy Configuration
-
-```bash
-export PORT=9098
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export VLLM_OMNI_VIDEO_SYNC_TIMEOUT=4000
-export PYTHONDONTWRITEBYTECODE=1
-export HF_HUB_OFFLINE=1
-export TRANSFORMERS_OFFLINE=1
-export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
-export MINDIE_SD_FA_TYPE="ascend_laser_attention"
-export HCCL_NPU_SOCKET_PORT_RANGE="auto"
-
-vllm serve "${MODEL}" \
-  --omni \
-  --host 0.0.0.0 \
-  --port "${PORT}" \
-  --trust-remote-code \
-  --task-type fl2va \
-  --num-gpus 8 \
-  --usp 8 \
-  --ring 1 \
-  --text-encoder-tp-size 8 \
-  --vae-parallel-mode tile \
-  --vae-use-tiling \
-  --vae-patch-parallel-size 8 \
-  --enable-distributed-layerwise-offload \
-  --enable-diffusion-pipeline-profiler \
-  --diffusion-quantization-config '{"transformer":{"method":"int8"}} \
-  --diffusion-attention-config '{"default": {"backend": "RAINFUSION_ATTN",
-      "block_sparse": {"sparsity": 0.8, "start_step": 12}}}'
-```
-
-#### Other Optional Performance Optimization Configurations
-
-The following subsections list only the **incremental or replacement parameters** relative to the [Recommended Lossless Configuration (Atlas 800I A2 / Atlas 800I A3)](#recommended-lossless-configuration); the environment variables and other startup parameters remain unchanged.
-
-##### Enabling cache-dit
-
-Append the following parameters to the end of the startup command to enable DiT block caching and TaylorSeer extrapolation:
-
-```bash
-  --cache-backend cache_dit \
-  --enable-cache-dit-summary \
-  --cache-config '{"Fn_compute_blocks":2,"Bn_compute_blocks":1,"max_warmup_steps":4,"residual_diff_threshold":0.4,"max_continuous_cached_steps":4,"enable_taylorseer":true,"taylorseer_order":2}'
-```
-<!-- end id1 -->
-
 <!-- npu="950" id2 -->
-### Ascend 950PR&950DT Products
+### 3.1 Ascend 950PR&950DT Series
 
-The following 4-card startup commands are adapted for Ascend 950PR&950DT products; all of them use 4-card USP, 4-card text encoder TP, and VAE `tile` parallelism.
-The recommended lossless configuration section enables only lossless optimizations (fused operators and the high-performance FA backend).
-The recommended lossy configuration section adds DiT sparse FA and online MXFP8 quantization on top of the recommended lossless configuration. Other optional lossy configurations are also provided.
-The recommended lossless configuration uses the DLO layerwise weight offload strategy to avoid activation OOM at longer durations; the recommended lossy configuration has no OOM issue at the maximum specification supported by minimax-h3, so DLO is not enabled for performance reasons.
+Below are the 8-card launch commands adapted for Ascend 950PR&950DT series products, using 8-card USP, VAE `tile` parallelism, and layerwise offloading for `text_encoder` only via `--diffusion-offload-config` (without DLO).
+The recommended lossless optimization section enables only lossless optimizations (fused operators and a high-performance FlashAttention backend).
+The recommended lossy optimization section builds on the lossless configuration by adding DiT sparse FlashAttention and online MXFP8 quantization. Additional optional lossy optimizations are also provided below.
 
-#### Recommended Lossless Configuration (Ascend 950PR&950DT Products)
+#### 3.1.1 Recommended Lossless (BF16) Configuration
 
 ```bash
 export PORT=9098
@@ -237,19 +126,18 @@ vllm serve "${MODEL}" \
   --port "${PORT}" \
   --trust-remote-code \
   --task-type fl2va \
-  --num-gpus 4 \
-  --usp 4 \
+  --num-gpus 8 \
+  --usp 8 \
   --ring 1 \
-  --text-encoder-tp-size 4 \
   --vae-parallel-mode tile \
   --vae-use-tiling \
-  --vae-patch-parallel-size 4 \
+  --vae-patch-parallel-size 8 \
+  --diffusion-offload-config '{"mode":"layer","components":["text_encoder"]}' \
   --enable-diffusion-pipeline-profiler \
-  --enable-distributed-layerwise-offload \
   --diffusion-attention-backend FLASH_ATTN
 ```
 
-#### Recommended Lossy Configuration (Ascend 950PR&950DT products)
+#### 3.1.2 Recommended Lossy (W8A8F8+80% Sparse) Configuration
 
 ```bash
 export PORT=9098
@@ -267,45 +155,139 @@ vllm serve "${MODEL}" \
   --port "${PORT}" \
   --trust-remote-code \
   --task-type fl2va \
-  --num-gpus 4 \
-  --usp 4 \
+  --num-gpus 8 \
+  --usp 8 \
   --ring 1 \
-  --text-encoder-tp-size 4 \
   --vae-parallel-mode tile \
   --vae-use-tiling \
-  --vae-patch-parallel-size 4 \
+  --vae-patch-parallel-size 8 \
+  --diffusion-offload-config '{"mode":"layer","components":["text_encoder"]}' \
   --enable-diffusion-pipeline-profiler \
   --diffusion-attention-config '{"default":{"backend":"RAINFUSION_ATTN","block_sparse":{"sparsity":0.8,"precision":"mix","start_step":8,"end_step":12}}}' \
   --diffusion-quantization-config '{"transformer":{"method":"mxfp8"}}'
 ```
+<!-- end id2 -->
 
-#### Other Optional Performance Optimization Configurations (Ascend 950PR&950DT products)
+<!-- npu="A3,910b" id1 -->
+### 3.2 Atlas 800I A2 Inference Server / Atlas 800I A3 Supernode Server
 
-The following subsections list only the **incremental or replacement parameters** relative to the [Recommended Lossless Configuration (Ascend 950PR&950DT products)](#recommended-lossless-configuration-ascend-950pr950dt-products); the environment variables and other startup parameters remain unchanged.
+Below are the 8-card launch commands adapted for Atlas 800I A2 / Atlas 800I A3 servers, using 8-card USP, 8-card text encoder TP, distributed layerwise offloading (DLO), and VAE `tile` parallelism.
+The recommended lossless optimization section enables only lossless optimizations (fused operators and a high-performance FlashAttention backend). The recommended lossy optimization section builds on the lossless configuration by adding DiT sparse FlashAttention and online INT8 quantization. Additional optional lossy optimizations are also provided below.
 
-##### Enabling Sparse Attention Optimization (eagleQBSA)
+#### 3.2.1 Recommended Lossless (BF16) Configuration
 
-EQBSA uses mixed Q/K INT8 and V FP8 quantization on top of block sparse attention. Replace `--diffusion-attention-backend FLASH_ATTN` in the recommended configuration with:
+<details>
+<summary>Atlas 800I A2/A3 Recommended Lossless (BF16) Configuration</summary>
 
 ```bash
-  --diffusion-attention-config '{"default":{"backend":"RAINFUSION_ATTN","block_sparse":{"sparsity":0.8,"start_step":8,"end_step":13,"precision":"mix"}}}'
+export PORT=9098
+export VLLM_WORKER_MULTIPROC_METHOD=spawn
+export VLLM_OMNI_VIDEO_SYNC_TIMEOUT=4000
+export PYTHONDONTWRITEBYTECODE=1
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+export MINDIE_SD_FA_TYPE="ascend_laser_attention"
+export HCCL_NPU_SOCKET_PORT_RANGE="auto"
+
+vllm serve "${MODEL}" \
+  --omni \
+  --host 0.0.0.0 \
+  --port "${PORT}" \
+  --trust-remote-code \
+  --task-type fl2va \
+  --num-gpus 8 \
+  --usp 8 \
+  --ring 1 \
+  --text-encoder-tp-size 8 \
+  --vae-parallel-mode tile \
+  --vae-use-tiling \
+  --vae-patch-parallel-size 8 \
+  --enable-distributed-layerwise-offload \
+  --enable-diffusion-pipeline-profiler \
+  --diffusion-attention-backend FLASH_ATTN
 ```
 
-The default value of `precision` is `bf16`, and enabling EQBSA requires setting it explicitly to `mix`. `start_step` and `end_step` specify how many steps at the beginning and at the end fall back to dense attention, not step indices. For 1344x768 T2VA with 50 steps, choose according to the scenario:
+</details>
 
-| Configuration | `start_step` | `end_step` | Assessment |
-| --- | ---: | ---: | --- |
-| Quality first (recommended) | 8 | 13 | General and complex motion scenarios; image quality first |
-| Balanced performance | 0 | 13 | Balanced |
-| Speed first | 0 | 0 | Simple scenes with little motion; speed first |
+#### 3.2.2 Recommended Lossy (INT8+80% Sparse) Configuration
 
-If the image becomes discontinuous or details become unstable, increase `end_step` first and then `start_step`; do not replace the dense fallback merely by lowering `sparsity`. The combinations above were verified only at 1344x768 with 50 steps; other resolutions or sampling steps must be re-evaluated.
+<details>
+<summary>Atlas 800I A2/A3 Recommended Lossy (INT8+80% Sparse) Configuration</summary>
 
-The recommended lossy configuration uses a **start=8 / end=12** fallback policy; for higher performance, you can also try fewer fallback steps.
+```bash
+export PORT=9098
+export VLLM_WORKER_MULTIPROC_METHOD=spawn
+export VLLM_OMNI_VIDEO_SYNC_TIMEOUT=4000
+export PYTHONDONTWRITEBYTECODE=1
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+export MINDIE_SD_FA_TYPE="ascend_laser_attention"
+export HCCL_NPU_SOCKET_PORT_RANGE="auto"
 
-##### Enabling cache-dit (Ascend 950PR&950DT Products)
+vllm serve "${MODEL}" \
+  --omni \
+  --host 0.0.0.0 \
+  --port "${PORT}" \
+  --trust-remote-code \
+  --task-type fl2va \
+  --num-gpus 8 \
+  --usp 8 \
+  --ring 1 \
+  --text-encoder-tp-size 8 \
+  --vae-parallel-mode tile \
+  --vae-use-tiling \
+  --vae-patch-parallel-size 8 \
+  --enable-distributed-layerwise-offload \
+  --enable-diffusion-pipeline-profiler \
+  --diffusion-quantization-config '{"transformer":{"method":"int8"}}' \
+  --diffusion-attention-config '{"default": {"backend": "RAINFUSION_ATTN",
+      "block_sparse": {"sparsity": 0.8, "start_step": 12}}}'
+```
 
-Append the following parameters to the end of the startup command to enable DiT block caching and TaylorSeer extrapolation:
+</details>
+
+#### 3.2.3 A3 Lite (16 die) YAML Deployment
+
+Use vLLM-Omni image `quay.io/ascend/vllm-omni:v0.34.0-a3` or a newer `-a3` image. Starting from this release, vLLM-Omni ships the three-stage deployment YAML used in this section. Set `DEPLOY_CONFIG` in the command below to the YAML file path inside the container.
+[Deployment YAML](https://github.com/vllm-project/vllm-omni/blob/v0.34.0/vllm_omni/deploy/minimax_h3_disaggregated_16card_agkv2.yaml)
+
+The following command starts the T2VA / FL2VA service and overrides the GPU memory utilization of Stage 0 to `0.4`.
+
+<details>
+<summary>A3 Lite (16 die) YAML deployment command</summary>
+
+```bash
+export MODEL=/path/to/MiniMax-H3
+export DEPLOY_CONFIG=/path/to/minimax_h3_disaggregated_16card_agkv2.yaml
+export PORT=9098
+export VLLM_WORKER_MULTIPROC_METHOD=spawn
+export VLLM_OMNI_VIDEO_SYNC_TIMEOUT=80000
+export VLLM_OMNI_DLO_DP_WAVE_TIMEOUT=36000
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+export MINDIE_SD_FA_TYPE=ascend_laser_attention
+export HCCL_NPU_SOCKET_PORT_RANGE=auto
+export MIMALLOC_PURGE_DELAY=0
+
+vllm serve "${MODEL}" \
+  --omni --host 127.0.0.1 --port "${PORT}" \
+  --task-type fl2va \
+  --deploy-config "${DEPLOY_CONFIG}" \
+  --stage-overrides '{"0":{"gpu_memory_utilization":0.4}}' \
+  --stage-init-timeout 1800 --init-timeout 1800
+```
+
+</details>
+
+This YAML uses AllGather-KV 2; do not combine it with the `RAINFUSION_ATTN` configuration above.
+
+<!-- end id1 -->
+
+### 3.3 Other Optional Performance Optimization: Enabling cache-dit
+
+Append the following arguments to the end of the recommended launch command for your hardware to enable DiT block caching and TaylorSeer extrapolation (keep all environment variables and other launch arguments unchanged):
 
 ```bash
   --cache-backend cache_dit \
@@ -313,26 +295,12 @@ Append the following parameters to the end of the startup command to enable DiT 
   --cache-config '{"Fn_compute_blocks":2,"Bn_compute_blocks":1,"max_warmup_steps":4,"residual_diff_threshold":0.4,"max_continuous_cached_steps":4,"enable_taylorseer":true,"taylorseer_order":2}'
 ```
 
-##### Enabling Online mxfp4 Quantization
+## 4. Sending Requests
 
-Append the following parameters to the end of the startup command to enable online MXFP4 quantization of the DiT:
+### 4.1 T2VA (Text-to-Audio-Video)
 
-```bash
-  --diffusion-quantization-config '{"transformer":{"method":"mxfp4"}}'
-```
-
-And delete the following parameter:
-
-```bash
---enable-distributed-layerwise-offload
-```
-<!-- end id2 -->
-
-## Send a Request
-
-### T2VA Text-to-Video
-
-After the T2VA/FL2VA service starts, send the following request:
+<details>
+<summary>T2VA request command</summary>
 
 ```bash
 export API_URL="http://127.0.0.1:${PORT}/v1/videos/sync"
@@ -353,9 +321,12 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
   -o "t2va.mp4"
 ```
 
-### FL2VA Reference First/Last Frame to Video
+</details>
 
-After the T2VA/FL2VA service starts, send the following request:
+### 4.2 FL2VA (First/Last Frame-to-Audio-Video)
+
+<details>
+<summary>FL2VA request command</summary>
 
 ```bash
 export API_URL="http://127.0.0.1:${PORT}/v1/videos/sync"
@@ -377,11 +348,14 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
   -o "fl2va.mp4"
 ```
 
-FL2VA uses `short_edge` to control the short edge length; the aspect ratio is determined by `aspect_ratio` or by the first-frame image.
+</details>
 
-### Ref2VA Reference Video/Audio to Video
+FL2VA controls the short edge length via `short_edge`, while the aspect ratio is determined by `aspect_ratio` or the first-frame image.
 
-After the Ref2VA service starts, send the following request:
+### 4.3 Ref2VA (Reference Video/Audio-to-Audio-Video)
+
+<details>
+<summary>Ref2VA request command</summary>
 
 ```bash
 # Text + reference video to audio-video
@@ -404,197 +378,47 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
   -o "ref2va.mp4"
 ```
 
-### Request Parameters
+</details>
 
-The request parameters shared by the three tasks are as follows:
+## 5. Training-Aware Inference Acceleration
 
-| Parameter | Type | Required | Description |
-| ------ | ------ | ------ | ------ |
-| `prompt` | `str` | Yes | Text prompt |
-| `width` / `height` | `int` | Either this or `short_edge` | Output resolution in pixels; used by the T2VA example |
-| `short_edge` | `int` | Either this or `width`/`height` | Output short edge length in pixels; used by the FL2VA / Ref2VA examples |
-| `aspect_ratio` | `str` | No | Output aspect ratio (for example, `16:9`); used together with `short_edge` |
-| `fps` | `int` | No | Output frame rate |
-| `num_inference_steps` | `int` | No | Number of denoising inference steps; the base model defaults to 50; the FlashGen online LoRA requires `4`, see [FlashGen 4-Step Online LoRA (T2VA)](#flashgen-4-step-online-lora-t2va) |
-| `flow_shift` | `float` | No | Video flow shift parameter |
-| `audio_flow_shift` | `float` | No | Audio flow shift parameter |
-| `seed` | `int` | No | Random seed |
-| `extra_params.task` | `str` | Yes | Task type: `t2va` / `fl2va` / `ref2va` |
-| `extra_params.duration` | `float` | No | Duration of the generated audio-video in seconds, up to 15 seconds |
-| `input_references` | `file` | No | Reference input file: FL2VA passes the first-frame image (`image/png`, etc.), and Ref2VA passes the reference video/audio (`video/mp4`, etc.) |
-| `lora` | `str` (JSON) | No | Online LoRA configuration; FlashGen 4-step requires `name` / `path` / `scale`, see [FlashGen 4-Step Online LoRA (T2VA)](#flashgen-4-step-online-lora-t2va) |
+MiniMax-H3 supports training-aware inference acceleration (including FlashGen 4-step online LoRA and SLA + QAT inference). For details, see [flashgen-sla-qat.md](./flashgen-sla-qat.md).
 
-## FlashGen 4-Step Online LoRA (T2VA)
+## 6. Benchmark
 
-The FlashGen 4-step weights are a single native-layout LoRA file (`key_format=minimax-h3-native`), **loaded at runtime** by vLLM-Omni and not merged into the base model.
+### 6.1 Atlas 850 Air-Cooled Supernode (Single-Node 8-Card Ascend 950PR)
 
-The weights are published on ModelScope: [FlashGen/Minimax-H3-4step-lora-flashgen](https://modelscope.cn/models/FlashGen/Minimax-H3-4step-lora-flashgen)
+Test environment image: `quay.io/ascend/vllm-omni:nightly-20261122-df1bd5c-a5` (MindIE-SD 3.2.0, driver version `25.6.rc3.1`).
 
-### Download the LoRA
+Deployment uses single-node 8-card parallelism (USP8, Ring1, VAE `tile` parallel size 8) with Cache-DiT disabled and no LoRA. Test requests use 24 FPS and 50 denoising steps across T2VA, FL2VA, and Ref2VA for 5s, 10s, and 15s durations. Formal measurements are recorded after warmup for each configuration:
 
-```bash
-pip install modelscope
-export FLASHGEN_DIR=/path/to/minimax-h3-flashgen-lora
-export FLASHGEN_FILE=minimax_h3_t2va_flashgen_4step_v1.0_768p_bf16.safetensors
-modelscope download FlashGen/Minimax-H3-4step-lora-flashgen \
-  --local_dir "${FLASHGEN_DIR}" \
-  --include "${FLASHGEN_FILE}"
-export FLASHGEN_LORA="${FLASHGEN_DIR}/${FLASHGEN_FILE}"
-```
+- Lossless (BF16): `FLASH_ATTN`.
+- Lossy (W8A8F8+80% Sparse): MXFP8 online weight quantization and `RAINFUSION_ATTN` mixed-precision sparse attention (`precision=mix`, `sparsity=0.8`, `start_step=8`, `end_step=12`).
 
-### Start the Service (Added on Top of the Recommended Configuration)
+| Task | Resolution | Frames | Duration (s) | Optimization | E2E Latency (s) | DiT Total (s) | DiT Step (s) | Steps | Text Encode (s) | Ref A/V Encode (s) | VAE Decode (s) | CPU MP4 (s) | Peak Memory (GB) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T2VA | 1344×768 | 124 | 5 | Lossless (BF16) | 69.019 | 64.696 | 1.294 | 50 | 1.249 | — | 2.548 | 0.44 | 79.674 |
+| T2VA | 1344×768 | 243 | 10 | Lossless (BF16) | 206.263 | 199.43 | 3.989 | 50 | 1.227 | — | 4.803 | 0.821 | 80.084 |
+| T2VA | 1344×768 | 362 | 15 | Lossless (BF16) | 409.882 | 400.482 | 8.01 | 50 | 1.235 | — | 7.048 | 1.073 | 80.377 |
+| FL2VA | 1344×768 | 124 | 5 | Lossless (BF16) | 75.977 | 71.466 | 1.429 | 50 | 1.336 | — | 2.506 | 0.401 | 79.713 |
+| FL2VA | 1344×768 | 243 | 10 | Lossless (BF16) | 214.249 | 207.188 | 4.144 | 50 | 1.344 | — | 4.803 | 0.706 | 80.064 |
+| FL2VA | 1344×768 | 362 | 15 | Lossless (BF16) | 424.105 | 414.482 | 8.29 | 50 | 1.321 | — | 7.073 | 1.262 | 80.533 |
+| REF2VA | 1344×768 | 124 | 5 | Lossless (BF16) | 220.272 | 208.322 | 4.166 | 50 | 1.669 | 3.57 | 2.545 | 0.402 | 80.084 |
+| REF2VA | 1344×768 | 243 | 10 | Lossless (BF16) | 755.578 | 733.506 | 14.67 | 50 | 2.601 | 6.976 | 4.896 | 0.646 | 80.123 |
+| REF2VA | 1344×768 | 362 | 15 | Lossless (BF16) | 1578.622 | 1546.859 | 30.937 | 50 | 3.763 | 10.426 | 7.183 | 1.024 | 80.631 |
+| T2VA | 1344×768 | 124 | 5 | Lossy (W8A8F8+80% Sparse) | 49.9 | 43.855 | 0.877 | 50 | 1.241 | — | 2.482 | 0.381 | 49.811 |
+| T2VA | 1344×768 | 243 | 10 | Lossy (W8A8F8+80% Sparse) | 128.071 | 116.862 | 2.337 | 50 | 1.226 | — | 4.843 | 0.689 | 50.221 |
+| T2VA | 1344×768 | 362 | 15 | Lossy (W8A8F8+80% Sparse) | 239.449 | 224.182 | 4.484 | 50 | 1.231 | — | 7.075 | 0.918 | 50.553 |
+| FL2VA | 1344×768 | 124 | 5 | Lossy (W8A8F8+80% Sparse) | 54.901 | 48.611 | 0.972 | 50 | 1.333 | — | 2.488 | 0.374 | 49.791 |
+| FL2VA | 1344×768 | 243 | 10 | Lossy (W8A8F8+80% Sparse) | 135.798 | 124.679 | 2.494 | 50 | 1.331 | — | 4.818 | 0.611 | 50.201 |
+| FL2VA | 1344×768 | 362 | 15 | Lossy (W8A8F8+80% Sparse) | 243.95 | 228.291 | 4.566 | 50 | 1.358 | — | 7.093 | 0.927 | 50.67 |
+| REF2VA | 1344×768 | 124 | 5 | Lossy (W8A8F8+80% Sparse) | 140.521 | 128.569 | 2.571 | 50 | 1.574 | 3.61 | 2.579 | 0.369 | 49.928 |
+| REF2VA | 1344×768 | 243 | 10 | Lossy (W8A8F8+80% Sparse) | 430.815 | 408.709 | 8.174 | 50 | 2.567 | 7.086 | 4.939 | 0.662 | 50.26 |
+| REF2VA | 1344×768 | 362 | 15 | Lossy (W8A8F8+80% Sparse) | 857.189 | 822.143 | 16.443 | 50 | 3.688 | 10.471 | 7.231 | 0.861 | 51.168 |
 
-Relative to the [Recommended Lossy Configuration (Atlas 800I A2 / Atlas 800I A3)](#recommended-lossy-configuration), add the LoRA parameters after `--trust-remote-code`, and replace the following in that configuration
+For performance benchmark data on additional Ascend hardware platforms, see [benchmark.md](./benchmark.md).
 
-```bash
-  --diffusion-attention-config '{"default": {"backend": "RAINFUSION_ATTN",
-      "block_sparse": {"sparsity": 0.8, "start_step": 12}}}'
-```
+## 7. Roadmap
 
-with
-
-```bash
-  --diffusion-attention-backend FLASH_ATTN
-```
-
-Append the LoRA parameters:
-
-```bash
-  --lora-backend peft \
-  --lora-path "${FLASHGEN_LORA}" \
-```
-
-The remaining parameters (USP8, DLO, VAE tile, and so on) are the same as in the recommended configuration.
-
-Complete example for the Atlas 800I A2 / Atlas 800I A3:
-
-```bash
-export PORT=9098
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export VLLM_OMNI_VIDEO_SYNC_TIMEOUT=1800
-export PYTHONDONTWRITEBYTECODE=1
-export HF_HUB_OFFLINE=1
-export TRANSFORMERS_OFFLINE=1
-export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
-export MINDIE_SD_FA_TYPE="ascend_laser_attention"
-export HCCL_NPU_SOCKET_PORT_RANGE="auto"
-export MODEL="${MODEL_ROOT}/FL2VA"
-
-vllm serve "${MODEL}" \
-  --omni \
-  --host 0.0.0.0 \
-  --port "${PORT}" \
-  --trust-remote-code \
-  --task-type fl2va \
-  --lora-backend peft \
-  --lora-path "${FLASHGEN_LORA}" \
-  --num-gpus 8 \
-  --usp 8 \
-  --ring 1 \
-  --text-encoder-tp-size 8 \
-  --enable-distributed-layerwise-offload \
-  --vae-parallel-mode tile \
-  --vae-use-tiling \
-  --vae-patch-parallel-size 8 \
-  --enable-diffusion-pipeline-profiler \
-  --diffusion-attention-backend FLASH_ATTN
-```
-
-Notes:
-
-- `--lora-backend peft` enables the runtime LoRA manager; the native layout is detected automatically from the LoRA file metadata, so no separate backend is required.
-- Only **T2VA** is supported; FL2VA / Ref2VA are not supported.
-- `--enable-cpu-offload` and `--enable-layerwise-offload` (ordinary layerwise offload) are not supported.
-
-### Sending a 4-Step T2VA Request
-
-Based on [T2VA Text-to-Video](#t2va-text-to-video), change `num_inference_steps` to `4` and pass the `lora` field:
-
-```bash
-export API_URL="http://127.0.0.1:${PORT}/v1/videos/sync"
-export PROMPT=""
-
-HDR_FILE=$(mktemp)
-curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
-  -F "prompt=${PROMPT}" \
-  -F 'width=1344' \
-  -F 'height=768' \
-  -F 'aspect_ratio=16:9' \
-  -F 'fps=24' \
-  -F 'num_inference_steps=4' \
-  -F "seed=1101" \
-  -F 'extra_params={"task":"t2va","duration":5.2}' \
-  -F "lora={\"name\":\"h3-flashgen-v1.0\",\"path\":\"${FLASHGEN_LORA}\",\"scale\":1.0}" \
-  -o "t2va_4step.mp4"
-```
-
-Parameter highlights:
-
-| Parameter | Value | Description |
-| ------ | ------ | ------ |
-| `extra_params.task` | `t2va` | native LoRA supports T2VA only |
-| `num_inference_steps` | `4` | Number of intervals (4 denoise runs), not 5 |
-| `lora.scale` | `1.0` | Activates LoRA; `0.0` compares against the base model output |
-| `flow_shift` / `audio_flow_shift` | Optional | The schedule is provided by `base_schedule` in the LoRA metadata |
-
-## Optimizations Adapted So Far
-
-1. Ascend-affinity attention operators: the MindIE SD ascend_laser_attention operator; for details, see [core_layers.md](../../docs/en/features/core_layers.md)
-2. Ascend-affinity fused operators: RMSNorm, AddRMSNorm, GQA, SwiGLU, and rotary_position_embedding; for details, see [core_layers.md](../../docs/en/features/core_layers.md)
-3. Sparse FA operators; for details, see [sparse.md](../../docs/en/features/sparse.md)
-4. Online quantization: int8, mxfp8, and mxfp4
-5. USP\TP\Tile parallelism
-6. Post-training: few-step distillation
-
-## Benchmark
-
-<!-- npu="910b" id3 -->
-### Atlas 800I A2
-
-| Task Type | Output Resolution | Output Frames | Output Duration (s) | Optimization Config | E2E Latency (s) | DiT Total Latency (s) | DiT Per-Step Latency (s) | DiT Actual Steps | Text Encoding Latency (s) | Reference Video Encoding Latency (s) | Reference Audio Encoding Latency (s) | Decoding Latency (s) | Reference Video Preprocessing (s) | Post-processing (s) | CPU MP4 (s) | Resident Weight Memory (GB) | Peak Inference Memory (GB) |
-| -------- | -------- | ---- | --------- | ------------ | ------------ | ------------ | -------------- | -------------- | ------------- | ------------- | ----------- | ------------------------ | ------------ | ----------------------- | ----------------------- | ----------------------- | ----------------------- |
-| t2va | 1344×768 | 124 | 5 | Lossless | 150.06 | 139.9 | 2.85 | 49 | 0.83 | NA | NA | 6.76 | NA | 0.462 | 1.18 | 2.97 | 24.7 |
-| t2va | 1344×768 | 362 | 15 | Lossless | 786.239 | 761.357 | 15.53 | 49 | 1.196 | NA | NA | 15.87 | NA | 1.977 | 2.95 | 2.97 | 36.21 |
-| t2va | 1344×768 | 124 | 5 | Lossy | 108.1 | 95.85 | 1.95 | 49 | 0.9 | NA | NA | 6.73 | NA | 0.745 | 1.04 | 2.55 | 22.47 |
-| t2va | 1344×768 | 362 | 15 | Lossy | 552.51 | 526.041 | 10.73 | 49 | 1.28 | NA | NA | 16.07 | NA | 1.903 | 3.76 | 2.55 | 35.11 |
-| ref2va | 1344×768 | 124 | 5 | Lossless | 474.89 | 421.678 | 8.6 | 49 | 2.42 | 13.31 | 0.38 | 6.469 | 3.94 | 0.489 | 1.157 | 3.4 | 23.45 |
-| ref2va | 1344×768 | 362 | 15 | Lossless | 3414.184 | 3336.981 | 68.08 | 49 | 6.48 | 30.85 | 0.59 | 15.8 | 12.59 | 1.988 | 3.08 | 3.4 | 36.28 |
-| ref2va | 1344×768 | 124 | 5 | Lossy | 380.915 | 326.495 | 6.66 | 49 | 2.47 | 13.48 | 0.38 | 6.36 | 4.68 | 0.591 | 1.217 | 2.55 | 22.57 |
-| ref2va | 1344×768 | 362 | 15 | Lossy | 2332.041 | 2249.63 | 45.89 | 49 | 6.33 | 35.1 | 0.59 | 15.72 | 11.07 | 1.345 | 2.3 | 2.55 | 35.58 |
-<!-- end id3 -->
-
-<!-- npu="A3" id4 -->
-### Atlas 800I A3
-
-| Task Type | Output Resolution | Output Frames | Output Duration (s) | Optimization Config | E2E Latency (s) | DiT Total Latency (s) | DiT Per-Step Latency (s) | DiT Actual Steps | Text Encoding Latency (s) | Reference Video Encoding Latency (s) | Reference Audio Encoding Latency (s) | Decoding Latency (s) | Reference Video Preprocessing (s) | Post-processing (s) | CPU MP4 (s) | Resident Weight Memory (GB) | Peak Inference Memory (GB) |
-| -------- | -------- | ---- | --------- | ------------ | ------------ | ------------ | -------------- | -------------- | ------------- | ------------- | ----------- | ------------------------ | ------------ | ----------------------- | ----------------------- | ----------------------- | ----------------------- |
-| t2va | 1344×768 | 124 | 5 | Lossless | 114.187 | 105.871 | 2.16 | 49 | 0.483 | NA | NA | 6.56 | NA | 0.001 | 0.461 | 3.49 | 24.7 |
-| t2va | 1344×768 | 362 | 15 | Lossless | 599.29 | 580.383 | 11.84 | 49 | 1.826 | NA | NA | 14.95 | NA | 0.001 | 1.021 | 3.49 | 36.21 |
-| t2va | 1344×768 | 124 | 5 | Lossy | 84.824 | 77.473 | 1.58 | 49 | 0.566 | NA | NA | 6.23 | NA | 0.001 | 0.608 | 2.63 | 22.47 |
-| t2va | 1344×768 | 362 | 15 | Lossy | 401.434 | 383.559 | 7.82 | 49 | 1.716 | NA | NA | 14.83 | NA | 0.001 | 1.14 | 2.63 | 35.11 |
-| ref2va | 1344×768 | 124 | 5 | Lossless | 355.534 | 311.859 | 6.36 | 49 | 1.888 | 12.367 | 0.244 | 5.55 | 2.493 | 0.001 | 0.433 | 3.49 | 23.45 |
-| ref2va | 1344×768 | 362 | 15 | Lossless | 2339.556 | 2277.606 | 46.47 | 49 | 5.613 | 34.46 | 0.3635 | 13.607 | 6.833 | 0.001 | 1.114 | 3.49 | 36.28 |
-| ref2va | 1344×768 | 124 | 5 | Lossy | 306.816 | 247.716 | 5.05 | 49 | 1.877 | 12.712 | 0.24 | 5.237 | 2.447 | 0.001 | 0.535 | 2.63 | 22.57 |
-| ref2va | 1344×768 | 362 | 15 | Lossy | 1695.256 | 1634.584 | 33.35 | 49 | 5.568 | 33.269 | 0.3564 | 13.51 | 6.96 | 0.001 | 1.221 | 2.63 | 35.58 |
-<!-- end id4 -->
-
-<!-- npu="950" id5 -->
-### Ascend 950PR&950DT Products
-
-| Task Type | Output Resolution | Output Frames | Output Duration (s) | Optimization Config | E2E Latency (s) | DiT Total Latency (s) | DiT Per-Step Latency (s) | DiT Actual Steps | Text Encoding Latency (s) | Reference Video Encoding Latency (s) | Reference Audio Encoding Latency (s) | Decoding Latency (s) | Reference Video Preprocessing (s) | Post-processing (s) | CPU MP4 (s) | Resident Weight Memory (GB) | Peak Inference Memory (GB) |
-| -------- | -------- | ---- | --------- | ------------ | ------------ | ------------ | -------------- | -------------- | ------------- | ------------- | ----------- | ------------------------ | ------------ | ----------------------- | ----------------------- | ----------------------- | ----------------------- |
-| t2va | 1344×768 | 124 | 5 | Lossless | 203.949 | 198.096 | 4.04 | 49 | 0.574 | NA | NA | 5.05 | NA | 0.001 | 0.225 | 3.97 | 22.2 |
-| t2va | 1344×768 | 362 | 15 | Lossless | 1489.165 | 1474.353 | 30.08 | 49 | 0.69 | NA | NA | 13.449 | NA | 0.001 | 0.815 | 3.97 | 32.14 |
-| t2va | 1344×768 | 124 | 5 | Lossy | 113.857 | 109.809 | 2.24 | 49 | 0.028 | NA | NA | 3.82 | NA | 0.001 | 0.214 | 56.99 | 64.38 |
-| t2va | 1344×768 | 362 | 15 | Lossy | 762.169 | 749.397 | 15.29 | 49 | 0.028 | NA | NA | 12.19 | NA | 0.001 | 0.606 | 56.99 | 74.26 |
-| ref2va | 1344×768 | 124 | 5 | Lossless | 745.427 | 730.219 | 14.9 | 49 | 1.159 | 8.148 | 0.134 | 5.119 | 0.408 | 0.001 | 0.278 | 3.97 | 23.82 |
-| ref2va | 1344×768 | 362 | 15 | Lossless | 5887.24 | 5847.567 | 119.33 | 49 | 2.54 | 22.066 | 0.2262 | 13.34 | 0.808 | 0.001 | 0.702 | 3.97 | 32.53 |
-| ref2va | 1344×768 | 124 | 5 | Lossy | 400.404 | 387.815 | 7.91 | 49 | 0.951 | 7.048 | 0.085 | 3.91 | 0.405 | 0.001 | 0.21 | 56.6 | 66.03 |
-| ref2va | 1344×768 | 362 | 15 | Lossy | 3037.842 | 3001.314 | 61.24 | 49 | 2.278 | 20.64 | 0.145 | 12.1 | 0.806 | 0.001 | 0.695 | 56.6 | 74.76 |
-<!-- end id5 -->
-
-The test data in the tables above was obtained with vllm-omni 0.28.0: the lossless optimizations use the recommended lossless configuration of the corresponding device model, and the lossy optimizations use the recommended lossy configuration.
-
-## Follow-Up Plans
-
-Performance optimizations for MiniMax-H3 are being updated continuously; stay tuned.
+- Distributed sparse attention, quantized communication, and W4A4 quantization are currently being integrated.
+- Additional performance optimizations for MiniMax-H3 are continuously being updated; stay tuned.
