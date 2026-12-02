@@ -44,7 +44,6 @@ docker run -it -u root --name ${CONTAINER_NAME} \
   --net=host \
   --device /dev/davinci0 \
   --device /dev/davinci_manager \
-  --device /dev/devmm_svm \
   --device /dev/hisi_hdc \
   -v /usr/local/Ascend/driver:/usr/local/Ascend/driver \
   -v /usr/local/dcmi:/usr/local/dcmi \
