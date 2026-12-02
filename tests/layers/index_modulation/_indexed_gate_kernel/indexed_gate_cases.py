@@ -80,7 +80,6 @@ INVALID = (
         'empty_rows',
         'empty_width',
         'empty_both',
-        'output_shape',
         'other_shape',
         'gate_rank1',
         'gate_empty',
@@ -88,13 +87,10 @@ INVALID = (
         'indices_rank2',
         'indices_length',
         'indices_dtype',
-        'output_overlap',
         'all_cpu',
     )
-    + tuple(
-        f'{name}_{kind}' for name in ('output', 'x', 'gate', 'other') for kind in ('float16', 'float32', 'last_stride')
-    )
-    + tuple(f'{name}_cpu' for name in ('output', 'x', 'gate', 'other', 'indices'))
+    + tuple(f'{name}_{kind}' for name in ('x', 'gate', 'other') for kind in ('float16', 'float32', 'last_stride'))
+    + tuple(f'{name}_cpu' for name in ('x', 'gate', 'other', 'indices'))
 )
 
 
@@ -121,7 +117,7 @@ def small_cases():
     return cases
 
 
-def tile_case(number, ub_size, layout, index_dtype, distribution):
+def tile_case(number, ub_size, layout, index_dtype, distribution, vector_count):
     stage = ub_size // 2
     last_multi = (stage - 16) // 32 // 32 * 32
     max_columns = (stage - 8) // 16 // 32 * 32
@@ -129,6 +125,12 @@ def tile_case(number, ub_size, layout, index_dtype, distribution):
     shapes = [(1 if h == 1 else 5, h) for h in widths]
     row_tile = stage // (16 * 32 + 8)
     shapes += [(n, 8) for n in (row_tile - 1, row_tile, row_tile + 1)]
+    # Probe the last two-row tile with a masked column, exact row pairs and a tail row.
+    shapes += [(5, last_multi - 1), (4, last_multi), (6, last_multi), (7, last_multi)]
+    # One short of two column tiles, two full tiles, then a third tile of one element.
+    shapes += [(3, 2 * max_columns + delta) for delta in (-1, 0, 1)]
+    # At max_columns each row is one tile. Cross the one-program-per-tile threshold.
+    shapes += [(vector_count + delta, max_columns) for delta in (-1, 0, 1)]
     n, h = shapes[number]
     return Case(
         f'tile_{number:02d}_{layout}_{index_dtype}_{distribution}',

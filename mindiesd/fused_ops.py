@@ -93,8 +93,8 @@ def rms_norm_indexed_scale_shift(x, weight, shift, scale, indices, eps):
     return _call_native("rms_norm_indexed_scale_shift", locals())
 
 
-def indexed_gate(output, x, gate, other, indices):
-    """Forward the original caller-owned output operator and alias checks."""
+def indexed_gate(x, gate, other, indices):
+    """Return a new contiguous tensor containing x + gate[indices] * other."""
     return _call_native("indexed_gate", locals())
 
 

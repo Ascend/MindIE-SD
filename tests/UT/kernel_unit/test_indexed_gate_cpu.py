@@ -34,7 +34,6 @@ def fixture_dut():
 
 def gate_inputs(rows=3, width=8):
     return {
-        "output": torch.full((rows, width), torch.nan, dtype=torch.bfloat16),
         "x": torch.ones(rows, width, dtype=torch.bfloat16),
         "gate": torch.ones(5, width, dtype=torch.bfloat16),
         "other": torch.ones(rows, width, dtype=torch.bfloat16),
@@ -48,7 +47,6 @@ def gate_inputs(rows=3, width=8):
         ("rank", "x must have shape"),
         ("empty_rows", "N > 0 and H > 0"),
         ("empty_width", "N > 0 and H > 0"),
-        ("output_shape", "same.*shape"),
         ("other_shape", "same.*shape"),
         ("gate_rank", "gate must have shape"),
         ("gate_empty", "gate must have shape"),
@@ -56,7 +54,6 @@ def gate_inputs(rows=3, width=8):
         ("indices_rank", "indices must have shape"),
         ("indices_length", "indices must have shape"),
         ("indices_dtype", "indices must have shape"),
-        ("output_overlap", "output rows must not overlap"),
     ],
 )
 def test_gate_rejects_invalid_shapes(dut, invalid, message):
@@ -67,7 +64,7 @@ def test_gate_rejects_invalid_shapes(dut, invalid, message):
         inputs = gate_inputs(rows=0)
     elif invalid == "empty_width":
         inputs = gate_inputs(width=0)
-    elif invalid in ("output_shape", "other_shape"):
+    elif invalid == "other_shape":
         name = invalid.split("_")[0]
         inputs[name] = inputs[name][:-1]
     elif invalid == "gate_rank":
@@ -82,13 +79,11 @@ def test_gate_rejects_invalid_shapes(dut, invalid, message):
         inputs["indices"] = inputs["indices"][:-1]
     elif invalid == "indices_dtype":
         inputs["indices"] = inputs["indices"].float()
-    else:
-        inputs["output"] = inputs["output"][:1].expand(3, 8)
     with pytest.raises(ValueError, match=message):
         dut._check_indexed_gate_inputs(**inputs)
 
 
-@pytest.mark.parametrize("name", ["output", "x", "gate", "other"])
+@pytest.mark.parametrize("name", ["x", "gate", "other"])
 @pytest.mark.parametrize("invalid", ["dtype", "stride"])
 def test_gate_rejects_floating_tensor_contracts(dut, name, invalid):
     inputs = gate_inputs()
@@ -103,33 +98,11 @@ def test_gate_rejects_floating_tensor_contracts(dut, name, invalid):
         dut._check_indexed_gate_inputs(**inputs)
 
 
-@pytest.mark.parametrize("name", ["output", "gate", "other", "indices"])
+@pytest.mark.parametrize("name", ["gate", "other", "indices"])
 def test_gate_rejects_mixed_devices(dut, name):
     inputs = gate_inputs()
     inputs[name] = inputs[name].to("meta")
     with pytest.raises(ValueError, match="same device"):
-        dut._check_indexed_gate_inputs(**inputs)
-
-
-@pytest.mark.parametrize("name", ["x", "gate", "other", "indices"])
-@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
-def test_gate_rejects_output_input_storage_alias(dut, name, index_dtype):
-    inputs = gate_inputs()
-    inputs["indices"] = inputs["indices"].to(index_dtype)
-    if name == "indices":
-        inputs[name] = inputs["output"].view(index_dtype).flatten()[:3]
-    else:
-        inputs[name] = inputs["output"]
-    with pytest.raises(ValueError, match=f"output must not share storage with {name}"):
-        dut._check_indexed_gate_inputs(**inputs)
-
-
-def test_gate_rejects_even_disjoint_views_of_output_storage(dut):
-    inputs = gate_inputs()
-    storage = torch.empty(48, dtype=torch.bfloat16)
-    inputs["output"] = storage[:24].reshape(3, 8)
-    inputs["x"] = storage[24:].reshape(3, 8)
-    with pytest.raises(ValueError, match="output must not share storage with x"):
         dut._check_indexed_gate_inputs(**inputs)
 
 
@@ -141,7 +114,6 @@ def test_gate_accepts_read_only_aliases_and_row_gaps(dut, rows, index_dtype):
     inputs["x"] = storage[:, 3:11]
     inputs["gate"] = inputs["x"]
     inputs["other"] = inputs["x"]
-    inputs["output"] = torch.empty(rows, 19, dtype=torch.bfloat16)[:, 4:12]
     inputs["indices"] = torch.zeros(rows * 2, dtype=index_dtype)[::2]
     dut._check_indexed_gate_inputs(**inputs)
 
@@ -200,13 +172,17 @@ def test_gate_resource_mapping_and_cache(dut, monkeypatch, name, vector_count, e
 @pytest.mark.parametrize(
     "width,ub_size,expected",
     [
-        (1, 183 * 1024, (180, 32)),
-        (32, 183 * 1024, (180, 32)),
-        (33, 183 * 1024, (90, 64)),
-        (2912, 183 * 1024, (2, 2912)),
+        (1, 183 * 1024, (1, 32)),
+        (32, 183 * 1024, (1, 32)),
+        (33, 183 * 1024, (1, 64)),
+        (2912, 183 * 1024, (1, 2912)),
         (2944, 183 * 1024, (1, 2944)),
         (8192, 183 * 1024, (1, 5824)),
-        (1, 216 * 1024, (212, 32)),
+        (1, 216 * 1024, (1, 32)),
+        (3422, 216 * 1024, (1, 3424)),
+        (3423, 216 * 1024, (1, 3424)),
+        (3424, 216 * 1024, (1, 3424)),
+        (3425, 216 * 1024, (1, 3456)),
         (5376, 216 * 1024, (1, 5376)),
         (8192, 216 * 1024, (1, 6880)),
     ],
@@ -217,8 +193,6 @@ def test_gate_tile_boundaries_and_budget(dut, width, ub_size, expected):
     assert block_rows > 0 and block_cols > 0 and block_cols % 32 == 0
     # The public tiling allowance includes 16 bytes per element and one int64 index per row, in two stages.
     assert 2 * block_rows * (16 * block_cols + 8) <= ub_size
-    if block_rows > 1:
-        assert block_cols >= width
 
 
 def padded_tensor(rows, width, padding, offset):
@@ -312,6 +286,13 @@ def test_gate_public_schedule_and_context(dut, monkeypatch, vector_count, launch
             return getattr(self.cpu_tensor, name)
 
     proxy = {key: DeviceTensor(value) for key, value in inputs.items()}
+    output = DeviceTensor(torch.empty(inputs["x"].shape, dtype=inputs["x"].dtype))
+
+    def allocate(shape, *, dtype, device):
+        assert shape == inputs["x"].shape and dtype == inputs["x"].dtype and device is target
+        return output
+
+    monkeypatch.setattr(torch, "empty", allocate)
 
     @contextmanager
     def device_context(device):
@@ -342,7 +323,7 @@ def test_gate_public_schedule_and_context(dut, monkeypatch, vector_count, launch
         @staticmethod
         def launch(*args, **kwargs):
             assert active == [1]
-            assert all(actual is expected for actual, expected in zip(args, proxy.values()))
+            assert all(actual is expected for actual, expected in zip(args, (output, *proxy.values())))
             launches.append(kwargs)
             if launch_fails:
                 raise RuntimeError("simulated indexed gate launch failure")
@@ -357,7 +338,7 @@ def test_gate_public_schedule_and_context(dut, monkeypatch, vector_count, launch
         with pytest.raises(RuntimeError, match="simulated indexed gate launch failure"):
             dut.indexed_gate(**proxy)
     else:
-        assert dut.indexed_gate(**proxy) is proxy["output"]
+        assert dut.indexed_gate(**proxy) is output
     assert checked == [True] and active == [0]
     assert len(launches) == 1
     launch = launches[0]
@@ -367,5 +348,6 @@ def test_gate_public_schedule_and_context(dut, monkeypatch, vector_count, launch
     assert launch["tiles_per_program"] == 9 // programs and launch["extra_tiles"] == 9 % programs
     assert launch["block_rows"] == 2 and launch["block_cols"] == 32
     assert launch["stride_indices"] == inputs["indices"].stride(0)
-    for name in ("output", "x", "gate", "other"):
+    assert launch["stride_output_row"] == output.stride(0)
+    for name in ("x", "gate", "other"):
         assert launch[f"stride_{name}_row"] == inputs[name].stride(0)

@@ -22,6 +22,8 @@ import torch
 
 from .triton_utils import _HAS_TRITON, get_vectorcore_num
 
+_ASCEND950_UB_BYTES: Final[int] = 216 * 1024
+
 if _HAS_TRITON:
     from .triton_utils import tl, triton
     from triton.runtime import driver
@@ -195,7 +197,7 @@ def _get_npu_resources(device_index: int) -> tuple[int, int]:
     with torch.npu.device(device_index):
         vector_count = int(get_vectorcore_num())
         device_name = torch.npu.get_device_name(device_index)
-    ub_sizes = {"ascend950": 216 * 1024, "ascend910": 183 * 1024}
+    ub_sizes = {"ascend950": _ASCEND950_UB_BYTES, "ascend910": 183 * 1024}
     ub_size = next((size for series, size in ub_sizes.items() if device_name.lower().startswith(series)), None)
     if ub_size is None:
         raise RuntimeError(f"Unsupported NPU device: {device_name}; expected Ascend 910 or 950")
@@ -214,22 +216,10 @@ def _tile_shape(width: int, ub_size: int) -> tuple[int, int]:
     # Column alignment in elements, not bytes: 32 BF16 elements occupy 64 bytes.
     COLUMN_ALIGNMENT: Final[int] = 32
     bytes_per_stage = ub_size // STAGES
-    width = triton.cdiv(width, COLUMN_ALIGNMENT) * COLUMN_ALIGNMENT
-    # Use a single row if two complete rows and their indices do not fit in one stage.
-    if_single_row = ((bytes_per_stage - 2 * BYTES_PER_INDEX) // BYTES_PER_ELEMENT // width) <= 1
-    if if_single_row:
-        # Reserve one index; split wide rows into column chunks when needed.
-        max_cols = (bytes_per_stage - BYTES_PER_INDEX) // (BYTES_PER_ELEMENT * COLUMN_ALIGNMENT) * COLUMN_ALIGNMENT
-        block_rows = 1
-        block_cols = min(width, max_cols)
-    else:
-        # Batch as many complete rows as fit, including one index per row.
-        block_rows = bytes_per_stage // (BYTES_PER_ELEMENT * width + BYTES_PER_INDEX)
-        # After reserving indices, round the column budget down to a multiple of width.
-        block_cols = (
-            (bytes_per_stage - block_rows * BYTES_PER_INDEX) // block_rows // BYTES_PER_ELEMENT // width * width
-        )
-    return block_rows, block_cols
+    aligned_width = triton.cdiv(width, COLUMN_ALIGNMENT) * COLUMN_ALIGNMENT
+    # Each tile uses a scalar gate index. Split wide rows to stay within the UB budget.
+    max_cols = (bytes_per_stage - BYTES_PER_INDEX) // (BYTES_PER_ELEMENT * COLUMN_ALIGNMENT) * COLUMN_ALIGNMENT
+    return 1, min(aligned_width, max_cols)
 
 
 if _HAS_TRITON:
@@ -303,58 +293,48 @@ if _HAS_TRITON:
                 )
 
 
-def _check_indexed_gate_inputs(output, x, gate, other, indices):
+def _check_indexed_gate_inputs(x, gate, other, indices):
     if x.dim() != 2:
         raise ValueError("x must have shape [N, H]")
     rows, width = x.shape
     if rows == 0 or width == 0:
         raise ValueError("indexed_gate requires N > 0 and H > 0")
-    if output.shape != x.shape or other.shape != x.shape:
-        raise ValueError("output, x, and other must have the same [N, H] shape")
+    if other.shape != x.shape:
+        raise ValueError("x and other must have the same [N, H] shape")
     if gate.dim() != 2 or gate.shape[0] == 0 or gate.shape[1] != width:
         raise ValueError("gate must have shape [K, H] with K > 0")
     if indices.shape != (rows,) or indices.dtype not in (torch.int32, torch.int64):
         raise ValueError("indices must have shape [N] and dtype int32 or int64")
-    tensors = (output, x, gate, other)
+    tensors = (x, gate, other)
     if any(value.dtype != torch.bfloat16 for value in tensors):
-        raise ValueError("output, x, gate, and other must all be bfloat16")
+        raise ValueError("x, gate, and other must all be bfloat16")
     if any(value.device != x.device for value in (*tensors, indices)):
-        raise ValueError("all inputs and output must be on the same device")
+        raise ValueError("all inputs must be on the same device")
     if any(value.stride(-1) != 1 for value in tensors):
-        raise ValueError("output, x, gate, and other must be contiguous along the last dimension")
-    # Row gaps are supported, but output rows must not overlap during parallel stores.
-    if rows > 1 and output.stride(0) < width:
-        raise ValueError("output rows must not overlap")
-    for name, value in (
-        ("x", x),
-        ("gate", gate),
-        ("other", other),
-        ("indices", indices),
-    ):
-        if torch._C._overlaps(output, value):
-            raise ValueError(f"output must not share storage with {name}")
+        raise ValueError("x, gate, and other must be contiguous along the last dimension")
 
 
 def indexed_gate(
-    output: torch.Tensor,
     x: torch.Tensor,
     gate: torch.Tensor,
     other: torch.Tensor,
     indices: torch.Tensor,
 ) -> torch.Tensor:
-    """Write x + gate[indices] * other into output, using FP32 arithmetic.
+    """Return x + gate[indices] * other in a new contiguous tensor, using FP32 arithmetic.
 
-    output, x, and other are BF16 [N, H]; gate is BF16 [K, H] with N, H, K > 0.
-    All tensors must be on one NPU. Floating tensors have unit last stride;
-    output rows must not overlap. indices is int32/int64 [N], with arbitrary
-    stride and caller-guaranteed values in [0, K).
+    x and other are BF16 [N, H]; gate is BF16 [K, H] with N, H, K > 0.
+    All inputs must be on one NPU. Floating inputs have unit last stride;
+    row gaps and read-only input aliases are supported. indices is int32/int64
+    [N], with arbitrary stride and caller-guaranteed values in [0, K).
+    The BF16 output has x's shape and device and shares no storage with inputs.
     """
-    _check_indexed_gate_inputs(output, x, gate, other, indices)
+    _check_indexed_gate_inputs(x, gate, other, indices)
     if not _HAS_TRITON:
         raise RuntimeError("indexed_gate requires triton")
     if x.device.type != "npu":
         raise ValueError("indexed_gate requires Ascend NPU inputs")
     rows, width = x.shape
+    output = torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
     vector_count, ub_size = _get_npu_resources(x.device.index)
     block_rows, block_cols = _tile_shape(width, ub_size)

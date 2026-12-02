@@ -160,7 +160,6 @@ def make_inputs(case, device):
         value_counts=torch.bincount(cpu['indices'].long(), minlength=case.gate_rows).tolist(),
         first_values=cpu['indices'][:32].tolist(),
     )
-    cpu['output'] = torch.full((case.rows, case.width), float('nan'), dtype=torch.bfloat16)
     backings, device_tensors = {}, {}
     if case.layout == 'row_padded':
         for name, value in list(cpu.items()):
@@ -182,7 +181,6 @@ def make_inputs(case, device):
         seed=SEED,
         parameters=parameters,
         cpu_input_sha256=hashes(cpu),
-        initial_output_sha256=tensor_hash(cpu['output']),
         input_state=state(device_tensors),
         source_sha256=sha(DUT),
         dependency_sha256=sha(DEPENDENCY),
@@ -191,16 +189,21 @@ def make_inputs(case, device):
 
 
 def call(dut, tensors):
-    return dut.indexed_gate(tensors['output'], tensors['x'], tensors['gate'], tensors['other'], tensors['indices'])
+    returned = dut.indexed_gate(tensors['x'], tensors['gate'], tensors['other'], tensors['indices'])
+    tensors['output'] = returned
+    return returned
 
 
 def contract(returned, tensors):
     return dict(
-        same_object=returned is tensors['output'],
+        tensor=isinstance(returned, torch.Tensor),
+        independent_storage=all(
+            not torch._C._overlaps(returned, tensors[name]) for name in ('x', 'gate', 'other', 'indices')
+        ),
         shape=returned.shape == tensors['x'].shape,
         dtype=returned.dtype == torch.bfloat16,
         device=returned.device == tensors['x'].device,
-        stride=returned.stride() == tensors['output'].stride(),
+        contiguous=returned.is_contiguous(),
     )
 
 
@@ -264,10 +267,18 @@ def compare(actual, golden):
 def padding_ok(case, backings):
     if not backings:
         return True
-    output = backings['output'].cpu()
-    mask = torch.ones(output.shape, dtype=torch.bool)
-    mask[1:-1, 3 : 3 + case.width] = False
-    return bool((output[mask] == 13).all())
+    for name, backing in backings.items():
+        value = backing.cpu()
+        mask = torch.ones(value.shape, dtype=torch.bool)
+        if name == 'indices':
+            mask[1 : 1 + case.rows * 2 : 2] = False
+            sentinel = -7
+        else:
+            mask[1:-1, 3 : 3 + case.width] = False
+            sentinel = 13
+        if not bool((value[mask] == sentinel).all()):
+            return False
+    return True
 
 
 def accuracy(dut, device, case, large=False):
@@ -297,7 +308,7 @@ def accuracy(dut, device, case, large=False):
         inputs_unchanged=before == hashes(tensors),
         cpu_to_npu_match=before == record['cpu_input_sha256'],
         input_padding_unchanged=backing_before == hashes(backings),
-        output_padding_unchanged=padding_ok(case, backings),
+        input_padding_sentinels_unchanged=padding_ok(case, backings),
         output_sha256=tensor_hash(actual),
         golden_sha256=tensor_hash(golden),
         source_sha256_after=sha(DUT),
@@ -310,7 +321,7 @@ def accuracy(dut, device, case, large=False):
         and record['inputs_unchanged']
         and record['cpu_to_npu_match']
         and record['input_padding_unchanged']
-        and record['output_padding_unchanged']
+        and record['input_padding_sentinels_unchanged']
     )
     record['status'] = 'PASS' if passed else 'FAIL'
     print(json.dumps(record), flush=True)

@@ -204,7 +204,6 @@ def run_accuracy(context, case, group, repeat=False):
             record.update(repeat_runs=[], repeat_inputs_match=before == record['input_sha256'])
             assert record['repeat_inputs_match'], record
             for iteration in range(2):
-                tensors['output'].fill_(float('nan'))
                 common.call(dut, tensors)
                 common.torch.npu.synchronize()
                 output_hash = common.tensor_hash(tensors['output'])
@@ -213,7 +212,7 @@ def run_accuracy(context, case, group, repeat=False):
                     output_sha256=output_hash,
                     inputs_unchanged=before == common.hashes(tensors),
                     input_padding_unchanged=backing_before == common.hashes(backings),
-                    output_padding_unchanged=common.padding_ok(case, backings),
+                    input_padding_sentinels_unchanged=common.padding_ok(case, backings),
                     bitwise_equal=output_hash == record['output_sha256'],
                 )
                 record['repeat_runs'].append(result)
@@ -227,7 +226,7 @@ def run_accuracy(context, case, group, repeat=False):
                     for key in (
                         'inputs_unchanged',
                         'input_padding_unchanged',
-                        'output_padding_unchanged',
+                        'input_padding_sentinels_unchanged',
                         'bitwise_equal',
                     )
                 ), record
@@ -246,14 +245,14 @@ def test_accuracy(context, case):
     run_accuracy(context, case, 'original' if case.name.startswith('small_') else 'k_boundary')
 
 
-@pytest.mark.parametrize('number', range(20))
+@pytest.mark.parametrize('number', [*range(20), *(pytest.param(n, id=f'extended-{n}') for n in range(20, 30))])
 @pytest.mark.parametrize('layout', ['contiguous', 'row_padded'])
 @pytest.mark.parametrize('index_dtype', ['int32', 'int64'])
 @pytest.mark.parametrize('distribution', ['uniform', 'normal'])
 def test_tile_boundaries(context, number, layout, index_dtype, distribution):
     dut, device, directory = context
     vector, ub_size = dut._get_npu_resources(device.index)
-    case = cases.tile_case(number, ub_size, layout, index_dtype, distribution)
+    case = cases.tile_case(number, ub_size, layout, index_dtype, distribution, vector)
     record = run_accuracy(context, case, 'tile_boundary', repeat=True)
     br, bc = dut._tile_shape(case.width, ub_size)
     columns = (case.width + bc - 1) // bc
@@ -267,12 +266,17 @@ def test_tile_boundaries(context, number, layout, index_dtype, distribution):
     )
     try:
         assert bc % 32 == 0 and br * (16 * bc + 8) <= ub_size // 2
-        if number == 13:
-            assert (br, bc) == (2, case.width)
+        assert br == 1
+        if number == 13 or 20 <= number <= 23:
+            assert bc == (case.width + 31) // 32 * 32
         elif number == 14:
             assert (br, bc) == (1, case.width + 31)
         elif number in (15, 16):
             assert br == 1 and columns == (1 if number == 15 else 2)
+        elif 24 <= number <= 26:
+            assert br == 1 and columns == (3 if number == 26 else 2)
+        elif 27 <= number <= 29:
+            assert br == columns == 1 and record['grid'] == min(case.rows, vector)
     except Exception:
         record.update(status='ERROR', traceback=traceback.format_exc())
         raise
@@ -293,7 +297,7 @@ STORAGE_ALIAS_CASES = [
 ]
 CROSS_NPU_CASES = [
     (name, dtype, distribution)
-    for name in ('output', 'x', 'gate', 'other', 'indices')
+    for name in ('x', 'gate', 'other', 'indices')
     for dtype in ('int32', 'int64')
     for distribution in ('uniform', 'normal')
 ]
@@ -316,7 +320,7 @@ def test_invalid_arguments(context, name, alias_case, request):
         if alias_case[0] == 'cross_npu':
             run_cross_npu(context, request.getfixturevalue('secondary_device'), *alias_case[1:])
         else:
-            run_output_storage_alias(context, *alias_case)
+            run_input_storage_views(context, *alias_case)
         return
     dut, device, directory = context
     torch = common.torch
@@ -327,7 +331,7 @@ def test_invalid_arguments(context, name, alias_case, request):
         tensors['x'] = tensors['x'].flatten()
     elif name == 'x_rank3':
         tensors['x'] = tensors['x'].unsqueeze(0)
-    elif name in ('output_shape', 'other_shape'):
+    elif name == 'other_shape':
         key = name.split('_')[0]
         tensors[key] = tensors[key][:-1]
     elif name == 'gate_rank1':
@@ -342,8 +346,6 @@ def test_invalid_arguments(context, name, alias_case, request):
         tensors['indices'] = tensors['indices'][:-1]
     elif name == 'indices_dtype':
         tensors['indices'] = tensors['indices'].float()
-    elif name == 'output_overlap':
-        tensors['output'] = tensors['output'][:1].expand(3, 33)
     elif name == 'all_cpu':
         tensors = {key: value.cpu() for key, value in tensors.items()}
     elif not name.startswith('empty_'):
@@ -382,7 +384,7 @@ def run_cross_npu(context, secondary, name, index_dtype, distribution):
         moved_tensor=name,
         primary_device=device.index,
         secondary_device=secondary,
-        expected_error='all inputs and output must be on the same device',
+        expected_error='all inputs must be on the same device',
         source_sha256=common.sha(common.DUT),
     )
     try:
@@ -429,19 +431,17 @@ def check_rejection(dut, tensors, record, backing=None):
     record['status'] = 'PASS'
 
 
-def run_output_storage_alias(context, name, layout, index_dtype, distribution, width):
-    """Reject output sharing any input storage, even disjoint logical views."""
+def run_input_storage_views(context, name, layout, index_dtype, distribution, width):
+    """Return fresh output for inputs backed by offset or overlapping views."""
     dut, device, directory = context
     torch = common.torch
     case_id = f'storage_alias_{name}_{layout}_{index_dtype}_{distribution}_{width}'
     case = cases.Case(case_id, 2, width, gate_rows=2, index_dtype=index_dtype, distribution=distribution)
-    expected_error = f'output must not share storage with {name}'
     record = dict(
         case=case.record(),
         group='storage_alias',
         alias_input=name,
         layout=layout,
-        expected_error=expected_error,
         status='ERROR',
         source_sha256=common.sha(common.DUT),
     )
@@ -451,7 +451,7 @@ def run_output_storage_alias(context, name, layout, index_dtype, distribution, w
         elements = case.rows * width
         offset = {'same_start': 0, 'partial_overlap': 4, 'disjoint_views': elements}[layout]
         backing = torch.zeros(2 * elements + 16, dtype=torch.bfloat16, device=device)
-        tensors['output'] = backing[:elements].view(case.rows, width)
+        anchor = backing[:elements].view(case.rows, width)
         if name == 'indices':
             dtype = getattr(torch, index_dtype)
             start = offset * backing.element_size() // torch.empty((), dtype=dtype).element_size()
@@ -467,11 +467,11 @@ def run_output_storage_alias(context, name, layout, index_dtype, distribution, w
             alias[0].fill_(2)
             alias[1].fill_(3)
             tensors['indices'].copy_(torch.tensor([1, 0], dtype=getattr(torch, index_dtype), device='cpu'))
-        output_start = tensors['output'].data_ptr()
+        output_start = anchor.data_ptr()
         input_start = alias.data_ptr()
-        output_end = output_start + tensors['output'].numel() * tensors['output'].element_size()
+        output_end = output_start + anchor.numel() * anchor.element_size()
         input_end = input_start + alias.numel() * alias.element_size()
-        shared = tensors['output'].untyped_storage().data_ptr() == alias.untyped_storage().data_ptr()
+        shared = anchor.untyped_storage().data_ptr() == alias.untyped_storage().data_ptr()
         intersects = max(output_start, input_start) < min(output_end, input_end)
         record.update(
             input_state=common.state(tensors),
@@ -484,7 +484,25 @@ def run_output_storage_alias(context, name, layout, index_dtype, distribution, w
         )
         assert shared and intersects == (layout != 'disjoint_views')
         assert all(0 <= value < case.gate_rows for value in record['indices'])
-        check_rejection(dut, tensors, record, backing)
+        before = common.hashes(tensors)
+        backing_before = common.tensor_hash(backing)
+        golden = (
+            tensors['x'].cpu().float()
+            + tensors['gate'].cpu().float()[tensors['indices'].cpu().long()] * tensors['other'].cpu().float()
+        ).to(torch.bfloat16)
+        returned = common.call(dut, tensors)
+        torch.npu.synchronize()
+        record.update(
+            metrics=common.compare(returned.cpu(), golden),
+            output_contract=common.contract(returned, tensors),
+            inputs_unchanged=before == common.hashes(tensors),
+            backing_unchanged=backing_before == common.tensor_hash(backing),
+            independent_backing=not torch._C._overlaps(returned, anchor),
+        )
+        assert all(record['output_contract'].values()), record
+        assert record['metrics']['mixed_pass'] and record['metrics']['similarity_pass'], record
+        assert record['inputs_unchanged'] and record['backing_unchanged'] and record['independent_backing'], record
+        record['status'] = 'PASS'
     except Exception:
         record.update(status='ERROR', traceback=traceback.format_exc())
         raise

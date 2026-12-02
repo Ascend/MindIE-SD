@@ -60,7 +60,7 @@ def capture_record(folder, case, device, warmup, accepted):
         metadata['dependency_sha256'] == accepted['dependency_sha256'] == common.sha(common.DEPENDENCY),
         'Capture dependency mismatch',
     )
-    for field in ('cpu_input_sha256', 'initial_output_sha256', 'input_state', 'parameters', 'seed'):
+    for field in ('cpu_input_sha256', 'input_state', 'parameters', 'seed'):
         require(metadata[field] == accepted[field], f'Capture/golden {field} mismatch: {folder}')
     require(set(metadata['cpu_input_sha256']) == {'x', 'gate', 'other', 'indices'}, 'Missing input hashes')
     indices = metadata['parameters']['indices']
