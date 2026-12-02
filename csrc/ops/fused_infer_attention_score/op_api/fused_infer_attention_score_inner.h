@@ -34,7 +34,7 @@ void TensorPreProcess(const aclTensorList *&tensorListKey, const aclTensorList *
 void PrefixTensorPreProcess(const aclTensor *&tensorKey, const aclTensor *&tensorValue);
 aclnnStatus FakeArray(const aclIntArray *inArray, aclTensor *&outArray);
 
-void FusedInferAttentionScoreProcessSoftmaxLse(
+__attribute__((visibility("hidden"))) void FusedInferAttentionScoreProcessSoftmaxLse(
     bool softmaxLseFlag, const aclTensor *softmaxLse, const aclTensor *&tempTensor, const aclTensor *&placeHolder);
 
 aclnnStatus CheckKVContiguous(const aclTensorList *key, const aclTensorList *value);
