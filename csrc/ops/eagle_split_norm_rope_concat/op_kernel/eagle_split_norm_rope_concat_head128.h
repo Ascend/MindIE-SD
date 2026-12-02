@@ -19,7 +19,7 @@ namespace eagle_snrc {
 using namespace AscendC;
 
 // Batch independent heads of one token. All vector repeat strides are in 32-byte blocks.
-template <typename T> class EagleSplitNormRopeConcatHead128 {
+template <typename T, bool normOutFp32, uint32_t groupSize = 1> class EagleSplitNormRopeConcatHead128 {
   public:
     __aicore__ inline void Init(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos, GM_ADDR sin, GM_ADDR query,
         GM_ADDR key, GM_ADDR value, const EagleSplitNormRopeConcatTilingData &tiling) {
@@ -35,11 +35,13 @@ template <typename T> class EagleSplitNormRopeConcatHead128 {
         query_.SetGlobalBuffer((__gm__ T *)query);
         key_.SetGlobalBuffer((__gm__ T *)key);
         value_.SetGlobalBuffer((__gm__ T *)value);
-        pipe_.InitBuffer(input_, 2, (tileElements_ + 2 * DIM) * sizeof(T));
+        pipe_.InitBuffer(input_, 2, groupSize * (tileElements_ + 2 * DIM) * sizeof(T));
         for (uint32_t slot = 0; slot < data_.outputQueues910; ++slot) {
-            pipe_.InitBuffer(output_[slot], 2 / data_.tokenTile910, data_.tokenTile910 * tileElements_ * sizeof(T));
+            pipe_.InitBuffer(output_[slot], groupSize > 1 ? 1 : 2 / data_.tokenTile910,
+                data_.tokenTile910 * tileElements_ * sizeof(T));
         }
-        pipe_.InitBuffer(valueQueue_, 2 / data_.tokenTile910, data_.tokenTile910 * tileElements_ * sizeof(T));
+        pipe_.InitBuffer(
+            valueQueue_, groupSize > 1 ? 1 : 2 / data_.tokenTile910, data_.tokenTile910 * tileElements_ * sizeof(T));
         pipe_.InitBuffer(weightQueue_, 1, 2 * DIM * sizeof(T));
         // Shift tmp, weights and cosine by eight bank groups (256 bytes) relative to x.
         pipe_.InitBuffer(work_, (2 * tileElements_ + BANK_PADDING_FLOATS) * sizeof(float));
@@ -93,7 +95,10 @@ template <typename T> class EagleSplitNormRopeConcatHead128 {
     }
 
     __aicore__ inline void Process() {
-        if (data_.tokenTile910 == 2) {
+        if constexpr (groupSize > 1) {
+            ProcessGroups<false>(query_, data_.qHeads, 0, 0);
+            ProcessGroups<true>(key_, data_.kHeads, data_.qHeads, DIM);
+        } else if (data_.tokenTile910 == 2) {
             ProcessPairs<false>(query_, data_.qHeads, 0, 0);
             ProcessPairs<true>(key_, data_.kHeads, data_.qHeads, DIM);
         } else {
@@ -103,7 +108,7 @@ template <typename T> class EagleSplitNormRopeConcatHead128 {
     }
 
   private:
-    static constexpr uint32_t DIM = 128;
+    static constexpr uint32_t DIM = groupSize == 1 ? 128 : 64;
     static constexpr uint32_t LANES = 64;
     static constexpr uint32_t GATHER_HEADS = 16;
     static constexpr uint32_t BANK_PADDING_FLOATS = 64; // 256 bytes on 910B.
@@ -228,8 +233,86 @@ template <typename T> class EagleSplitNormRopeConcatHead128 {
         }
     }
 
+    __aicore__ inline void LoadGroup(int64_t token, int64_t head, uint32_t rows, uint32_t tokens, int64_t first) {
+        auto input = input_.AllocTensor<T>();
+        const DataCopyExtParams packedCopy{static_cast<uint16_t>(tokens), rows * DIM * static_cast<uint32_t>(sizeof(T)),
+            static_cast<uint32_t>((totalHeads_ - rows) * DIM * sizeof(T)), 0, 0};
+        const DataCopyPadExtParams<T> pad{false, 0, 0, static_cast<T>(0)};
+        DataCopyPad(input, packed_[(token * totalHeads_ + first + head) * DIM], packedCopy, pad);
+        const uint32_t width = data_.ropeWidth;
+        const uint32_t padded = (width + 15) / 16 * 16;
+        const DataCopyExtParams cacheCopy{static_cast<uint16_t>(tokens), width * static_cast<uint32_t>(sizeof(T)), 0,
+            static_cast<uint32_t>((DIM - padded) * sizeof(T) / 32), 0};
+        const int64_t offset = (data_.ropeBatch == 1 ? token % data_.seq : token) * width;
+        DataCopyPad(input[groupSize * tileElements_], cos_[offset], cacheCopy, pad);
+        DataCopyPad(input[groupSize * (tileElements_ + DIM)], sin_[offset], cacheCopy, pad);
+        input_.EnQue(input);
+    }
+
+    struct GroupTile {
+        int64_t token;
+        int64_t head;
+        uint32_t rows;
+        uint32_t tokens;
+    };
+
+    __aicore__ inline GroupTile GroupAt(int64_t g, int64_t tiles, int64_t perBatch, int64_t heads) {
+        const int64_t group = g / tiles;
+        const int64_t seq = group % perBatch * groupSize;
+        const int64_t head = g % tiles * tileHeads_;
+        return {group / perBatch * data_.seq + seq, head,
+            static_cast<uint32_t>(heads - head < tileHeads_ ? heads - head : tileHeads_),
+            static_cast<uint32_t>(data_.seq - seq < groupSize ? data_.seq - seq : groupSize)};
+    }
+
+    template <bool key>
+    __aicore__ inline void ProcessGroups(const GlobalTensor<T> &dst, int64_t heads, int64_t first, uint32_t weight) {
+        const int64_t tiles = (heads + tileHeads_ - 1) / tileHeads_;
+        const int64_t perBatch = (data_.seq + groupSize - 1) / groupSize;
+        const int64_t groups = data_.batch * perBatch * tiles;
+        const int64_t begin = GetBlockIdx();
+        if (begin >= groups) {
+            return;
+        }
+        auto current = GroupAt(begin, tiles, perBatch, heads);
+        LoadGroup(current.token, current.head, current.rows, current.tokens, first);
+        for (int64_t g = begin; g < groups; g += GetBlockNum()) {
+            const auto token = current.token;
+            const auto rows = current.rows;
+            const auto tokens = current.tokens;
+            if (g + GetBlockNum() < groups) {
+                current = GroupAt(g + GetBlockNum(), tiles, perBatch, heads);
+                LoadGroup(current.token, current.head, current.rows, current.tokens, first);
+            }
+            if constexpr (key) {
+                CopyValuePair(token * tiles + g % tiles, tiles, rows, tokens);
+            }
+            auto input = input_.template DeQue<T>();
+            auto &queue = output_[outputSlot_];
+            auto output = queue.template AllocTensor<T>();
+            for (uint32_t t = 0; t < tokens; ++t) {
+                const uint32_t cache = groupSize * tileElements_ + t * DIM;
+                auto tokenInput = input[t * rows * DIM];
+                ComputeInput(tokenInput, input[cache], input[cache + groupSize * DIM], rows, weight,
+                    data_.ropeBatch == 1 ? token % data_.seq + t : token + t);
+                CastOutput(output[t * (data_.outputBnsd ? DIM : rows * DIM)], rows, tokens);
+            }
+            input_.FreeTensor(input);
+            queue.EnQue(output);
+            output = queue.template DeQue<T>();
+            StorePair(dst, output, token * tiles + g % tiles, heads, tiles, rows, tokens);
+            queue.FreeTensor(output);
+            outputSlot_ ^= 1;
+        }
+    }
+
     __aicore__ inline void Compute(uint32_t rows, uint32_t weightOffset, int64_t ropeToken) {
         auto input = input_.DeQue<T>();
+        ComputeInput(input, input[tileElements_], input[tileElements_ + DIM], rows, weightOffset, ropeToken);
+    }
+
+    __aicore__ inline void ComputeInput(LocalTensor<T> &input, const LocalTensor<T> &cosInput,
+        const LocalTensor<T> &sinInput, uint32_t rows, uint32_t weightOffset, int64_t ropeToken) {
         auto x = work_.Get<float>();
         auto tmp = x[tileElements_ + BANK_PADDING_FLOATS];
         auto sum = reduction_.Get<float>();
@@ -244,12 +327,12 @@ template <typename T> class EagleSplitNormRopeConcatHead128 {
         Cast(x, input, RoundMode::CAST_NONE, count);
         if (ropeToken != computedRopeToken_) {
             if (data_.ropeWidth == data_.rotaryDim) {
-                Cast(cosine, input[tileElements_], RoundMode::CAST_NONE, data_.rotaryDim);
-                Cast(sine, input[tileElements_ + DIM], RoundMode::CAST_NONE, data_.rotaryDim);
+                Cast(cosine, cosInput, RoundMode::CAST_NONE, data_.rotaryDim);
+                Cast(sine, sinInput, RoundMode::CAST_NONE, data_.rotaryDim);
             } else {
                 // tmp is unused until the square stage; expansion never aliases its source.
-                Cast(tmp, input[tileElements_], RoundMode::CAST_NONE, data_.ropeWidth);
-                Cast(tmp[DIM], input[tileElements_ + DIM], RoundMode::CAST_NONE, data_.ropeWidth);
+                Cast(tmp, cosInput, RoundMode::CAST_NONE, data_.ropeWidth);
+                Cast(tmp[DIM], sinInput, RoundMode::CAST_NONE, data_.ropeWidth);
                 PipeBarrier<PIPE_V>();
                 Gather(cosine, tmp, cacheIndices_.Get<uint32_t>(), 0, data_.rotaryDim);
                 Gather(sine, tmp[DIM], cacheIndices_.Get<uint32_t>(), 0, data_.rotaryDim);
@@ -263,13 +346,17 @@ template <typename T> class EagleSplitNormRopeConcatHead128 {
             computedRopeToken_ = ropeToken;
         }
         // The input is no longer read after these casts; allow MTE2 to reuse it now.
-        input_.FreeTensor(input);
+        if constexpr (groupSize == 1) {
+            input_.FreeTensor(input);
+        }
         PipeBarrier<PIPE_V>();
         Mul(tmp, x, x, count);
         PipeBarrier<PIPE_V>();
         // Fold 128 columns into 64, then reduce all heads in a single repeat instruction.
-        Add(tmp, tmp, tmp[LANES], LANES, repeats, {1, 1, 1, ROW_BLOCKS, ROW_BLOCKS, ROW_BLOCKS});
-        PipeBarrier<PIPE_V>();
+        if constexpr (DIM == 128) {
+            Add(tmp, tmp, tmp[LANES], LANES, repeats, {1, 1, 1, ROW_BLOCKS, ROW_BLOCKS, ROW_BLOCKS});
+            PipeBarrier<PIPE_V>();
+        }
         WholeReduceSum(sum, tmp, LANES, repeats, 1, 1, ROW_BLOCKS);
         PipeBarrier<PIPE_V>();
         Muls(sum, sum, 1.0f / DIM, rows);
@@ -290,6 +377,15 @@ template <typename T> class EagleSplitNormRopeConcatHead128 {
             for (uint32_t column = 0; column < DIM; column += LANES) {
                 Mul(x[column], x[column], weight[column], LANES, repeats, {1, 1, 1, ROW_BLOCKS, ROW_BLOCKS, 0});
             }
+            PipeBarrier<PIPE_V>();
+        }
+        if constexpr (!normOutFp32) {
+            // The square/reduction no longer needs tmp. RoPE reuses it after both casts.
+            auto rounded = tmp.template ReinterpretCast<T>();
+            constexpr auto rounding = IsSameType<T, half>::value ? RoundMode::CAST_NONE : RoundMode::CAST_RINT;
+            Cast(rounded, x, rounding, count);
+            PipeBarrier<PIPE_V>();
+            Cast(x, rounded, RoundMode::CAST_NONE, count);
             PipeBarrier<PIPE_V>();
         }
         if (data_.ropeType == 0) {

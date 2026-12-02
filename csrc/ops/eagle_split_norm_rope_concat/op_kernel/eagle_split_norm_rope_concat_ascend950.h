@@ -23,7 +23,7 @@ using namespace AscendC;
 // Each core owns a contiguous token interval, split at batch boundaries.
 // Q/K advance independently inside each shared coefficient window; V has its
 // own tile and may advance beyond that window without consuming coefficients.
-template <typename T> class EagleSplitNormRopeConcatAscend950 {
+template <typename T, bool normOutFp32, uint32_t DIM> class EagleSplitNormRopeConcatAscend950 {
   public:
     __aicore__ inline void Init(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos, GM_ADDR sin, GM_ADDR query,
         GM_ADDR key, GM_ADDR value, const EagleSplitNormRopeConcatTilingData &tiling) {
@@ -48,8 +48,8 @@ template <typename T> class EagleSplitNormRopeConcatAscend950 {
         pipe_.InitBuffer(weightQueue_, 1, 2 * ROW_BYTES);
         pipe_.InitBuffer(maps_, 3 * DIM * sizeof(uint32_t));
         // ReadCoefficients masks invalid columns but issues full row loads.
-        const uint32_t guardBytes = ((DIM - data_.ropeWidth) * sizeof(T) + 31) / 32 * 32;
-        const uint32_t cacheBytes = 2 * data_.ropeCacheTokens * data_.ropeWidth * sizeof(T) + guardBytes;
+        const uint32_t guardBytes = ((DIM - CacheStride()) * sizeof(T) + 31) / 32 * 32;
+        const uint32_t cacheBytes = 2 * data_.ropeCacheTokens * CacheStride() * sizeof(T) + guardBytes;
         for (uint32_t slot = 0; slot < ROPE_CACHE_SLOTS_950; ++slot) {
             pipe_.InitBuffer(ropeQueue_[slot], 1, cacheBytes);
         }
@@ -80,7 +80,7 @@ template <typename T> class EagleSplitNormRopeConcatAscend950 {
     }
 
   private:
-    static constexpr uint32_t DIM = 128;
+    __aicore__ inline uint32_t CacheStride() { return DIM == 64 ? DIM : data_.ropeWidth; }
     static constexpr uint32_t ROW_BYTES = DIM * sizeof(T);
     struct Task {
         int64_t token;
@@ -108,9 +108,10 @@ template <typename T> class EagleSplitNormRopeConcatAscend950 {
         const uint32_t widthBytes = data_.ropeWidth * sizeof(T);
         // Keep the multi-segment DMA API: one submission per coefficient table,
         // packed GM rows and continuous cos/sin UB regions, both gaps zero.
-        dma950::Load(cache, cos_[first * data_.ropeWidth], count, widthBytes, 0, 0);
+        const uint32_t gap = CacheStride() * sizeof(T) / 32 - (widthBytes + 31) / 32;
+        dma950::Load(cache, cos_[first * data_.ropeWidth], count, widthBytes, 0, gap);
         dma950::Load(
-            cache[data_.ropeCacheTokens * data_.ropeWidth], sin_[first * data_.ropeWidth], count, widthBytes, 0, 0);
+            cache[data_.ropeCacheTokens * CacheStride()], sin_[first * data_.ropeWidth], count, widthBytes, 0, gap);
         ropeQueue_[slot].EnQue(cache);
     }
 
@@ -210,11 +211,11 @@ template <typename T> class EagleSplitNormRopeConcatAscend950 {
     __aicore__ inline void ComputeFourRows(__ubuf__ T *out, __ubuf__ T *in, __ubuf__ T *weight, __ubuf__ T *cosine,
         __ubuf__ T *sine, __ubuf__ uint32_t *map, __ubuf__ float *sign, uint16_t rows, uint32_t stride) {
         if (data_.ropeType == 0) {
-            asc_vf_call<reg950::ComputeFour<T, span, false, affine>>(out, in, weight, cosine, sine, map, map + DIM,
-                sign, rows, data_.rotaryDim, data_.ropeWidth, data_.eps, DIM, stride);
+            asc_vf_call<reg950::ComputeFour<T, span, false, affine, normOutFp32>>(out, in, weight, cosine, sine, map,
+                map + DIM, sign, rows, data_.rotaryDim, data_.ropeWidth, data_.eps, DIM, stride);
         } else {
-            asc_vf_call<reg950::ComputeFour<T, span, true, affine>>(out, in, weight, cosine, sine, map, map + DIM, sign,
-                rows, data_.rotaryDim, data_.ropeWidth, data_.eps, DIM, stride);
+            asc_vf_call<reg950::ComputeFour<T, span, true, affine, normOutFp32>>(out, in, weight, cosine, sine, map,
+                map + DIM, sign, rows, data_.rotaryDim, data_.ropeWidth, data_.eps, DIM, stride);
         }
     }
 
@@ -222,7 +223,10 @@ template <typename T> class EagleSplitNormRopeConcatAscend950 {
     __aicore__ inline void ComputeRows(__ubuf__ T *out, __ubuf__ T *in, __ubuf__ T *weight, __ubuf__ T *cosine,
         __ubuf__ T *sine, __ubuf__ uint32_t *map, __ubuf__ float *sign, uint16_t rows, uint32_t stride) {
         using Span = reg950::RotarySpan;
-        if (data_.rotaryDim < reg950::LANES) {
+        if constexpr (DIM == 64) {
+            asc_vf_call<reg950::Compute64<T, affine, normOutFp32>>(
+                out, in, weight, cosine, sine, map, map + DIM, sign, rows, data_.rotaryDim, data_.eps, stride);
+        } else if (data_.rotaryDim < reg950::LANES) {
             ComputeFourRows<Span::LowPartial, affine>(out, in, weight, cosine, sine, map, sign, rows, stride);
         } else if (data_.rotaryDim == reg950::LANES) {
             ComputeFourRows<Span::LowFull, affine>(out, in, weight, cosine, sine, map, sign, rows, stride);
@@ -243,12 +247,12 @@ template <typename T> class EagleSplitNormRopeConcatAscend950 {
         auto *sign = (__ubuf__ float *)(map + 2 * DIM);
         const uint16_t rows = static_cast<uint16_t>(x.key ? data_.kHeads : data_.qHeads);
         const uint32_t stride = data_.outputBnsd ? x.tokens * DIM : DIM;
-        auto *coefficients = (__ubuf__ T *)cache.GetPhyAddr() + (x.token - cacheStart) * data_.ropeWidth;
+        auto *coefficients = (__ubuf__ T *)cache.GetPhyAddr() + (x.token - cacheStart) * CacheStride();
         for (uint16_t t = 0; t < x.tokens; ++t) {
             const uint32_t inputBase = static_cast<uint32_t>(t) * rows * DIM;
             const uint32_t outputBase = data_.outputBnsd ? t * DIM : inputBase;
-            auto *cosine = coefficients + static_cast<uint32_t>(t) * data_.ropeWidth;
-            auto *sine = cosine + data_.ropeCacheTokens * data_.ropeWidth;
+            auto *cosine = coefficients + static_cast<uint32_t>(t) * CacheStride();
+            auto *sine = cosine + data_.ropeCacheTokens * CacheStride();
             if (data_.normType == 3) {
                 auto *weight = (__ubuf__ T *)weights_.GetPhyAddr() + (x.key ? DIM : 0);
                 ComputeRows<true>(out + outputBase, in + inputBase, weight, cosine, sine, map, sign, rows, stride);

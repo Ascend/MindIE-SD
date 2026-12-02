@@ -168,7 +168,8 @@ TORCH_LIBRARY(mindiesd, m) {
     m.def(
         "eagle_split_norm_rope_concat(Tensor qkv, "
         "Tensor? norm_query_weight, Tensor? norm_key_weight, Tensor rope_cos, Tensor rope_sin, "
-        "int[] head_counts, int norm_type, int rope_type, int? rotary_dim=None, float eps=1e-5, bool output_bnsd=True) "
+        "int[] head_counts, int norm_type, int rope_type, int? rotary_dim=None, float eps=1e-5, bool output_bnsd=True, "
+        "*, bool norm_out_fp32=False) "
         "-> (Tensor, Tensor, Tensor)");
     m.def("norm_rope_concat(Tensor query, Tensor key, Tensor value, \
         Tensor? encoder_query=None, Tensor? encoder_key=None, Tensor? encoder_value=None, \

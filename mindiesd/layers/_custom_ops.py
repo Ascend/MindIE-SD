@@ -197,20 +197,24 @@ def eagle_split_norm_rope_concat(
     rotary_dim: Optional[int] = None,
     eps: float = 1e-5,
     output_bnsd: bool = True,
+    *,
+    norm_out_fp32: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Split packed QKV, RMS-normalize Q/K and rotate their first rotary_dim features.
 
     qkv is contiguous FP16/BF16 [S,Hq+Hk+Hv,D] or [B,S,Hq+Hk+Hv,D].
     head_counts is [Hq,Hk,Hv] with positive counts summing to qkv's head dimension.
     Ascend 950 accepts independent counts in [1,128]; 910B/910C require Hk=Hv and Hq%Hk=0.
-    D must be 128; rotary_dim is a multiple of 32 in [32,128], or None (the full D).
+    910B/A3 also accept D=64 with rotary_dim=48.
+    For D=128, rotary_dim is a multiple of 32 in [32,128], or None (the full D).
     norm_type is required: 2=RMSNorm, 3=RMSNorm with weights; other modes, including skipping norm, are unsupported.
     Weights are [D], required for type 3 and unused for type 2 (pass None).
     Caches are [S,W], [Bc,S,W] or [Bc,S,1,W], with Bc=1 or B and W=R or R/2.
     R is the resolved rotary_dim; half-width caches repeat adjacent values for interleave,
     or repeat the entire half for half mode. All floating inputs share dtype/device and are contiguous.
     rope_type is required: 0 for interleave, 1 for half. V is copied without normalization/RoPE.
-    Q/K normalization and RoPE stay FP32; only the final outputs round to the input dtype.
+    By default Q/K round to the input dtype after RMSNorm (including weights), then RoPE runs in FP32.
+    Set norm_out_fp32=True to pass the FP32 RMSNorm result directly to RoPE.
     Outputs default to [B,H,S,D] (B=1 for 3D input); output_bnsd=False preserves SND/BSND.
     Tensors must be nonempty with numel <= INT32_MAX. Shapes use qkv.shape/head_counts without data reads; no backward.
     """
@@ -226,6 +230,7 @@ def eagle_split_norm_rope_concat(
         rotary_dim,
         eps,
         output_bnsd,
+        norm_out_fp32=norm_out_fp32,
     )
 
 
@@ -242,6 +247,8 @@ def eagle_split_norm_rope_concat_fake(
     rotary_dim: Optional[int] = None,
     eps: float = 1e-5,
     output_bnsd: bool = True,
+    *,
+    norm_out_fp32: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     torch._check(qkv.ndim in (3, 4), lambda: "qkv must be SND or BSND")
     torch._check(qkv.dtype in (torch.float16, torch.bfloat16), lambda: "qkv must be FP16/BF16")
@@ -261,9 +268,10 @@ def eagle_split_norm_rope_concat_fake(
         torch._check(head_counts[1] == head_counts[2], lambda: "require Hk=Hv and Hq divisible by Hk")
         torch._check(head_counts[0] % head_counts[1] == 0, lambda: "require Hk=Hv and Hq divisible by Hk")
     rotary_dim = dim if rotary_dim is None else rotary_dim
-    torch._check(dim == 128, lambda: "head_dim must be 128; other dimensions are not supported")
+    short_head = (dim == 64) & (rotary_dim == 48)
+    torch._check((dim == 128) | short_head, lambda: "head_dim must be 128; other dimensions are not supported")
     torch._check(rotary_dim >= 32)
-    torch._check(rotary_dim % 32 == 0)
+    torch._check((rotary_dim % 32 == 0) | short_head)
     torch._check(rotary_dim <= dim)
     torch._check(rope_type in (0, 1), lambda: "rope_type must be 0 (interleave) or 1 (half)")
     torch._check(norm_type in (2, 3), lambda: "norm_type must be 2 (RMS_NORM) or 3 (RMS_NORM_AFFINE)")

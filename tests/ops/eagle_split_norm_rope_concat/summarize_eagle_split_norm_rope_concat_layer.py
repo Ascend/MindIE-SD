@@ -79,11 +79,11 @@ def validate(report, path, case_id, reference, profiled):
         if report[key] != reference[key]:
             raise ValueError(f"Inconsistent {key} across captures")
     width = config["rope_shapes"][0][-1]
-    total_heads = config["qkv_shape"][2]
+    total_heads, dim = config["qkv_shape"][2:]
     expected = [
-        (config["qkv_shape"], "torch.bfloat16", [5672 * total_heads * 128, total_heads * 128, 128, 1]),
-        ([128], "torch.bfloat16", [1]),
-        ([128], "torch.bfloat16", [1]),
+        (config["qkv_shape"], "torch.bfloat16", [5672 * total_heads * dim, total_heads * dim, dim, 1]),
+        ([dim], "torch.bfloat16", [1]),
+        ([dim], "torch.bfloat16", [1]),
         ([1, 5672, 1, width], "torch.bfloat16", [5672 * width, width, width, 1]),
         ([1, 5672, 1, width], "torch.bfloat16", [5672 * width, width, width, 1]),
         (None, None, None),

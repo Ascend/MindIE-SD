@@ -66,15 +66,33 @@ inline uint32_t Get950TokenTile(uint32_t target, uint32_t heads) {
     return tokens;
 }
 
-inline bool Build950Plan(
-    int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_t width, uint64_t queriedUb, TilePlan950 &plan) {
+inline bool Build950Plan(int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_t width, uint64_t queriedUb,
+    TilePlan950 &plan, uint32_t dim = HEAD_DIM) {
     if (qHeads < 1 || qHeads > MAX_HEADS_950 || kHeads < 1 || kHeads > MAX_HEADS_950 || vHeads < 1 ||
-        vHeads > MAX_HEADS_950 || width == 0 || width > HEAD_DIM || width % 16 != 0) {
+        vHeads > MAX_HEADS_950 || width == 0 || width > dim ||
+        (dim == 64 ? (width != 24 && width != 48) : width % 16 != 0)) {
         return false;
     }
     const uint64_t limit = Get950UbLimit(queriedUb);
-    constexpr uint64_t rowBytes = HEAD_DIM * sizeof(uint16_t);
-    constexpr uint64_t fixed = 2 * rowBytes + 3 * HEAD_DIM * sizeof(uint32_t);
+    const uint64_t rowBytes = dim * sizeof(uint16_t);
+    const uint64_t fixed = 2 * rowBytes + 3 * dim * sizeof(uint32_t);
+    if (dim == 64) {
+        constexpr uint32_t tokens = 2;
+        const uint64_t base = fixed + tokens * rowBytes * ((2 + OUTPUT_SLOTS_950) * std::max(qHeads, kHeads) + vHeads);
+        const uint64_t cacheRow = ROPE_CACHE_SLOTS_950 * 2 * rowBytes;
+        if (base + cacheRow > limit) {
+            return false;
+        }
+        const uint32_t window = std::min<uint64_t>(128, (limit - base) / cacheRow);
+        plan.targetRows = tokens * static_cast<uint32_t>(std::max(qHeads, kHeads));
+        plan.qTokens = tokens;
+        plan.kTokens = tokens;
+        plan.vTokens = tokens;
+        plan.cacheTokens = window;
+        plan.required = base + window * cacheRow;
+        plan.available = limit;
+        return true;
+    }
     // VF coefficient loads span 128 elements even for a compact row. The final
     // sin row needs a masked-read guard; cos may safely read into its sin region.
     const uint64_t guard = ((HEAD_DIM - width) * sizeof(uint16_t) + 31) / 32 * 32;

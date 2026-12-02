@@ -21,15 +21,19 @@ CACHE_WIDTH=all
 OUTPUT_LAYOUT=all
 ROTARY_DIM=all
 DRY_RUN=0
+NORM_SELECTION=""
 SHAPE_FILTER=""
 SUMMARY_ARGS=()
 while (($#)); do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
+        --norm-out-fp32|--no-norm-out-fp32)
+            [[ -z "$NORM_SELECTION" ]] || { echo "Specify only one Norm precision selector" >&2; exit 2; }
+            NORM_SELECTION="$1"; shift ;;
         --shape)
             [[ $# -ge 5 ]] || { echo "--shape requires four dimensions" >&2; exit 2; }
             SHAPE_FILTER="$2 $3 $4 $5"
-            [[ "$SHAPE_FILTER" == '1 5672 168 128' || "$SHAPE_FILTER" == '1 5672 257 128' ]] || { echo "Unsupported performance shape" >&2; exit 2; }
+            [[ "$SHAPE_FILTER" == '1 5672 168 64' || "$SHAPE_FILTER" == '1 5672 168 128' || "$SHAPE_FILTER" == '1 5672 257 128' ]] || { echo "Unsupported performance shape" >&2; exit 2; }
             shift 5 ;;
         --no-msprof) USE_MSPROF=0; shift ;;
         --device-id|--iterations|--runs|--seed|--output|--path|--rope-type|--cache-width|--output-layout|--rotary-dim)
@@ -52,11 +56,12 @@ while (($#)); do
             shift 2 ;;
         -h|--help)
             echo "Usage: $0 [--device-id N] [--path fused|composed] [--shape B S Htotal D] [--dry-run]"
-            echo "Shapes: 1 5672 168 128, heads 56 56 56 (910B/A3/950); 1 5672 257 128, heads 1 128 128 (950 only). BF16 BSND input."
-            echo "Selectors: --rope-type all|half|interleave --cache-width all|full|half --output-layout all|bsnd|bnsd --rotary-dim all|96|128"
+            echo "Shapes: 1 5672 168 64 (910B/A3/950, 2 tokens per group), 1 5672 168 128, heads 56 56 56 (910B/A3/950); 1 5672 257 128, heads 1 128 128 (950 only). BF16 BSND input."
+            echo "Selectors: --rope-type all|half|interleave --cache-width all|full|half --output-layout all|bsnd|bnsd --rotary-dim all|48|96|128"
             echo "Default: fused + composed. Captures per case for both paths: Ascend950=3, A3=2, 910B=20."
+            echo "Fused defaults to both Norm modes. Use --norm-out-fp32 or --no-norm-out-fp32 to profile only FP32 or BF16 Norm output."
             echo "--runs N overrides captures for every selected path; --seed 20261017 --output DIR; MSPROF_WARMUP=100."
-            echo "A3 and 910B select the original eight. Explicit --shape selects one input geometry."
+            echo "D=64 includes BSND and BNSD outputs on all three architectures. Explicit --shape selects one input geometry."
             echo "Every capture uses normal inputs and one target call; msprof performs warmup/replay."
             echo "Composed uses five Event warmups and --iterations 10 samples; --no-msprof requires --path composed."
             echo "A3 requires --device-id with the allocated Chip Logic ID. On unmasked A2/950, omitting it selects an idle NPU."
@@ -67,23 +72,32 @@ while (($#)); do
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-case "$PATH_SELECTION" in
-    "") SELECTED_PATHS=(fused composed) ;;
-    fused|composed) SELECTED_PATHS=("$PATH_SELECTION") ;;
-    *) echo "Invalid --path: $PATH_SELECTION" >&2; exit 2 ;;
-esac
-[[ "$ROPE_TYPE" =~ ^(all|half|interleave)$ && "$CACHE_WIDTH" =~ ^(all|full|half)$ && "$OUTPUT_LAYOUT" =~ ^(all|bsnd|bnsd)$ && "$ROTARY_DIM" =~ ^(all|96|128)$ ]] || {
+if [[ -n "$NORM_SELECTION" ]]; then
+    [[ "$PATH_SELECTION" != composed ]] || { echo "$NORM_SELECTION applies only to the fused operator" >&2; exit 2; }
+    PATH_SELECTION=fused
+fi
+SELECTED_PATHS=()
+if [[ "$PATH_SELECTION" != composed ]]; then
+    [[ "$NORM_SELECTION" == --norm-out-fp32 ]] || SELECTED_PATHS+=(fused-bf16)
+    [[ "$NORM_SELECTION" == --no-norm-out-fp32 ]] || SELECTED_PATHS+=(fused-fp32)
+fi
+[[ "$PATH_SELECTION" == fused ]] || SELECTED_PATHS+=(composed)
+[[ "$ROPE_TYPE" =~ ^(all|half|interleave)$ && "$CACHE_WIDTH" =~ ^(all|full|half)$ && "$OUTPUT_LAYOUT" =~ ^(all|bsnd|bnsd)$ && "$ROTARY_DIM" =~ ^(all|48|96|128)$ ]] || {
     echo "Invalid RoPE/cache/layout/R selection; see --help" >&2; exit 2;
 }
 SELECTED_CASES=()
-for scenario in half-bsnd half-bnsd-r128 interleave-bsnd-r128 interleave-bnsd half-bsnd-compact-r128 half-bnsd-compact interleave-bsnd-compact interleave-bnsd-compact-r128 half-bsnd-asymmetric; do
+for scenario in half-bsnd half-bnsd-r128 interleave-bsnd-r128 interleave-bnsd half-bsnd-compact-r128 half-bnsd-compact interleave-bsnd-compact interleave-bnsd-compact-r128 half-bsnd-asymmetric half-bnsd-r48 half-bsnd-r48; do
     case_shape='1 5672 168 128'; case_heads='56 56 56'
     if [[ "$scenario" == half-bsnd-asymmetric ]]; then case_shape='1 5672 257 128'; case_heads='1 128 128'; fi
+    if [[ "$scenario" == *-r48 ]]; then
+        case_shape='1 5672 168 64'
+    fi
     [[ -z "$SHAPE_FILTER" || "$SHAPE_FILTER" == "$case_shape" ]] || continue
     rope="${scenario%%-*}"
     layout="${scenario#*-}"; layout="${layout%%-*}"
     width=full; [[ "$scenario" != *-compact* ]] || width=half
     rotary=96; [[ "$scenario" != *-r128 ]] || rotary=128
+    [[ "$scenario" != *-r48 ]] || rotary=48
     [[ "$ROPE_TYPE" == all || "$ROPE_TYPE" == "$rope" ]] || continue
     [[ "$CACHE_WIDTH" == all || "$CACHE_WIDTH" == "$width" ]] || continue
     [[ "$OUTPUT_LAYOUT" == all || "$OUTPUT_LAYOUT" == "$layout" ]] || continue
@@ -91,10 +105,10 @@ for scenario in half-bsnd half-bnsd-r128 interleave-bsnd-r128 interleave-bnsd ha
     SELECTED_CASES+=("$scenario")
 done
 (("${#SELECTED_CASES[@]}" > 0)) || { echo "No selected representative scenario; relax RoPE/layout/cache/R filters" >&2; exit 2; }
-(("${#SELECTED_CASES[@]}" <= 10 && "${#SELECTED_CASES[@]}" * "${#SELECTED_PATHS[@]}" <= 20)) || { echo "Performance scenario budget exceeded" >&2; exit 2; }
+(("${#SELECTED_CASES[@]}" <= 11 && "${#SELECTED_CASES[@]}" * "${#SELECTED_PATHS[@]}" <= 33)) || { echo "Performance scenario budget exceeded" >&2; exit 2; }
 COMPOSED_PATHS=()
 for path in "${SELECTED_PATHS[@]}"; do
-    if [[ "$path" == fused ]]; then
+    if [[ "$path" == fused-* ]]; then
         ((USE_MSPROF)) || { echo "Fused requires msprof op; --no-msprof is only for composed paths" >&2; exit 2; }
     else
         COMPOSED_PATHS+=("$path")
@@ -118,7 +132,7 @@ resolve_plan() {
     COMPOSED_RUNS="$FUSED_RUNS"
     PERFORMANCE_RECORDS=0
     for path in "${SELECTED_PATHS[@]}"; do
-        count="$FUSED_RUNS"; [[ "$path" == fused ]] || count="$COMPOSED_RUNS"
+        count="$FUSED_RUNS"; [[ "$path" == fused-* ]] || count="$COMPOSED_RUNS"
         PERFORMANCE_RECORDS=$((PERFORMANCE_RECORDS + ${#SELECTED_CASES[@]} * count))
     done
 }
@@ -128,9 +142,11 @@ print_plan() {
         rope="${scenario%%-*}"
         layout="${scenario#*-}"; layout="${layout%%-*}"
         rotary=96; [[ "$scenario" != *-r128 ]] || rotary=128
+        [[ "$scenario" != *-r48 ]] || rotary=48
         width=$rotary; [[ "$scenario" != *-compact* ]] || width=$((rotary / 2))
         case_shape='1 5672 168 128'; case_heads='56 56 56'
         if [[ "$scenario" == half-bsnd-asymmetric ]]; then case_shape='1 5672 257 128'; case_heads='1 128 128'; fi
+        [[ "$scenario" != *-r48 ]] || case_shape='1 5672 168 64'
         echo "case=$scenario shape=$case_shape heads=$case_heads rope=$rope output=$layout cos/sin_width=$width R=$rotary"
     done
 }
@@ -198,19 +214,21 @@ COMMON=(--device-id "$DEVICE_ID" --iterations "$ITERATIONS" --seed "$SEED")
 echo "Selected device=$DEVICE_ID distribution=normal; composed warmup=5 iterations=$ITERATIONS; output=$OUTPUT_DIR"
 # Complete all scenarios of one path before starting the next path.
 for path in "${SELECTED_PATHS[@]}"; do
-    PATH_RUNS="$FUSED_RUNS"; [[ "$path" == fused ]] || PATH_RUNS="$COMPOSED_RUNS"
+    precision_args=()
+    [[ "$path" != fused-fp32 ]] || precision_args+=(--norm-out-fp32)
+    PATH_RUNS="$FUSED_RUNS"; [[ "$path" == fused-* ]] || PATH_RUNS="$COMPOSED_RUNS"
     for case_id in "${SELECTED_CASES[@]}"; do
         FUSED_DURATIONS=()
         for ((run = 1; run <= PATH_RUNS; run++)); do
             printf -v run_dir '%s/%s/normal/run_%02d/%s' "$OUTPUT_DIR" "$case_id" "$run" "$path"
             mkdir -p "$run_dir"
             echo "Path=$path case=$case_id distribution=normal Test=$run/$PATH_RUNS"
-            if [[ "$path" == fused ]]; then
+            if [[ "$path" == fused-* ]]; then
                 msprof op --kernel-name=EagleSplitNormRopeConcat --warm-up="$MSPROF_WARMUP" \
                     --launch-count=1 --kill=off --output="$run_dir" \
                     "$PYTHON" "${SCRIPT_DIR}/profile_eagle_split_norm_rope_concat_prod.py" \
                     --device-id "$DEVICE_ID" --seed "$SEED" --case "$case_id" \
-                    --msprof-mode 2>&1 | tee "${run_dir}/msprof.log"
+                    --msprof-mode ${precision_args[@]+"${precision_args[@]}"} 2>&1 | tee "${run_dir}/msprof.log"
                 duration="$(awk '
                     { gsub(/\033\[[0-9;]*m/, ""); sub(/\r$/, "") }
                     /Task[[:space:]]+Duration[[:space:]]*\(us\)[[:space:]]*:/ {
@@ -246,7 +264,7 @@ for path in "${SELECTED_PATHS[@]}"; do
                 done
             fi
         done
-        if [[ "$path" == fused ]]; then
+        if [[ "$path" == fused-* ]]; then
             printf '%s\n' "${FUSED_DURATIONS[@]}" | awk -v warmup="$MSPROF_WARMUP" -v case_id="$case_id" '
                 BEGIN { print "Fused EagleSplitNormRopeConcat " case_id "/normal: msprof op Task Duration(us)"; print "Test Task Duration(us)" }
                 NR == 1 { minimum=$1; maximum=$1 }
@@ -263,7 +281,7 @@ for path in "${SELECTED_PATHS[@]}"; do
                         if (spread > 10+1e-9) print "WARNING: spread exceeds 10%. Frequency ramp-up is only a possible cause."
                     }
                     print "Note: Some hardware models may show increased latency across runs. The minimum across all groups for each scenario is reported as the best performance observed under the current test conditions; this does not mean the variation has been eliminated."
-                }' > "${OUTPUT_DIR}/${case_id}/normal/fused_task_duration_summary.txt"
+                }' > "${OUTPUT_DIR}/${case_id}/normal/${path}_task_duration_summary.txt"
         fi
     done
 done
@@ -297,12 +315,12 @@ format_table() {
 {
     printf 'Scenario\tTest\tMetric\tDuration(us)\tDataDir\n'
     for path in "${SELECTED_PATHS[@]}"; do
-        if [[ "$path" == fused ]]; then
+        if [[ "$path" == fused-* ]]; then
             for case_id in "${SELECTED_CASES[@]}"; do
                 for ((run = 1; run <= FUSED_RUNS; run++)); do
                     printf -v run_dir '%s/%s/normal/run_%02d/%s' "$OUTPUT_DIR" "$case_id" "$run" "$path"
                     duration="$(cat "${run_dir}/task_duration_us.txt")"
-                    printf 'fused/%s/normal\t%d\tTask Duration\t%s\t%s\n' "$case_id" "$run" "$duration" "$run_dir"
+                    printf '%s/%s/normal\t%d\tTask Duration\t%s\t%s\n' "$path" "$case_id" "$run" "$duration" "$run_dir"
                 done
             done
         fi
@@ -329,12 +347,12 @@ format_table() {
     {
     printf 'Scenario\tMetric\tMin Duration(us)\n'
     for path in "${SELECTED_PATHS[@]}"; do
-        if [[ "$path" == fused ]]; then
+        if [[ "$path" == fused-* ]]; then
             for case_id in "${SELECTED_CASES[@]}"; do
-                awk -v case_id="$case_id" '/^Min Task Duration\(us\):/ {
+                awk -v path="$path" -v case_id="$case_id" '/^Min Task Duration\(us\):/ {
                     sub(/;$/, "", $4)
-                    printf "fused/%s/normal\tTask Duration(us)\t%s\n", case_id, $4
-                }' "${OUTPUT_DIR}/${case_id}/normal/fused_task_duration_summary.txt"
+                    printf "%s/%s/normal\tTask Duration(us)\t%s\n", path, case_id, $4
+                }' "${OUTPUT_DIR}/${case_id}/normal/${path}_task_duration_summary.txt"
             done
         fi
     done
@@ -349,10 +367,10 @@ format_table() {
     echo "=== Measurement notes ==="
     echo "Selected device=$DEVICE_ID; fused captures=$FUSED_RUNS; composed captures=$COMPOSED_RUNS; fused warmup=$MSPROF_WARMUP; composed warmup=5 samples=$ITERATIONS; msprof=$USE_MSPROF"
     for path in "${SELECTED_PATHS[@]}"; do
-        if [[ "$path" == fused ]]; then
+        if [[ "$path" == fused-* ]]; then
             for case_id in "${SELECTED_CASES[@]}"; do
-                echo "fused/$case_id/normal:"
-                awk '/^Warmup=/ { notes=1 } notes' "${OUTPUT_DIR}/${case_id}/normal/fused_task_duration_summary.txt"
+                echo "$path/$case_id/normal:"
+                awk '/^Warmup=/ { notes=1 } notes' "${OUTPUT_DIR}/${case_id}/normal/${path}_task_duration_summary.txt"
             done
         fi
     done

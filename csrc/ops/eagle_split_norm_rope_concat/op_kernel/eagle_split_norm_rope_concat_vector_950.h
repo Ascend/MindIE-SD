@@ -11,18 +11,22 @@
  */
 
 #pragma once
-#include "eagle_split_norm_rope_concat_reg_950.h"
+#include "eagle_split_norm_rope_concat_rstd_950.h"
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
 namespace eagle_snrc {
 namespace reg950 {
 enum class RotarySpan { LowPartial, LowFull, BothPartial, BothFull };
 
-template <RotarySpan span, bool halfMode, typename T>
+template <RotarySpan span, bool halfMode, bool normOutFp32, typename T>
 __simd_callee__ inline void RotateStore(__ubuf__ T *out, V::RegTensor<float> &lo, V::RegTensor<float> &hi,
     V::RegTensor<uint32_t> &piLo, V::RegTensor<uint32_t> &piHi, V::MaskReg &mixed, V::MaskReg &activeLo,
     V::MaskReg &activeHi, V::MaskReg &all, V::RegTensor<float> &cl, V::RegTensor<float> &ch, V::RegTensor<float> &sl,
     V::RegTensor<float> &sh) {
+    if constexpr (!normOutFp32) {
+        RoundNorm<T>(lo, all);
+        RoundNorm<T>(hi, all);
+    }
     // HALF/R128 pairs matching lanes of lo and hi directly. At R96 only the
     // low half can need partners from both registers; adjacent INTERLEAVE
     // pairs always stay in one register.
@@ -64,7 +68,7 @@ __simd_callee__ inline void RotateStore(__ubuf__ T *out, V::RegTensor<float> &lo
     }
 }
 
-template <typename T, RotarySpan span, bool halfMode, bool affine>
+template <typename T, RotarySpan span, bool halfMode, bool affine, bool normOutFp32>
 __simd_vf__ inline void ComputeFour(__ubuf__ T *output, __ubuf__ T *input, __ubuf__ T *weight, __ubuf__ T *cosine,
     __ubuf__ T *sine, __ubuf__ uint32_t *partnerIndices, __ubuf__ uint32_t *cacheIndices, __ubuf__ float *signs,
     uint16_t rows, uint32_t rotaryDim, uint32_t ropeWidth, float eps, uint32_t inputHeadStride,
@@ -99,8 +103,6 @@ __simd_vf__ inline void ComputeFour(__ubuf__ T *output, __ubuf__ T *input, __ubu
     if constexpr (halfMode && span == RotarySpan::BothPartial) {
         V::Compares<uint32_t, CMPMODE::GE>(mixed, partnerLo, LANES, all);
     }
-    V::RegTensor<float> one;
-    V::Duplicate(one, 1.0f);
     // Four heads from one Q or K token. Keep their RMS chains independent;
     // the head stride can differ between the input and the BNSD output.
     const uint16_t groups = rows / 4;
@@ -148,14 +150,10 @@ __simd_vf__ inline void ComputeFour(__ubuf__ T *output, __ubuf__ T *input, __ubu
         V::Adds(scale1, scale1, eps, all);
         V::Adds(scale2, scale2, eps, all);
         V::Adds(scale3, scale3, eps, all);
-        V::Sqrt(scale0, scale0, all);
-        V::Sqrt(scale1, scale1, all);
-        V::Sqrt(scale2, scale2, all);
-        V::Sqrt(scale3, scale3, all);
-        V::Div(scale0, one, scale0, all);
-        V::Div(scale1, one, scale1, all);
-        V::Div(scale2, one, scale2, all);
-        V::Div(scale3, one, scale3, all);
+        ComputeRstd(scale0, all);
+        ComputeRstd(scale1, all);
+        ComputeRstd(scale2, all);
+        ComputeRstd(scale3, all);
         V::Mul(lo0, lo0, scale0, all);
         V::Mul(lo1, lo1, scale1, all);
         V::Mul(lo2, lo2, scale2, all);
@@ -174,14 +172,14 @@ __simd_vf__ inline void ComputeFour(__ubuf__ T *output, __ubuf__ T *input, __ubu
             V::Mul(hi2, hi2, weightHi, all);
             V::Mul(hi3, hi3, weightHi, all);
         }
-        RotateStore<span, halfMode>(output + first * outputHeadStride, lo0, hi0, partnerLo, partnerHi, mixed, activeLo,
-            activeHi, all, cosLo, cosHi, sinLo, sinHi);
-        RotateStore<span, halfMode>(output + (first + 1) * outputHeadStride, lo1, hi1, partnerLo, partnerHi, mixed,
-            activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
-        RotateStore<span, halfMode>(output + (first + 2) * outputHeadStride, lo2, hi2, partnerLo, partnerHi, mixed,
-            activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
-        RotateStore<span, halfMode>(output + (first + 3) * outputHeadStride, lo3, hi3, partnerLo, partnerHi, mixed,
-            activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
+        RotateStore<span, halfMode, normOutFp32>(output + first * outputHeadStride, lo0, hi0, partnerLo, partnerHi,
+            mixed, activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
+        RotateStore<span, halfMode, normOutFp32>(output + (first + 1) * outputHeadStride, lo1, hi1, partnerLo,
+            partnerHi, mixed, activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
+        RotateStore<span, halfMode, normOutFp32>(output + (first + 2) * outputHeadStride, lo2, hi2, partnerLo,
+            partnerHi, mixed, activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
+        RotateStore<span, halfMode, normOutFp32>(output + (first + 3) * outputHeadStride, lo3, hi3, partnerLo,
+            partnerHi, mixed, activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
     }
     // Do not read or write padding to complete a four-head group.
     for (uint16_t t = 0; t < tail; ++t) {
@@ -197,16 +195,59 @@ __simd_vf__ inline void ComputeFour(__ubuf__ T *output, __ubuf__ T *input, __ubu
         V::Duplicate(scale0, scale0, all);
         V::Muls(scale0, scale0, 1.0f / DIM, all);
         V::Adds(scale0, scale0, eps, all);
-        V::Sqrt(scale0, scale0, all);
-        V::Div(scale0, one, scale0, all);
+        ComputeRstd(scale0, all);
         V::Mul(lo0, lo0, scale0, all);
         V::Mul(hi0, hi0, scale0, all);
         if constexpr (affine) {
             V::Mul(lo0, lo0, weightLo, all);
             V::Mul(hi0, hi0, weightHi, all);
         }
-        RotateStore<span, halfMode>(output + first * outputHeadStride, lo0, hi0, partnerLo, partnerHi, mixed, activeLo,
-            activeHi, all, cosLo, cosHi, sinLo, sinHi);
+        RotateStore<span, halfMode, normOutFp32>(output + first * outputHeadStride, lo0, hi0, partnerLo, partnerHi,
+            mixed, activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
+    }
+}
+template <typename T, bool affine, bool normOutFp32>
+__simd_vf__ inline void Compute64(__ubuf__ T *out, __ubuf__ T *in, __ubuf__ T *weight, __ubuf__ T *cosine,
+    __ubuf__ T *sine, __ubuf__ uint32_t *partner, __ubuf__ uint32_t *cacheMap, __ubuf__ float *signs, uint16_t rows,
+    uint32_t rotaryDim, float eps, uint32_t stride) {
+    auto all = V::CreateMask<float, V::MaskPattern::ALL>();
+    auto active = V::UpdateMask<float>(rotaryDim);
+    V::RegTensor<uint32_t> indices, partners;
+    V::RegTensor<float> raw, c, s, sign, w;
+    V::LoadAlign(indices, cacheMap);
+    V::LoadAlign(partners, partner);
+    V::LoadAlign(sign, signs);
+    Load64(raw, cosine, all);
+    V::Gather(c, raw, indices);
+    Load64(raw, sine, all);
+    V::Gather(s, raw, indices);
+    V::Mul(s, s, sign, all);
+    if constexpr (affine) {
+        Load64(w, weight, all);
+    }
+#pragma unroll 4
+    for (uint16_t row = 0; row < rows; ++row) {
+        V::RegTensor<float> x, scale, rotated, direct;
+        Load64(x, in + row * LANES, all);
+        V::Mul(scale, x, x, all);
+        V::Reduce<V::ReduceType::SUM>(scale, scale, all);
+        V::Duplicate(scale, scale, all);
+        V::Muls(scale, scale, 1.0f / LANES, all);
+        V::Adds(scale, scale, eps, all);
+        ComputeRstd(scale, all);
+        V::Mul(x, x, scale, all);
+        if constexpr (affine) {
+            V::Mul(x, x, w, all);
+        }
+        if constexpr (!normOutFp32) {
+            RoundNorm<T>(x, all);
+        }
+        V::Gather(rotated, x, partners);
+        V::Mul(rotated, rotated, s, active);
+        V::Mul(direct, x, c, active);
+        V::Add(rotated, direct, rotated, active);
+        V::Select(rotated, rotated, x, active);
+        Store64(out + row * stride, rotated, all);
     }
 }
 } // namespace reg950

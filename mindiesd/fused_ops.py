@@ -50,6 +50,8 @@ def eagle_split_norm_rope_concat(
     rotary_dim=None,
     epsilon=1e-5,
     output_bnsd=True,
+    *,
+    norm_out_fp32=False,
 ):
     """Forward packed QKV norm/RoPE with the native output ownership contract."""
     return _call_native("eagle_split_norm_rope_concat", locals(), _QKV_KEYWORDS)

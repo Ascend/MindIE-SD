@@ -33,7 +33,7 @@ void CheckFloatingInput(const at::Tensor &tensor, const at::Tensor &qkv, const c
 std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl_npu(const at::Tensor &qkv,
     const c10::optional<at::Tensor> &norm_query_weight, const c10::optional<at::Tensor> &norm_key_weight,
     const at::Tensor &rope_cos, const at::Tensor &rope_sin, at::IntArrayRef head_counts, int64_t norm_type,
-    int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps, bool output_bnsd) {
+    int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps, bool output_bnsd, bool norm_out_fp32) {
     TORCH_CHECK(qkv.device().type() == c10::DeviceType::PrivateUse1, "qkv must be an NPU tensor");
     TORCH_CHECK(qkv.dim() == 3 || qkv.dim() == 4, "qkv must be [S,Htotal,D] or [B,S,Htotal,D]");
     TORCH_CHECK(
@@ -44,8 +44,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
     const int64_t totalHeads = qkv.size(-2);
     const int64_t dim = qkv.size(-1);
     const int64_t rotaryDim = rotary_dim.value_or(dim);
-    TORCH_CHECK(dim == 128, "head_dim must be 128; other dimensions are not supported");
-    TORCH_CHECK(rotaryDim >= 32 && rotaryDim <= dim && rotaryDim % 32 == 0,
+    const bool shortHead = dim == 64 && rotaryDim == 48;
+    TORCH_CHECK(dim == 128 || shortHead, "head_dim must be 128; other dimensions are not supported");
+    TORCH_CHECK(shortHead || (rotaryDim >= 32 && rotaryDim <= dim && rotaryDim % 32 == 0),
         "rotary_dim must be a multiple of 32 in [32,head_dim]");
     TORCH_CHECK(norm_type == 2 || norm_type == 3,
         "norm_type must be 2 (RMS_NORM) or 3 (RMS_NORM_AFFINE); other modes are not supported");
@@ -107,6 +108,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
     auto value = allocate(head_counts[2]);
     // ValueDepend(REQUIRED) generates an aclIntArray argument for this metadata input.
     EXEC_NPU_CMD<EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos,
-        rope_sin, norm_type, rope_type, rotaryDim, eps, output_bnsd, query, key, value);
+        rope_sin, norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, query, key, value);
     return std::make_tuple(query, key, value);
 }

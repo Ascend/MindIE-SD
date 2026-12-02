@@ -33,6 +33,7 @@ def main():
     parser = argparse.ArgumentParser(description="One fused call with CPU-prepared inputs for msprof op/simulator")
     parser.add_argument("--device-id", type=int, default=0)
     add_profile_selection(parser)
+    parser.add_argument("--norm-out-fp32", action="store_true", help="Keep Norm output in FP32 before RoPE")
     parser.add_argument("--msprof-mode", action="store_true", help="Compatibility flag; always calls the target once")
     parser.add_argument("--seed", type=int, default=20261017)
     args = parser.parse_args()
@@ -44,6 +45,8 @@ def main():
     print(f"[1] Selecting allocated device {args.device_id}", flush=True)
     device = init_device(args.device_id)
     attrs = case_attrs(args.case)
+    if args.norm_out_fp32:
+        attrs["norm_out_fp32"] = True
     shape, heads = case_geometry(args.case)
     print(f"[2] CPU input generation: case={args.case} distribution=normal seed={args.seed}", flush=True)
     host_inputs = make_inputs(

@@ -39,6 +39,7 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     const auto *rotary = attrs->GetAttrPointer<int64_t>(2);
     const auto *eps = attrs->GetAttrPointer<float>(3);
     const auto *bnsd = attrs->GetAttrPointer<bool>(4);
+    const auto *normOutFp32 = attrs->GetAttrPointer<bool>(5);
     const auto *heads = ctx->GetInputTensor(1);
     if (norm == nullptr || rotary == nullptr || rope == nullptr || eps == nullptr || bnsd == nullptr ||
         heads == nullptr) {
@@ -87,7 +88,14 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     const uint32_t headTile = is950 ? eagle_snrc::MAX_HEADS_950 : eagle_snrc::GetHeadTile910(info.heads[0]);
     uint32_t outputQueues910 = is950 ? 0 : 1;
     auto ub = eagle_snrc::GetUbBudget(is950, ubBytes, *rope, info.ropeWidth != info.rotaryDim, headTile);
-    if (!is950) {
+    const bool shortHead = info.dim == 64;
+    constexpr uint32_t group = 2;
+    if (shortHead && !is950) {
+        const uint64_t tile = headTile * 64;
+        ub.required = group * (10 * tile + 512) + 8 * tile + 20 * 64 + 512 + 40 * headTile +
+            (*rope == 0 ? 17 * 64 * sizeof(float) : 0) + (info.ropeWidth != info.rotaryDim ? 64 * sizeof(float) : 0);
+        outputQueues910 = 2;
+    } else if (!is950) {
         const auto dualOutput =
             eagle_snrc::GetUbBudget(false, ubBytes, *rope, info.ropeWidth != info.rotaryDim, headTile, 2);
         if (dualOutput.required <= dualOutput.available) {
@@ -97,7 +105,8 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     }
     eagle_snrc::TilePlan950 plan{};
     if (is950) {
-        if (!eagle_snrc::Build950Plan(info.heads[0], info.heads[1], info.heads[2], info.ropeWidth, ubBytes, plan)) {
+        if (!eagle_snrc::Build950Plan(
+                info.heads[0], info.heads[1], info.heads[2], info.ropeWidth, ubBytes, plan, info.dim)) {
             OP_LOGE(ctx->GetNodeName(),
                 "Ascend950 requires each Q/K/V head count in [1,128] and UB for C=128..98 with two cache slots.");
             return ge::GRAPH_FAILED;
@@ -106,7 +115,7 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     }
     // The 910B batched BNSD DMA uses a uint32 destination byte gap.
     if (!is950 && *bnsd &&
-        static_cast<uint64_t>(info.seq - 1) > std::numeric_limits<uint32_t>::max() / (128 * sizeof(uint16_t))) {
+        static_cast<uint64_t>(info.seq - 1) > std::numeric_limits<uint32_t>::max() / (info.dim * sizeof(uint16_t))) {
         OP_LOGE(ctx->GetNodeName(), "BNSD output DMA destination stride exceeds uint32 range.");
         return ge::GRAPH_FAILED;
     }
@@ -139,7 +148,7 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     data.set_ropeCacheTokens(plan.cacheTokens);
     data.set_targetRows(plan.targetRows);
     data.set_outputQueues910(outputQueues910);
-    const uint32_t tokenTile910 = is950 ? 0 : outputQueues910;
+    const uint32_t tokenTile910 = shortHead ? group : (is950 ? 0 : outputQueues910);
     data.set_tokenTile910(tokenTile910);
     const int64_t tasks = is950
         ? eagle_snrc::Get950TaskCount(info.batch, info.seq)
@@ -151,7 +160,9 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
         static_cast<unsigned long long>(ub.required), static_cast<unsigned long long>(ub.available), cores,
         static_cast<long long>(tasks), blockDim);
     ctx->SetBlockDim(blockDim);
-    ctx->SetTilingKey(dtype == ge::DT_FLOAT16 ? 11 : 12);
+    const uint64_t dtypeKey = dtype == ge::DT_FLOAT16 ? 11 : 12;
+    const uint64_t precisionKey = normOutFp32 != nullptr && *normOutFp32 ? dtypeKey : dtypeKey + 10;
+    ctx->SetTilingKey(precisionKey + (shortHead ? 100 : 0));
     auto *workspace = ctx->GetWorkspaceSizes(1);
     if (workspace == nullptr || ctx->GetRawTilingData()->GetCapacity() < data.GetDataSize()) {
         return ge::GRAPH_FAILED;
@@ -163,9 +174,9 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
         OP_LOGD(ctx->GetNodeName(),
             "EAGLE910_TILE heads=%u tokenTile=%u outputQueues=%u buffersPerQueue=%u tokensPerBuffer=%u "
             "bnsdBlockBytes=%u UB=%llu/%llu.",
-            headTile, tokenTile910, outputQueues910, 2 / tokenTile910, tokenTile910,
-            tokenTile910 * 128 * static_cast<uint32_t>(sizeof(uint16_t)), static_cast<unsigned long long>(ub.required),
-            static_cast<unsigned long long>(ub.available));
+            headTile, tokenTile910, outputQueues910, shortHead ? 1U : 2 / tokenTile910, tokenTile910,
+            tokenTile910 * static_cast<uint32_t>(info.dim) * static_cast<uint32_t>(sizeof(uint16_t)),
+            static_cast<unsigned long long>(ub.required), static_cast<unsigned long long>(ub.available));
     }
     if (is950) {
         OP_LOGD(ctx->GetNodeName(), "EAGLE950_TILE C=%u Tq=%u Tk=%u Tv=%u cacheTokens=%u cacheSlots=2 UB=%llu/%llu.",

@@ -34,8 +34,9 @@ def scenario_name(path, case_id):
     boundary = "QKV-out"
     rotary = attrs["rotary_dim"]
     cache = f"+ExpandCache{rotary // 2}to{rotary}" if is_compact(case_id) else f"+Cache{rotary}"
-    suffix_compute = "+Slice32+Cat" if rotary == 96 else ""
-    prefix_slice = "+Slice96" if rotary == 96 else ""
+    dim = case_geometry(case_id)[0][-1]
+    suffix_compute = f"+Slice{dim - rotary}+Cat" if rotary < dim else ""
+    prefix_slice = f"+Slice{rotary}" if rotary < dim else ""
     return f"Slice{cache}+RmsNorm(BF16){prefix_slice}+{rope}-RoPE(BF16){suffix_compute}{suffix}{layout}({boundary})"
 
 
@@ -49,7 +50,7 @@ def input_config(case_id):
         "qkv_dtype": "bfloat16",
         "head_counts": list(heads),
         "head_counts_type": "int[]",
-        "weight_shapes": [[128], [128]],
+        "weight_shapes": [[shape[-1]], [shape[-1]]],
         "weight_dtype": "bfloat16",
         "rope_shapes": [[1, 5672, 1, width], [1, 5672, 1, width]],
         "rope_dtype": "bfloat16",
@@ -102,18 +103,20 @@ def run_path(path, inputs, case_id, trace=None):
     for name, offset, count, weight in (("q", 0, heads[0], qw), ("k", heads[0], heads[1], kw)):
         sliced = packed.narrow(2, offset, count).clone(memory_format=torch.contiguous_format)
         norm, rstd = torch_npu.npu_rms_norm(sliced, weight, epsilon=attrs["eps"])
-        rope_input = norm.narrow(3, 0, rotary).clone(memory_format=torch.contiguous_format) if rotary < 128 else norm
+        rope_input = (
+            norm.narrow(3, 0, rotary).clone(memory_format=torch.contiguous_format) if rotary < norm.shape[-1] else norm
+        )
         rotated = torch_npu.npu_rotary_mul(rope_input, cos_full, sin_full, rotary_mode)
         tail = None
-        if rotary < 128:
-            tail = norm.narrow(3, rotary, 128 - rotary).clone(memory_format=torch.contiguous_format)
+        if rotary < norm.shape[-1]:
+            tail = norm.narrow(3, rotary, norm.shape[-1] - rotary).clone(memory_format=torch.contiguous_format)
         output = torch.cat((rotated, tail), dim=-1) if tail is not None else rotated
         if trace is not None:
             trace.append(
                 {
                     "branch": name,
                     "slice_offsets": [0, 0, offset, 0],
-                    "slice_sizes": [1, 5672, count, 128],
+                    "slice_sizes": list(sliced.shape),
                     "slice_op": "torch.narrow+clone(contiguous_format)",
                     "rms_op": "torch_npu.npu_rms_norm",
                     "rms_input": tensor_state(sliced),

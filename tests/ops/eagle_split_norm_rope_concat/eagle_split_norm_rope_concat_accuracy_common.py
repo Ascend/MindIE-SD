@@ -20,7 +20,7 @@ from tests.ops.eagle_split_norm_rope_concat.eagle_split_norm_rope_concat_cases i
 SEED = 20261017
 PROD_ATTRS = dict(norm_type=3, rope_type=1, rotary_dim=96, eps=1e-5, output_bnsd=False)
 
-# Q/K stay FP32 through RMSNorm and RoPE, then round once to the output dtype.
+# Select Q/K tolerances by the final output dtype for both intermediate precision modes.
 # Each row is (tolerance_dtype, atol, rtol, required_matched_ratio, absolute_floor).
 _QK_TOLERANCES = {
     torch.float16: ("FLOAT16", 2**-10, 2**-10, 0.99, 0.1),
@@ -76,7 +76,7 @@ def make_inputs(shape, heads, rotary_dim, dtype, device, distribution, seed=SEED
     )
 
 
-def log_inputs(inputs, rotary_dim=96, rope_type=1, eps=1e-5, output_bnsd=False, norm_type=3):
+def log_inputs(inputs, rotary_dim=96, rope_type=1, eps=1e-5, output_bnsd=False, norm_type=3, *, norm_out_fp32=False):
     names = ("qkv", "norm_query_weight", "norm_key_weight", "rope_cos", "rope_sin", "head_counts")
     for name, value in zip(names, inputs):
         if name == "head_counts":
@@ -91,7 +91,8 @@ def log_inputs(inputs, rotary_dim=96, rope_type=1, eps=1e-5, output_bnsd=False, 
         )
     print(
         f"heads={inputs[5]} layout={'SND' if inputs[0].ndim == 3 else 'BSND'} "
-        f"norm_type={norm_type} rotary_dim={rotary_dim} rope_type={rope_type} eps={eps} output_bnsd={output_bnsd}"
+        f"norm_type={norm_type} rotary_dim={rotary_dim} rope_type={rope_type} eps={eps} output_bnsd={output_bnsd} "
+        f"norm_out_fp32={norm_out_fp32}"
     )
 
 
@@ -99,7 +100,7 @@ def inputs_to_cpu(inputs):
     return tuple(value.cpu() if isinstance(value, torch.Tensor) else value for value in inputs)
 
 
-def golden(inputs, rotary_dim=96, rope_type=1, eps=1e-5, output_bnsd=False, norm_type=3):
+def golden(inputs, rotary_dim=96, rope_type=1, eps=1e-5, output_bnsd=False, norm_type=3, *, norm_out_fp32=False):
     """CPU small-shape simulation or NPU composition, on the inputs' current device."""
     packed, qw, kw, cos, sin, heads = inputs
     if norm_type not in (2, 3):
@@ -122,13 +123,20 @@ def golden(inputs, rotary_dim=96, rope_type=1, eps=1e-5, output_bnsd=False, norm
         raise ValueError("cache width must equal R or R/2")
     result = []
     for x, weight in ((q, qw), (k, kw)):
-        xf = x.float()
-        # Match the Vector Sqrt + Div path without intermediate low-precision rounding.
-        variance = (xf * xf).mean(dim=-1, keepdim=True)
-        inverse = torch.ones_like(variance) / torch.sqrt(variance + eps)
-        norm = xf * inverse
-        if norm_type == 3:
-            norm = norm * weight.float()
+        if x.device.type == "npu" and not norm_out_fp32:
+            import torch_npu
+
+            gamma = weight if norm_type == 3 else torch.ones(x.shape[-1], dtype=x.dtype, device=x.device)
+            norm = torch_npu.npu_rms_norm(x.contiguous(), gamma, epsilon=eps)[0].float()
+        else:
+            xf = x.float()
+            variance = (xf * xf).mean(dim=-1, keepdim=True) + eps
+            inverse = variance.double().rsqrt().float() if x.device.type == "cpu" else variance.rsqrt()
+            norm = xf * inverse
+            if norm_type == 3:
+                norm = norm * weight.float()
+            if not norm_out_fp32:
+                norm = norm.to(x.dtype).float()
         prefix = norm[..., :rotary_dim]
         if rope_type == 1:
             left, right = prefix.chunk(2, dim=-1)
@@ -190,7 +198,7 @@ def compare(actual, expected, *, large=False):
         )
         print(
             f"{name}: tolerance_dtype={tolerance_dtype} output_dtype={out.dtype} "
-            f"reason='FP32 RMSNorm and RoPE, final output rounds to {out.dtype}' "
+            f"reason='Q/K output rounds to {out.dtype}' "
             f"atol={atol} rtol={rtol} required_matched_ratio={required} absolute_floor={absolute_floor}"
         )
         print(

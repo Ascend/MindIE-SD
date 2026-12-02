@@ -31,6 +31,7 @@ from tests.ops.eagle_split_norm_rope_concat.eagle_split_norm_rope_concat_accurac
 from tests.ops.eagle_split_norm_rope_concat.eagle_split_norm_rope_concat_cases import (
     ASYMMETRIC_CASE,
     BASE_CASE_IDS,
+    SHORT_CASES,
     CASE_IDS,
     accuracy_distributions,
     case_attrs,
@@ -173,7 +174,7 @@ def main():
         type=int,
         nargs=4,
         metavar=("B", "S", "Htotal", "D"),
-        help="Actual BSND input shape (default: 1 5672 168 128); D must be 128",
+        help="Actual BSND input shape (default: 1 5672 168 128); D=64 selects R=48 on 910B/A3/950",
     )
     parser.add_argument(
         "--heads",
@@ -187,7 +188,7 @@ def main():
     parser.add_argument(
         "--cache-width", choices=("all", "full", "half"), default="all", help="cos/sin width: full=R, half=R/2"
     )
-    parser.add_argument("--rotary-dim", choices=("all", "96", "128"), default="all")
+    parser.add_argument("--rotary-dim", choices=("all", "48", "96", "128"), default="all")
     parser.add_argument("--output-layout", choices=("all", "bsnd", "bnsd"), default="all")
     parser.add_argument(
         "--output",
@@ -212,16 +213,20 @@ def main():
         parser.error("--device-id must be nonnegative")
     if any(value <= 0 or value > 2147483647 for value in (*args.shape, *args.heads)):
         parser.error("--shape and --heads values must be positive int32 integers")
-    if args.shape[3] != 128:
-        parser.error("--shape D must be 128")
+    if args.shape[3] not in (64, 128):
+        parser.error("--shape D must be 64 or 128")
     if math.prod(args.shape) > 2147483647:
         parser.error("--shape numel must not exceed 2147483647")
     if sum(args.heads) != args.shape[2]:
         parser.error("--heads must satisfy Q+K+V=Htotal")
-    candidates = CASE_IDS if not custom_geometry else BASE_CASE_IDS
+    candidates = (*BASE_CASE_IDS, ASYMMETRIC_CASE) if not custom_geometry else BASE_CASE_IDS
+    if args.shape[3] == 64:
+        candidates = SHORT_CASES
     if custom_geometry and (args.shape, args.heads) == case_geometry(ASYMMETRIC_CASE):
         candidates = (ASYMMETRIC_CASE,)
     if args.case is not None:
+        if custom_geometry and (args.case in SHORT_CASES) != (args.shape[3] == 64):
+            parser.error("--case and --shape D disagree")
         candidates = (args.case,)
     cases = tuple(
         case_id

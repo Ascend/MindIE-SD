@@ -48,7 +48,8 @@ inline bool ParseShape(const gert::Shape &packed, const gert::Shape &headShape, 
     info.seq = packed.GetDim(rank - 3);
     info.dim = packed.GetDim(rank - 1);
     info.rotaryDim = rotaryDim == 0 ? info.dim : rotaryDim;
-    if (info.dim != 128 || info.rotaryDim < 32 || info.rotaryDim > info.dim || info.rotaryDim % 32 != 0) {
+    if (!(info.dim == 64 && info.rotaryDim == 48) &&
+        (info.dim != 128 || info.rotaryDim < 32 || info.rotaryDim > info.dim || info.rotaryDim % 32 != 0)) {
         return false;
     }
     for (size_t i = 0; i < 3; ++i) {

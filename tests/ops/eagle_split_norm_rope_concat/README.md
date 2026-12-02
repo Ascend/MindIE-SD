@@ -24,6 +24,7 @@ query, key, value = torch.ops.mindiesd.eagle_split_norm_rope_concat(
 | `rotary_dim` | 参与 RoPE 的前缀长度 R，默认 `None` 表示完整 D；显式值须为 32 的倍数，32 ≤ R ≤ D |
 | `eps` | 转为 FP32 后仍为有限正数，默认 1e-5 |
 | `output_bnsd` | 默认 True，返回 BNSD，3D 输入时 B=1；False 保留 SND/BSND |
+| `norm_out_fp32` | 仅限关键字，默认 False。Q/K 的 RMSNorm 输出按 qkv.dtype 舍入后升回 FP32 做 RoPE。True 直接以 FP32 进入 RoPE |
 
 本算子的 `norm_type` 不含跳过归一化的模式，编号如下。除 2、3 外，当前实现均在接口、形状推导及 tiling 校验中拒绝。
 
@@ -39,17 +40,19 @@ query, key, value = torch.ops.mindiesd.eagle_split_norm_rope_concat(
 | 7 | RMS_NORM_AFFINE_ACROSS_HEADS | 否 |
 | 8 | L2_NORM | 否 |
 
-D 仅支持 128，其它值在接口和 Host 校验中报错；R 支持 32、64、96、128。不接受空 Tensor，每个浮点输入元素数不超过 INT32_MAX。输入不连续或尺寸不满足约束时直接报错，不做隐式 padding。
+D=128 支持 R=32、64、96、128。910B/A3 和 950 均支持 D=64、R=48。910B/A3 将相邻两个 token 成组搬入和写回。950 的 Q、K、V 分别按两个 token 分块，逐 token 计算，各自处理尾块。不接受空 Tensor，每个浮点输入元素数不超过 INT32_MAX。输入不连续或尺寸不满足约束时直接报错，不做隐式 padding。
 
-Q/K 分别在完整 D 上执行 FP32 RMSNorm，倒平方根使用 Sqrt + Div；norm_type=3 还在 FP32 下乘对应权重。归一化结果直接进入 FP32 RoPE，仅最终输出舍入到输入的 FP16 或 BF16。设 x 为一个 head 的输入，weight 在无权重模式下取 1，则归一化结果为：
+Q/K 分别在完整 D 上执行 FP32 RMSNorm。910B/A3 使用 Sqrt 和 Div 求倒平方根，950 使用 CANN RMSNorm 的 Newton–Raphson 修正。带权重模式在 FP32 中乘对应权重，无权重模式取权重为 1。每个 head 的 FP32 归一化结果为
 
 $$
-z_d=x_d\cdot\frac{1}{\sqrt{\frac{1}{128}\sum_{j=0}^{127}x_j^2+\varepsilon}}\cdot\mathrm{weight}_d.
+n_d=x_d\cdot\frac{1}{\sqrt{\frac{1}{128}\sum_{j=0}^{127}x_j^2+\varepsilon}}\cdot\mathrm{weight}_d.
 $$
+
+默认先将 $n_d$ 舍入到输入的 FP16 或 BF16，再升回 FP32，得到 RoPE 输入 $z_d$。传入 `norm_out_fp32=True` 时 $z_d=n_d$。
 
 前 R 维计算 $y_d=z_d\cdot\mathrm{cos}_d+\mathrm{rotate}(z)_d\cdot\mathrm{sin}_d$，其余维度取 $y_d=z_d$，最后整行转换为输出 dtype。HALF 的旋转项为前 R 维的前后半区交换并将前半区取负；INTERLEAVE 每对位置满足 $\mathrm{rotate}(z)_{2i}=-z_{2i+1}$、$\mathrm{rotate}(z)_{2i+1}=z_{2i}$。半宽 cache 在 UB 内展开：HALF 将整个半区重复两遍，INTERLEAVE 将每个元素相邻重复两遍；全宽 cache 按原值使用，不要求成对系数相同。V 按原始位模式复制，布局由 output_bnsd 决定。
 
-rotary_dim 省略时仍取 D=128，不从 cache 宽度推断。例如末维 64 的 cache 配默认 R 表示旋转 128 维，配显式 R=64 表示旋转 64 维。R=96 的半宽 cache 末维为 48，后 32 维仍只做 Norm。
+rotary_dim 省略时取输入 D，D=64 须显式指定 48。D=128 时，不从 cache 宽度推断。例如末维 64 的 cache 配默认 R 表示旋转 128 维，配显式 R=64 表示旋转 64 维。R=96 的半宽 cache 末维为 48，后 32 维仍只做 Norm。
 
 三个输出均连续、与输入同 dtype，头数分别为 Nq/Nk/Nv。GQA 不复制 KV 头。concat 指 RoPE 前缀和归一化尾部在特征轴上的拼接。
 
@@ -61,7 +64,7 @@ Host 注册、形状推导、tiling 和内核位于 `csrc/ops/eagle_split_norm_r
 
 CANN 层的 `norm_type`、`rope_type` 同样为必填属性，`output_bnsd` 默认 true。CANN 整数属性用 `rotary_dim=0` 表示未指定；PyTorch 接口用 `None` 表示未指定，并在调用 CANN 前解析为实际 D。PyTorch 显式传入 0 会报错。
 
-HALF 与 INTERLEAVE 的数学计算仍按单 token 的连续 head 分块，容量上限64。Host 按 `align_up(min(Hq,64),8)` 选择实际容量：56-head 场景分配56，55-head 分配56以满足 Brcb 的8行读取与对齐要求，57及以上仍使用64容量。输入双缓冲、FP32 x/tmp 和 reduction 按单 token 的该容量分配。Nk=Nv，V 与 K 保持相同任务归属和尾块；权重、Cos/Sin 语义和数学逻辑不变。
+HALF 与 INTERLEAVE 的数学计算仍按单 token 的连续 head 分块，容量上限64。Host 按 `align_up(min(Hq,64),8)` 选择实际容量：56-head 场景分配56，55-head 分配56以满足 Brcb 的8行读取与对齐要求，57及以上仍使用64容量。输入双缓冲、FP32 x/tmp 和 reduction 按单 token 的该容量分配。默认模式在归约结束后复用 tmp 暂存低精度 Norm 输出，两次 Cast 完成后 RoPE 继续使用 tmp。Nk=Nv，V 与 K 保持相同任务归属和尾块；权重、Cos/Sin 语义和数学逻辑不变。
 
 UB 足够时，同一 batch 的相邻两个 token 分到同一核。Q/K 使用两个独立输出队列，每个队列容纳一对 token，两个槽跨 Q/K 阶段轮换。56-head 下每槽 28 KiB，两槽共 56 KiB。原 64-head 单 token 双缓冲的输出区共 32 KiB。每对完成后提交一次 Store，各槽独立保留 Vector→MTE3 同步和 MTE3→Vector 复用保护。
 
@@ -98,6 +101,13 @@ python -m pip install --force-reinstall --no-deps "dist/本次生成的文件名
 
 ## Ascend 910C（Atlas A3）构建与选卡
 
+从仓根运行以下命令可验证 910B/A3 和 950 的双 token 路径。输入为 BF16、56/56/56 个头，使用 R=48 的 HALF RoPE，分别测试 BSND 和 BNSD 输出。将设备号替换为实际分配的编号，性能结果见运行目录的 `final_summary.txt`。
+
+```bash
+bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_prod_accuracy.sh --device-id 0 --mode accuracy --shape 1 5672 168 64 --heads 56 56 56 --rotary-dim 48
+bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_msprof_op.sh --device-id 0 --shape 1 5672 168 64 --path fused
+```
+
 在已加载 CANN 和 torch_npu 的环境中，从仓库根目录执行。A3 复用 910B 的 D=128 向量内核和运行时 UB 规划。56-head 客户场景走双 Token 写回，950 专属的独立 Head 场景只在 950 上运行。
 
 ```bash
@@ -118,7 +128,7 @@ bash "$suite/run_eagle_split_norm_rope_concat_msprof_op.sh" --device-id "$A3_LOG
 
 未设置 `ASCEND_RT_VISIBLE_DEVICES` 时，A3 入口用 CANN 查询进程序号对应的物理设备 ID，再用 `npu-smi info -t phyid-remap -p <物理设备 ID>` 查询 Chip Logic ID，并与 `npu-smi info -m` 的 NPU ID、Chip ID 核对。生产脚本据此将分配的 Chip Logic ID 反查为进程序号，再执行选卡。例如驱动号为 8、12 的两个 die，即使管理表调整行序，`--device-id 12` 仍绑定逻辑号 12。若无法核对唯一映射，入口报错。精度和 Event 计时可使用管理员已确认对应关系的可见性掩码，msprof 采集需修复无掩码环境的映射。[CANN 设备 ID 转换](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_2286.html) · [A3 驱动映射查询](https://www.hiascend.com/doc_center/source/zh/HDK/2610/A3/A3npu/npusmia3_0062.html)
 
-A3 大 shape 精度和压测可传多个已分配逻辑号（`--device-id ID1 ID2`），按完整场景并行。`accuracy.log` 的批次结论由父进程在所有设备结束后输出。只要一个分片失败，脚本就返回非零，并按设备、阶段、场景和输入分布列出失败或未完成的项。性能批次使用一个逻辑号，`device.json` 记录应用选中的设备。设置上述构建目标后，两个脚本均可用 `--dry-run` 离线预览 A3 的 8 个场景。
+A3 大 shape 精度和压测可传多个已分配逻辑号（`--device-id ID1 ID2`），按完整场景并行。`accuracy.log` 的批次结论由父进程在所有设备结束后输出。只要一个分片失败，脚本就返回非零，并按设备、阶段、场景和输入分布列出失败或未完成的项。性能批次使用一个逻辑号，`device.json` 记录应用选中的设备。设置上述构建目标后，可用 `--dry-run` 离线预览 A3 计划。默认精度计划有 8 个场景，性能计划有 10 个场景。
 
 ## 三层测试
 
@@ -139,7 +149,7 @@ Q/K/V 的 BSND 输出均为 `[1,5672,56,128]`，BNSD 为 `[1,56,5672,128]`。精
 
 950 另增加 `half-bsnd-asymmetric`：输入 `[1,5672,257,128]`、头数 `[1,128,128]`、BF16、HALF、BSND、全宽 W=R=96、norm_type=3、eps=1e-5、seed=20261017，精度与压测分别覆盖 normal 和 uniform。输出分别为 `[1,5672,1,128]`、`[1,5672,128,128]`、`[1,5672,128,128]`。生产精度与稳定性合计各 10 条（原八条 + 新 shape 的两种分布）；msprof op 仍对该 shape 使用 normal，性能记录数不变。910B 不选择此项。
 
-半宽专项用例覆盖四种 R、两种 RoPE、两种 dtype、两种 Norm、两种输出布局、SND/BSND、三种 cache rank 及 batch 共享/独立，并与显式展开的全宽调用逐位比较。Gather 边界、head tile 边界、流水及常驻 cache 复用、FP32 中间精度和默认 R 用例同时覆盖两种宽度；真实入口、FakeTensor/Meta 验证宽度约束，拒绝既不是 R 也不是 R/2 的宽度及 cos/sin 宽度不一致。
+半宽专项用例覆盖四种 R、两种 RoPE、两种 dtype、两种 Norm、两种输出布局、SND/BSND、三种 cache rank 及 batch 共享/独立，并与显式展开的全宽调用逐位比较。Gather 边界、head tile 边界、流水及常驻 cache 复用、Norm 输出精度和默认 R 用例同时覆盖两种宽度；真实入口、FakeTensor/Meta 验证宽度约束，拒绝既不是 R 也不是 R/2 的宽度及 cos/sin 宽度不一致。
 
 | 层级 | 入口 | 对照与判定 |
 | --- | --- | --- |
@@ -157,7 +167,7 @@ Q/K/V 的 BSND 输出均为 `[1,5672,56,128]`，BNSD 为 `[1,56,5672,128]`。精
 | INTERLEAVE R=96 边界 | 6 | head=15/16/17/63/64/65；交叉 dtype、布局、缓存宽度和分布；单独核对未旋转后缀 |
 | 流水复用 | 4 | S=1/81/129、head=56、GQA=[130,65,65]、MQA=[512,1,1]；两种 seed、同输入重复执行及 V 比特检查 |
 | 常驻 cache 复用 | 4 | 两种 RoPE × 两种宽度，交叉共享/独立 batch cache 与分布 |
-| 数值及接口默认语义 | 12 | FP32 连续计算 2、零输入 1、V 负零 2、后缀不旋转 2、默认 R/布局 2、无权重模式 3 |
+| 数值及接口默认语义 | 12 | Norm 输出精度切换 2、零输入 1、V 负零 2、后缀不旋转 2、默认 R/布局 2、无权重模式 3 |
 | 真实入口拒绝非法参数 | 30 | 通用负例 26、非法 D 2、非法 Norm 2 |
 | 缓存宽度接口 | 9 | Fake/Meta 合法宽度 4，真实/Fake/Meta 非法或不一致宽度 5 |
 | 其余接口 | 23 | 权重必填 2、schema 1、Fake 非法 D/eps 5、显式头数 4、默认 R 2、模式必填 2、Fake 非法 Norm/RoPE/头数 4、Meta 布局 2、符号维度 1 |
@@ -170,11 +180,11 @@ Q/K/V 的 BSND 输出均为 `[1,5672,56,128]`，BNSD 为 `[1,56,5672,128]`。精
 
 流水用例使用 S=1/81/129、R=32/64/96/128，覆盖双缓冲多轮复用、只有一个 head 的尾 tile、部分核没有 K/V 任务的 GQA，以及相邻调用更换输入数据；FP16/BF16、两种分布和输出布局均检查 Q/K 精度及 V 的逐位保持。
 
-910B 常驻 RoPE 复用用例使用 B=2、S=1、头数 [4096,1,1]（950 检查超限报错），检查同核多个 head tile、Q/K 切换以及共享和独立 batch cache。单次收窄回归用例令输入和权重为 1、eps=2、cos=1.375、sin=0，要求 Q/K 前缀等于 BF16(1.375/√3)=0.79296875，直接检查 FP32 norm 到 RoPE 的精度边界。
+910B 常驻 RoPE 复用用例使用 B=2、S=1、头数 [4096,1,1]（950 检查超限报错），检查同核多个 head tile、Q/K 切换以及共享和独立 batch cache。精度切换回归令输入和权重为 1、eps=2、cos=1.375、sin=0。BF16 默认模式的 Q/K 前缀为 0.796875，传入 `norm_out_fp32=True` 后为 0.79296875。
 
 负零用例先确认输入 V 的 BF16 位模式为 `0x8000`，再在 CPU 上将输出按 int16 视图逐位比较，同时检查 shape、dtype 和连续性。精度检查保留最大误差坐标、实际值、参考值和失败指标，便于复现对应测试点。
 
-Q/K 的约定数值路径全程 FP32 计算，仅最终输出舍入到输入 dtype，分别按下表取整套混合容差参数。内部 FP32 计算及指标统计使用的 dtype 不改变验收档位；V 只做复制和布局变换，始终要求位模式精确一致。
+Q/K 的 golden 按所选模式处理 Norm 后的舍入，两种模式均按最终输出 dtype 选取下表的混合容差参数。内部 FP32 计算及指标统计使用的 dtype 不改变验收档位；V 只做复制和布局变换，始终要求位模式精确一致。
 
 | Q/K 实际输出 dtype | 验收精度档位 | atol | rtol | 最低匹配率 | 最大误差兜底值 |
 | --- | --- | --- | --- | --- | --- |
@@ -224,7 +234,7 @@ bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_pro
 bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_prod_accuracy.sh --device-id "${ALLOCATED_LOGICAL_ID:?set allocated logical device ID}" --mode stress --stress-runs 2000
 ```
 
-精度 Python 入口接受相同的 shape、heads 和四个语义选择参数；`--dry-run` 由 shell 提供，不启动 Python/NPU、不创建输出目录。自定义 shape 用于真实输入和输出契约，要求各维为正 int32、输入总元素数不超过 2147483647、D=128、Q+K+V=Htotal；950 每路 Head 在 1～128 内，910B/910C 要求 K=V、Q 能被 K 整除。当前大 shape 精度固定 BF16、norm_type=3、eps=1e-5；R 按代表场景取 96 或 128，cos/sin 为 `[B,S,1,R]`（full）或 `[B,S,1,R/2]`（half）。R=32/64 及 FP16 由小 shape 覆盖；小 shape 已包含 R=128 的两种 RoPE 半宽/全宽逐位等价与默认 R 回归。自定义 shape 与 heads 须匹配。shell 须同时传入两者；直接 Python 对 257-head 的生产 shape 默认使用 [1,128,128]。一般自定义 shape 运行原八个组合，精确选择新增 shape/heads 时运行该场景的 normal 和 uniform 两条用例。选择项只过滤表内代表配置，未匹配时报错，不自动补齐未列组合。`--stress-runs` 必须为正整数；`--help` 查看参数。精度与压测默认在脚本所属仓库创建 `log/eagle_split_norm_rope_concat/accuracy_YYYYMMDD_HHMMSS/`，实时输出同时保存为该批次的 `accuracy.log`；`--output DIR` 可指定空目录。同秒批次重名时拒绝覆盖，可稍后重试或指定新目录，不依赖启动目录。压测遵循本算子的逐位确定性要求，任意一位变化即失败，同时报告轮次、分布、输出、差异数量、最大绝对/相对误差和差异位置。异常输出与基线保存到本次批次的 `stress-*/mismatch.pt`。直接运行 Python 精度入口时，`--output` 指定失败张量目录，未指定则使用同样的时间戳默认路径。只跑压测通过仅表示重复执行稳定，不表示已通过 golden 精度验收。
+精度 Python 入口接受相同的 shape、heads 和四个语义选择参数；`--dry-run` 由 shell 提供，不启动 Python/NPU、不创建输出目录。自定义 shape 用于真实输入和输出契约，要求各维为正 int32、输入总元素数不超过 2147483647、D 为 128 或 64、Q+K+V=Htotal；950 每路 Head 在 1～128 内，910B/910C 要求 K=V、Q 能被 K 整除。当前大 shape 精度固定 BF16、norm_type=3、eps=1e-5；R 按代表场景取 96 或 128，cos/sin 为 `[B,S,1,R]`（full）或 `[B,S,1,R/2]`（half）。R=32/64 及 FP16 由小 shape 覆盖；小 shape 已包含 R=128 的两种 RoPE 半宽/全宽逐位等价与默认 R 回归。自定义 shape 与 heads 须匹配。shell 须同时传入两者；直接 Python 对 257-head 的生产 shape 默认使用 [1,128,128]。一般自定义 shape 运行原八个组合，精确选择新增 shape/heads 时运行该场景的 normal 和 uniform 两条用例。选择项只过滤表内代表配置，未匹配时报错，不自动补齐未列组合。`--stress-runs` 必须为正整数；`--help` 查看参数。精度与压测默认在脚本所属仓库创建 `log/eagle_split_norm_rope_concat/accuracy_YYYYMMDD_HHMMSS/`，实时输出同时保存为该批次的 `accuracy.log`；`--output DIR` 可指定空目录。同秒批次重名时拒绝覆盖，可稍后重试或指定新目录，不依赖启动目录。压测遵循本算子的逐位确定性要求，任意一位变化即失败，同时报告轮次、分布、输出、差异数量、最大绝对/相对误差和差异位置。异常输出与基线保存到本次批次的 `stress-*/mismatch.pt`。直接运行 Python 精度入口时，`--output` 指定失败张量目录，未指定则使用同样的时间戳默认路径。只跑压测通过仅表示重复执行稳定，不表示已通过 golden 精度验收。
 
 某个测试失败时，该设备的分片停止，其余分片继续。日志末尾汇总每项结果和整个批次的结论。默认 950 模式为 10 项精度与 10 项压测，910B/910C 为 8+8 项。以下是两个 A3 设备并行时的部分汇总行：
 
@@ -242,7 +252,9 @@ python -m pytest --test-mode=NPU tests/ops/eagle_split_norm_rope_concat/test_eag
 
 ## 生产性能采集
 
-性能入口为 `run_eagle_split_norm_rope_concat_msprof_op.sh`，默认运行 fused 与 composed 两条路径。950 使用九组输入配置，两条路径均为每组独立采集 3 轮，各 27 条记录，完整默认计划共 54 次采集；910B 使用原八组，两条路径均为每组 20 轮，各 160 条记录，共 320 次采集。所有性能输入为 normal，默认 seed=20261017。
+性能入口为 `run_eagle_split_norm_rope_concat_msprof_op.sh`。默认对每个场景分别采集融合算子 Norm 输出舍入到 BF16（`fused-bf16`）、保留 FP32（`fused-fp32`）以及一组 BF16 组合算子基线（`composed`）。`--path fused` 采集两种融合模式；单独传 `--no-norm-out-fp32` 或 `--norm-out-fp32` 可分别只采集 BF16 或 FP32 模式。各模式使用相同的 normal 输入分布和默认种子 20261017。
+
+910B、A3 和 950 均包含 D=64 的 `half-bnsd-r48` 和 `half-bsnd-r48`。默认全量采集时，950 的 11 个场景各测 3 种配置，每种 3 轮，共 99 次。910B 和 A3 各有 10 个场景，每种配置分别测 20 轮和 2 轮，共 600 次和 60 次。
 
 调用 `msprof op`（fused）或 `msprof`（composed）前，launcher 检查 `ASCEND_RT_VISIBLE_DEVICES`。设置了该变量时采集入口报错退出。请在可直接寻址已分配目标卡或 die 的环境中采集；仅有掩码环境时，可运行 `--path composed --no-msprof` 测量完整调用的 Event 耗时。[CANN 9.1 环境变量说明](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/maintenref/envvar/envref_07_0028.html)
 
@@ -255,7 +267,7 @@ python -m pytest --test-mode=NPU tests/ops/eagle_split_norm_rope_concat/test_eag
 bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_msprof_op.sh \
   --device-id 3
 
-# 950 仅新增的 [1,128,128]-head 融合场景，共 3 条记录
+# 950 仅新增的 [1,128,128]-head 融合场景，两种精度各 3 轮，共 6 条记录
 bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_msprof_op.sh \
   --device-id 3 --path fused --shape 1 5672 257 128
 
@@ -263,13 +275,13 @@ bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_msp
 bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_msprof_op.sh \
   --device-id 3 --shape 1 5672 168 128
 
-# 无卡预览：分别显示 910B 和 950 的场景、路径、轮数与总采集数
+# 无卡预览：分别显示 910B、A3 和 950 的场景、路径、轮数与总采集数
 bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_msprof_op.sh --dry-run
 ```
 
-组合路径使用完整 QKV Slice/RmsNorm/RoPE/Concat 小算子链作为性能参照，按每个场景的实际 Q/K/V 头数切片。每组默认独立采集轮数为 950 上 3 轮、910B 上 20 轮；每轮包含 5 次进程内预热、默认 10 个 Event 样本，取该轮最小值。`--no-msprof` 仅适用于显式选择 composed 的运行。它在算子间传递 BF16、Norm 后会舍入，不能替代 FP32 Norm → FP32 RoPE → 最终收窄的精度 golden。半宽展开、V 切片及 BNSD 转置均包含在完整调用内。融合与拼接使用相同 CPU 造数、seed 和输入规格；两类计时分别报告，不把各 kernel 时间相加当作完整调用耗时。
+组合路径使用完整 QKV Slice/RmsNorm/RoPE/Concat 小算子链作为性能参照，按每个场景的实际 Q/K/V 头数切片。每组默认独立采集轮数为 950 上 3 轮、910B 上 20 轮；每轮包含 5 次进程内预热、默认 10 个 Event 样本，取该轮最小值。`--no-msprof` 仅适用于显式选择 composed 的运行。组合路径在算子间传递 BF16，与融合算子默认模式的 Norm 输出 dtype 一致。半宽展开、V 切片及 BNSD 转置均包含在完整调用内。融合与拼接使用相同 CPU 造数、seed 和输入规格；两类计时分别报告，不把各 kernel 时间相加当作完整调用耗时。
 
-`--output DIR` 要求空目录；默认在仓内 `log/eagle_split_norm_rope_concat/perf_时间戳/` 写入记录。汇总只读取本次所选场景与路径，保留逐条 Task Duration 或 Event 样本和对应数据目录。`--shape` 接受上述两种生产 shape，`--rope-type`、`--cache-width`、`--output-layout`、`--rotary-dim` 继续按交集选择。直接 profile Python 使用 `--case half-bsnd-asymmetric` 或 `--shape 1 5672 257 128` 可选择新增场景。
+`--output DIR` 要求空目录；默认在仓内 `log/eagle_split_norm_rope_concat/perf_时间戳/` 写入记录。汇总只读取本次所选场景与路径，保留逐条 Task Duration 或 Event 样本和对应数据目录。`--shape` 接受上述三种生产 shape，`--rope-type`、`--cache-width`、`--output-layout`、`--rotary-dim` 继续按交集选择。直接 profile Python 使用 `--case half-bsnd-asymmetric` 或 `--shape 1 5672 257 128` 可选择新增场景。
 
 生产 Python 入口及 helper 使用完整测试包路径。独立运行时从仓根使用模块方式，例如 `python -m tests.ops.eagle_split_norm_rope_concat.check_eagle_split_norm_rope_concat_prod_accuracy --help`。两个 shell 入口可从仓外启动，由脚本定位仓根；msprof op 的独立文件入口由启动器将仓根加入 PYTHONPATH。手动进行仿真并直接传入 profile 文件时，也须从仓根设置 `PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"`，不添加算子子目录。
 
@@ -298,7 +310,7 @@ RoPE 有两个独立 VECIN 缓存槽，cos、sin 在各槽中分别连续。每�
 
 输出仍按三个独立单槽队列 1→2→3→1 轮转，每次 Q/K 子任务占一槽。三路 Tile 不同时，Q/K 任务数量可能不同；某一路耗尽后继续处理另一路，不强行补齐或统一 Tile。V 使用自己的 Tv 和 Hv，沿用 BSND 多段搬入或 BNSD 按 token 搬入布局变换，以及 MTE2→MTE3 的绑定队列。K 轮先预取首个 V Tile，再计算并提交 K 写回，随后提交 V；当 V Tile 更小时，继续搬运本轮 K 已推进范围内的其余 V Tile。V 单槽重用仍等待 MTE3。
 
-小 shape 和接口测试共用 `test_eagle_split_norm_rope_concat.py` 一个 pytest 入口，共 **215 项**。在原有 175 项基础上，910B 增加 40 项成对输出轮转回归，将 8 组参数与序列长度 1、2、3、128、129 组合。覆盖 56-head、55-head 对齐、57-head 回退、GQA/MQA、R=32/64/96/128、batch 内双 token 与尾组、共享和独立 batch 系数、重复调用及 V 位模式。910B 生产精度沿用八个大 shape 场景。
+小 shape 和接口测试共用 `test_eagle_split_norm_rope_concat.py` 一个 pytest 入口，共 **216 项**。950 有一项倒平方根舍入边界回归，用同一组 Q/K 输入与 CANN RMSNorm 单算子逐位比对，覆盖四头主循环和尾头。910B 的 40 项成对输出轮转回归将 8 组参数与序列长度 1、2、3、128、129 组合。覆盖 56-head、55-head 对齐、57-head 回退、GQA/MQA、R=32/64/96/128、batch 内双 token 与尾组、共享和独立 batch 系数、重复调用及 V 位模式。910B 生产精度沿用八个大 shape 场景。
 
 950 流水场景使用 [1,128,128] 和 [128,65,43]，检查不对称 Tile、系数更换和 V 位模式。共用用例中的 130/512/4096-head 配置在 910B 做数值检查，在 950 检查超限错误。HALF/INTERLEAVE、BSND/BNSD、Full/Compact 均覆盖 R=32/64/96/128，并检查 Q/K 混合容差、cosine、模长比及 V 位模式。
 

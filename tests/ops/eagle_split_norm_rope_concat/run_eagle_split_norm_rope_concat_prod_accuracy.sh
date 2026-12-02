@@ -20,11 +20,11 @@ OUTPUT_DIR=""
 usage() {
     echo "Usage: $0 [--device-id ID [ID ...]] [--mode all|accuracy|stress] [--stress-runs N] [--output DIR]"
     echo "  A3 IDs are allocated Chip Logic IDs; each resolves to an NPU ID and Chip ID."
-    echo "  --shape B S Htotal D       Actual BSND input (default: 1 5672 168 128; D=128 only)"
+    echo "  --shape B S Htotal D       Actual BSND input (default: 1 5672 168 128; D=64 selects R=48 on 910B/A3/950)"
     echo "  --heads Q K V             Head counts (default: 56 56 56; sum=Htotal; Ascend950 each branch 1..128)"
     echo "  --rope-type all|half|interleave   (default: all)"
     echo "  --cache-width all|full|half       cos/sin width full=R, half=R/2 (default: all)"
-    echo "  --rotary-dim all|96|128          (default: all; ten input cases on Ascend950)"
+    echo "  --rotary-dim all|48|96|128          (default: all; ten input cases on Ascend950)"
     echo "  --output-layout all|bsnd|bnsd     (default: all)"
     echo "  --dry-run                 Validate and print selected scenarios without Python/NPU or output files"
     echo "Fixed precision configuration: BF16, affine RMSNorm (norm_type=3), eps=1e-5."
@@ -79,7 +79,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "${MODE}" =~ ^(all|accuracy|stress)$ ]] || { echo "Invalid mode: ${MODE}" >&2; exit 1; }
 [[ "${STRESS_RUNS}" =~ ^[1-9][0-9]*$ ]] || { echo "Stress runs must be a positive integer" >&2; exit 1; }
-[[ "$ROTARY_DIM" =~ ^(all|96|128)$ ]] || { echo "Invalid --rotary-dim: $ROTARY_DIM" >&2; exit 1; }
+[[ "$ROTARY_DIM" =~ ^(all|48|96|128)$ ]] || { echo "Invalid --rotary-dim: $ROTARY_DIM" >&2; exit 1; }
 [[ "$ROPE_TYPE" =~ ^(all|half|interleave)$ ]] || { echo "Invalid --rope-type: $ROPE_TYPE" >&2; exit 1; }
 [[ "$CACHE_WIDTH" =~ ^(all|full|half)$ ]] || { echo "Invalid --cache-width: $CACHE_WIDTH" >&2; exit 1; }
 [[ "$OUTPUT_LAYOUT" =~ ^(all|bsnd|bnsd)$ ]] || { echo "Invalid --output-layout: $OUTPUT_LAYOUT" >&2; exit 1; }
@@ -88,7 +88,7 @@ for value in "${SHAPE[@]}" "${HEADS[@]}"; do
         echo "--shape and --heads values must be positive int32 integers" >&2; exit 1;
     }
 done
-[[ "${SHAPE[3]}" == 128 ]] || { echo "--shape D must be 128" >&2; exit 1; }
+[[ "${SHAPE[3]}" == 128 || "${SHAPE[3]}" == 64 ]] || { echo "--shape D must be 64 or 128" >&2; exit 1; }
 numel=1
 for value in "${SHAPE[@]}"; do
     (( numel <= 2147483647 / value )) || { echo "--shape numel must not exceed 2147483647" >&2; exit 1; }
@@ -98,7 +98,9 @@ done
     echo "--heads must satisfy Q+K+V=Htotal" >&2; exit 1;
 }
 CASES=()
-for scenario in half-bsnd half-bnsd-r128 interleave-bsnd-r128 interleave-bnsd half-bsnd-compact-r128 half-bnsd-compact interleave-bsnd-compact interleave-bnsd-compact-r128 half-bsnd-asymmetric; do
+for scenario in half-bsnd half-bnsd-r128 interleave-bsnd-r128 interleave-bnsd half-bsnd-compact-r128 half-bnsd-compact interleave-bsnd-compact interleave-bnsd-compact-r128 half-bsnd-asymmetric half-bnsd-r48 half-bsnd-r48; do
+    if [[ "${SHAPE[3]}" == 64 ]]; then [[ "$scenario" == *-r48 ]] || continue
+    else [[ "$scenario" != *-r48 ]] || continue; fi
     if ((CUSTOM_GEOMETRY)); then
         if [[ "${SHAPE[*]}" == '1 5672 257 128' && "${HEADS[*]}" == '1 128 128' ]]; then
             [[ "$scenario" == half-bsnd-asymmetric ]] || continue
@@ -113,6 +115,7 @@ for scenario in half-bsnd half-bnsd-r128 interleave-bsnd-r128 interleave-bnsd ha
     [[ "$CACHE_WIDTH" == all || "$CACHE_WIDTH" == "$width" ]] || continue
     [[ "$OUTPUT_LAYOUT" == all || "$OUTPUT_LAYOUT" == "$layout" ]] || continue
     rotary=96; [[ "$scenario" != *-r128 ]] || rotary=128
+    [[ "$scenario" != *-r48 ]] || rotary=48
     [[ "$ROTARY_DIM" == all || "$ROTARY_DIM" == "$rotary" ]] || continue
     CASES+=("$scenario")
 done
@@ -150,6 +153,7 @@ if (( DRY_RUN )); then
         rope="${scenario%%-*}"
         layout="${scenario#*-}"; layout="${layout%%-*}"
         rotary=96; [[ "$scenario" != *-r128 ]] || rotary=128
+        [[ "$scenario" != *-r48 ]] || rotary=48
         width=$rotary; [[ "$scenario" != *-compact* ]] || width=$((rotary / 2))
         case_shape="${SHAPE[*]}"; case_heads="${HEADS[*]}"
         if ((!CUSTOM_GEOMETRY)) && [[ "$scenario" == half-bsnd-asymmetric ]]; then case_shape='1 5672 257 128'; case_heads='1 128 128'; fi
@@ -213,6 +217,7 @@ run_shard() {
         layout="${scenario#*-}"; layout="${layout%%-*}"
         width=full; [[ "$scenario" != *-compact* ]] || width=half
         rotary=96; [[ "$scenario" != *-r128 ]] || rotary=128
+        [[ "$scenario" != *-r48 ]] || rotary=48
         case_shape=("${SHAPE[@]}"); case_heads=("${HEADS[@]}")
         if ((!CUSTOM_GEOMETRY)) && [[ "$scenario" == half-bsnd-asymmetric ]]; then
             case_shape=(1 5672 257 128); case_heads=(1 128 128)

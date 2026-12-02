@@ -20,15 +20,18 @@
 using namespace AscendC;
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-template <typename T> using EagleSplitNormRopeConcatKernel = eagle_snrc::EagleSplitNormRopeConcatAscend950<T>;
+template <typename T, bool normOutFp32, uint32_t groupSize = 1>
+using EagleSplitNormRopeConcatKernel =
+    eagle_snrc::EagleSplitNormRopeConcatAscend950<T, normOutFp32, groupSize == 1 ? 128 : 64>;
 #else
-template <typename T> using EagleSplitNormRopeConcatKernel = eagle_snrc::EagleSplitNormRopeConcatHead128<T>;
+template <typename T, bool normOutFp32, uint32_t groupSize = 1>
+using EagleSplitNormRopeConcatKernel = eagle_snrc::EagleSplitNormRopeConcatHead128<T, normOutFp32, groupSize>;
 #endif
 
-template <typename T>
+template <typename T, bool normOutFp32, uint32_t groupSize = 1>
 __aicore__ inline void RunEagle(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos, GM_ADDR sin, GM_ADDR query,
     GM_ADDR key, GM_ADDR value, const EagleSplitNormRopeConcatTilingData &data) {
-    EagleSplitNormRopeConcatKernel<T> op;
+    EagleSplitNormRopeConcatKernel<T, normOutFp32, groupSize> op;
     op.Init(qkv, qw, kw, cos, sin, query, key, value, data);
     op.Process();
 }
@@ -39,8 +42,24 @@ extern "C" __global__ __aicore__ void eagle_split_norm_rope_concat(GM_ADDR qkv, 
     GET_TILING_DATA(data, tiling);
     // head_counts is value-dependent host metadata; its values are carried in tiling.
     if (TILING_KEY_IS(11)) {
-        RunEagle<half>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+        RunEagle<half, true>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
     } else if (TILING_KEY_IS(12)) {
-        RunEagle<bfloat16_t>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+        RunEagle<bfloat16_t, true>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+    } else if (TILING_KEY_IS(21)) {
+        RunEagle<half, false>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+    } else if (TILING_KEY_IS(22)) {
+        RunEagle<bfloat16_t, false>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+    } else if (TILING_KEY_IS(111)) {
+        RunEagle<half, true, 2>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+    } else if (TILING_KEY_IS(112)) {
+        RunEagle<bfloat16_t, true, 2>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+    } else if (TILING_KEY_IS(121)) {
+        RunEagle<half, false, 2>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
+    } else if (TILING_KEY_IS(122)) {
+        RunEagle<bfloat16_t, false, 2>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);
     }
 }

@@ -44,6 +44,16 @@ def device_fixture():
     return selected
 
 
+@pytest.mark.parametrize("dtype,rope,compact", [(torch.float16, 0, True), (torch.bfloat16, 1, False)])
+@pytest.mark.parametrize("sequence", [7, 8])
+def test_head64_token_groups(device, supported_soc, dtype, rope, compact, sequence):
+    heads = (80, 20, 20) if sequence == 8 else (64, 16, 16)
+    inputs = make_inputs((2, sequence, sum(heads), 64), heads, 48, dtype, device, "normal", compact=compact)
+    attrs = dict(rotary_dim=48, rope_type=rope, output_bnsd=sequence == 7, norm_out_fp32=sequence == 8)
+    actual = call_dut(inputs, **attrs)
+    compare(tuple(t.cpu() for t in actual), golden(inputs_to_cpu(inputs), **attrs))
+
+
 @pytest.fixture(scope="module", name="device_950")
 def device_950_fixture(device):
     family = require_support("eagle_split_norm_rope_concat")
@@ -240,29 +250,31 @@ def test_interleave_r96_gather_boundaries(device, distribution, dtype, heads, ou
 
 
 @pytest.mark.parametrize(
-    "rope_type,norm_type,compact",
+    "rope_type,norm_type,compact,dtype,rounded,direct",
     [
-        (0, 2, True),
-        (1, 3, False),
+        (0, 2, True, torch.float16, 0.79345703125, 0.7939453125),
+        (1, 3, False, torch.bfloat16, 0.796875, 0.79296875),
     ],
 )
 @pytest.mark.usefixtures("supported_soc")
-def test_fp32_norm_flows_directly_into_rope(device, rope_type, norm_type, compact):
-    inputs = make_inputs((1, 6, 128), (2, 2, 2), 96, torch.bfloat16, device, "uniform", compact=compact)
+def test_norm_output_precision(device, rope_type, norm_type, compact, dtype, rounded, direct):
+    inputs = make_inputs((1, 6, 128), (2, 2, 2), 96, dtype, device, "uniform", compact=compact)
     inputs[0].fill_(1)
     inputs[1].fill_(1)
     inputs[2].fill_(1)
     inputs[3].fill_(1.375)
     inputs[4].zero_()
-    attrs = dict(rope_type=rope_type, norm_type=norm_type, rotary_dim=96, eps=2.0)
-    actual = tuple(x.cpu() for x in call_dut(inputs, **attrs))
-    expected = golden(inputs_to_cpu(inputs), **attrs)
-    compare(actual, expected)
-    # BF16(1.375 / sqrt(3)) = 0.79296875; rounding norm first produces 0.796875.
-    for output in actual[:2]:
-        assert torch.equal(output[..., :96], torch.full_like(output[..., :96], 0.79296875)), (
-            "RMSNorm must remain FP32 until after RoPE"
-        )
+    # Pass every legacy positional argument, including output_bnsd.
+    op = torch.ops.mindiesd.eagle_split_norm_rope_concat
+    args = (*inputs, norm_type, rope_type, 96, 2.0, False)
+    for options, expected in (({}, rounded), ({"norm_out_fp32": False}, rounded), ({"norm_out_fp32": True}, direct)):
+        query, key, value = op(*args, **options)
+        for output in (query, key):
+            prefix = output[..., :96]
+            assert torch.equal(prefix, torch.full_like(prefix, expected))
+        assert torch.equal(value, inputs[0][:, -2:])
+    with pytest.raises((RuntimeError, TypeError)):
+        op(*args, True)
 
 
 @pytest.mark.parametrize(
@@ -566,10 +578,12 @@ def test_dispatcher_contract(registered_op):
         "rotary_dim",
         "eps",
         "output_bnsd",
+        "norm_out_fp32",
     ]
+    assert [arg.kwarg_only for arg in schema.arguments] == [False] * 11 + [True]
     assert not schema.arguments[6].has_default_value()
     assert not schema.arguments[7].has_default_value()
-    assert [arg.default_value for arg in schema.arguments[8:]] == [None, 1e-5, True]
+    assert [arg.default_value for arg in schema.arguments[8:]] == [None, 1e-5, True, False]
     assert len(schema.returns) == 3
     assert str(schema.arguments[5].type) == "List[int]"
     assert torch.Tag.dynamic_output_shape not in registered_op.tags
@@ -748,7 +762,7 @@ def test_fake_rejects_invalid_heads(device, registered_op, heads, message):
 def test_meta_output_shapes(registered_op, output_bnsd):
     qkv = torch.empty((2, 17, 12, 128), dtype=torch.bfloat16, device="meta")
     cache = torch.empty((17, 128), dtype=qkv.dtype, device="meta")
-    outputs = registered_op(qkv, None, None, cache, cache, [8, 2, 2], norm_type=2, rope_type=1, output_bnsd=output_bnsd)
+    outputs = registered_op(qkv, None, None, cache, cache, [8, 2, 2], 2, 1, None, 1e-5, output_bnsd, norm_out_fp32=True)
     for output, heads in zip(outputs, (8, 2, 2)):
         assert output.shape == ((2, heads, 17, 128) if output_bnsd else (2, 17, heads, 128))
         assert output.device.type == "meta"
@@ -922,10 +936,33 @@ def test_950_fp32_norm_then_one_final_rounding(device_950, rope_type, output_bns
         norm_type=3,
         output_bnsd=output_bnsd,
         eps=2.0,
+        norm_out_fp32=True,
     )
     for output in actual[:2]:
         assert torch.equal(output[..., :96], torch.full_like(output[..., :96], 0.79296875))
         assert torch.equal(output[..., 96:], torch.full_like(output[..., 96:], 0.578125))
+
+
+def test_950_rstd_at_bf16_rounding_boundary(device_950):
+    import torch_npu
+
+    # Each 64-lane half is constant so the FP32 sum of squares is exact.
+    inputs = _probe_inputs(torch.bfloat16, heads=(5, 5, 1))
+    inputs[0][..., :64] = 135 / 8192
+    inputs[0][..., 64:] = -201 / 8192
+    inputs[1].fill_(135 / 128)
+    inputs[2].fill_(135 / 128)
+    inputs[3].fill_(1)
+    inputs[4].zero_()
+    packed, qw, kw, cos, sin, heads = _to_device(inputs, device_950)
+    q, k, v = packed.split(heads, dim=2)
+    refs = [torch_npu.npu_rms_norm(x.contiguous(), w, epsilon=1e-5)[0] for x, w in ((q, qw), (k, kw))]
+    # Plain 1/sqrt on 950 gives 0.82421875 in the first half of every head.
+    assert refs[0][0, 0, 0, 0].item() == 0.8203125
+    for keep_fp32 in (False, True):
+        actual = call_dut((packed, qw, kw, cos, sin, heads), norm_out_fp32=keep_fp32)
+        for out, ref in zip(actual, (*refs, v)):
+            assert torch.equal(out, ref)
 
 
 @pytest.mark.parametrize(

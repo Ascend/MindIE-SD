@@ -23,24 +23,29 @@ namespace V = AscendC::Reg;
 
 constexpr uint32_t DIM = 128;
 constexpr uint32_t LANES = 64;
+constexpr V::CastTrait widen = {V::RegLayout::ZERO, V::SatMode::UNKNOWN, V::MaskMergeMode::ZEROING, RoundMode::UNKNOWN};
+constexpr V::CastTrait narrow = {
+    V::RegLayout::ZERO, V::SatMode::NO_SAT, V::MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
 
 // DIST_UNPACK_B16 places 64 consecutive b16 elements in the low halves of
 // 64 b32 lanes. ZERO selects these halves; it does NOT mean the lower 64
 // elements of a normally loaded b16 register. Use this mapping for x, w, c, s.
 template <typename T> __simd_callee__ inline void Load64(V::RegTensor<float> &dst, __ubuf__ T *src, V::MaskReg &mask) {
-    static constexpr V::CastTrait widen = {
-        V::RegLayout::ZERO, V::SatMode::UNKNOWN, V::MaskMergeMode::ZEROING, RoundMode::UNKNOWN};
     V::RegTensor<T> packed;
     V::LoadAlign<T, V::LoadDist::DIST_UNPACK_B16>(packed, src);
     V::Cast<float, T, widen>(dst, packed, mask);
 }
 
 template <typename T> __simd_callee__ inline void Store64(__ubuf__ T *dst, V::RegTensor<float> &src, V::MaskReg &mask) {
-    static constexpr V::CastTrait narrow = {
-        V::RegLayout::ZERO, V::SatMode::NO_SAT, V::MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
     V::RegTensor<T> packed;
     V::Cast<T, float, narrow>(packed, src, mask);
     V::StoreAlign<T, V::StoreDist::DIST_PACK_B32>(dst, packed, mask);
+}
+
+template <typename T> __simd_callee__ inline void RoundNorm(V::RegTensor<float> &value, V::MaskReg &all) {
+    V::RegTensor<T> rounded;
+    V::Cast<T, float, narrow>(rounded, value, all);
+    V::Cast<float, T, widen>(value, rounded, all);
 }
 
 // The index is an ELEMENT index in [0,127]. Gather itself only addresses one
