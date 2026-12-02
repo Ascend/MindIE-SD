@@ -32,6 +32,7 @@
 #include "eagle_rms_norm_indexed_scale_shift.h"
 #include "norm_rope_concat.h"
 #include "eagle_split_norm_rope_concat.h"
+#include "h3_vae_qkv_norm_rope.h"
 #include "eagle_ffn_linear.h"
 #include "eagle_hadamard_quant.h"
 #include "eagle_quant_batch_matmul_swiglu.h"
@@ -173,6 +174,8 @@ TORCH_LIBRARY(mindiesd, m) {
         "int[] head_counts, int norm_type, int rope_type, int? rotary_dim=None, float eps=1e-5, bool output_bnsd=True, "
         "*, bool norm_out_fp32=False) "
         "-> (Tensor, Tensor, Tensor)");
+    m.def("h3_vae_qkv_norm_rope(Tensor qkv, Tensor cos, Tensor sin, float eps=1e-5, bool copy_value=True) "
+          "-> Tensor");
     m.def("norm_rope_concat(Tensor query, Tensor key, Tensor value, \
         Tensor? encoder_query=None, Tensor? encoder_key=None, Tensor? encoder_value=None, \
         Tensor? norm_query_weight=None, Tensor? norm_query_bias=None, \
@@ -214,6 +217,7 @@ TORCH_LIBRARY_IMPL(mindiesd, PrivateUse1, m) {
     m.impl("sigmoid_mul_dynamic_mx_quant", &sigmoid_mul_dynamic_mx_quant_impl_npu);
     m.impl("norm_rope_concat", &norm_rope_concat_mindie_sd_impl_npu);
     m.impl("eagle_split_norm_rope_concat", &eagle_split_norm_rope_concat_impl_npu);
+    m.impl("h3_vae_qkv_norm_rope", &h3_vae_qkv_norm_rope_impl_npu);
 }
 
 TORCH_LIBRARY_IMPL(mindiesd, CatchAll, m) { m.impl("quant_flash_attn_metadata", &quant_flash_attn_metadata_impl_npu); }

@@ -35,6 +35,7 @@ from .split_qkv_norm_rope_concat import (
 )
 from .fused_moe import fused_moe
 from .eagle_ffn_linear import eagle_ffn_linear
+from .h3_vae_qkv_norm_rope import h3_vae_qkv_norm_rope
 from .quant.transpose_dynamic_quant import transpose_dynamic_quant
 from .flash_attn import SparseLinearAttention
 from .indexed_gate_rms_norm_scale_shift_dynamic_mx_quant import (
@@ -58,6 +59,7 @@ __all__ = [
     "fused_moe",
     "get_activation_layer",
     "group_norm_silu",
+    "h3_vae_qkv_norm_rope",
     "indexed_gate_rms_norm_scale_shift",
     "indexed_gate_rms_norm_scale_shift_packed",
     "indexed_gate_rms_norm_scale_shift_dynamic_mx_quant",
