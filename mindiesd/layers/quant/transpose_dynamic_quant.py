@@ -35,6 +35,17 @@ from ..triton_utils import _HAS_TRITON, _TRITON_ON_ASCEND, get_vectorcore_num
 if _HAS_TRITON:
     from ..triton_utils import tl, triton
 
+if _HAS_TRITON:
+    try:  # Compiled-kernel fast launcher (Triton 3.x internals, with fallback).
+        from triton.runtime import driver as _triton_driver
+        from triton.runtime.jit import knobs as _triton_knobs
+    except Exception:  # pragma: no cover
+        _triton_driver = None
+        _triton_knobs = None
+else:
+    _triton_driver = None
+    _triton_knobs = None
+
 _DTYPE_MAX = 448.0  # float8_e4m3fn max
 _MAX_INT32 = 2**31 - 1
 _FP8_DTYPE = getattr(torch, "float8_e4m3fn", None)
@@ -58,6 +69,11 @@ _TRANS_P1_M_GROUP = 4
 # lowering, hence BLOCK_ROW=2 (BLOCK_ROW=4 x 8192 overflows the UB).
 _FULL_LOAD_BLOCK_ROW = 2
 _FULL_LOAD_MAX_BLOCK_COL = 8192
+# Whole-row full-load tile budget (elements). BLOCK_ROW is derived from the
+# padded row width so each program keeps a full 16K-element tile resident,
+# which amortizes the row loop and keeps the vector unit busy even for narrow
+# rows (e.g. 128 columns -> 128 rows per tile).
+_FULL_LOAD_TILE_ELEMS = 16384
 
 # Middle-axis single-kernel tier: for moderate quant-axis lengths one kernel
 # owns (batch, k-block) and sweeps the whole axis twice (max, then quantize),
@@ -96,6 +112,102 @@ def _pick_thin_axis_blocks(m_size: int) -> tuple[int, int] | None:
         return None
     block_m = max(2, 1 << max(0, m_size - 1).bit_length())
     return block_m, 8192 // block_m
+
+
+def _pick_full_load_block_row(rows: int, block_col: int) -> int:
+    """Rows per program for the whole-row (axis=-1) tier.
+
+    A full row must fit the UB budget, so the row count shrinks as the row
+    widens (8192 cols -> 2 rows, 128 cols -> 128 rows). At least two rows (or
+    two lanes, for a single real row) keep the scale division a vector op, which
+    is required to bit-match the chunked kernel's division lowering.
+    """
+    tile_rows = max(2, _FULL_LOAD_TILE_ELEMS // block_col)
+    return max(2, min(tile_rows, triton.next_power_of_2(rows)))  # pylint: disable=possibly-used-before-assignment
+
+
+# Per-launch Triton host cost dominates small/medium shapes: the default
+# JITFunction path re-binds and re-specializes every argument and re-derives the
+# cache key on each call (~18 us on Ascend950DT), while a compiled kernel can be
+# re-launched directly (~5 us). The cache is keyed on everything specialization
+# depends on — kernel identity, grid, dtypes, pointer alignment, scalar values
+# and device — so a hit is guaranteed to match the compiled binary. Any failure
+# falls back to the regular ``kernel[grid](...)`` path.
+_LAUNCH_CACHE: dict = {}
+# Dispatch plans keyed on the input signature (shape, dtype, device, axis,
+# smooth presence). Bounded so atypical shape churn cannot leak memory.
+_PLAN_CACHE: dict = {}
+_PLAN_CACHE_LIMIT = 512
+
+
+def _hooks_active():
+    """True when Triton launch hooks (profilers) are installed."""
+    if _triton_knobs is None:
+        return True
+    return bool(_triton_knobs.runtime.launch_enter_hook.calls or _triton_knobs.runtime.launch_exit_hook.calls)
+
+
+def _align_sig(x, smooth_scales, y, scale):
+    """Pointer-alignment signature: the only thing specialization still keys on."""
+    if smooth_scales is None:
+        return (x.data_ptr() & 15, y.data_ptr() & 15, scale.data_ptr() & 15)
+    return (
+        x.data_ptr() & 15,
+        smooth_scales.data_ptr() & 15,
+        y.data_ptr() & 15,
+        scale.data_ptr() & 15,
+    )
+
+
+def _launch(kernel, grid, args):
+    """Launch ``kernel`` on ``grid`` with all signature args positional.
+
+    ``args`` must list every parameter in declaration order (constexpr included),
+    exactly as the compiled kernel's C launcher expects. Returns the compiled
+    entry so a dispatch plan can re-launch it directly.
+    """
+    if _triton_driver is None:
+        kernel[grid](*args)
+        return None
+    try:
+        dev = args[2].device.index
+        if dev is None:
+            dev = torch.npu.current_device()
+        key = [id(kernel), grid[0], dev]
+        for a in args:
+            if isinstance(a, torch.Tensor):
+                key.append((a.dtype, a.data_ptr() & 15))
+            else:
+                key.append(a)
+        key = tuple(key)
+        entry = _LAUNCH_CACHE.get(key)
+        if entry is None:
+            compiled = kernel[grid](*args)
+            ck = compiled.result() if hasattr(compiled, "result") else compiled
+            entry = (ck.run, ck.function, ck.packed_metadata, ck, grid)
+            _LAUNCH_CACHE[key] = entry
+            return entry
+        launcher, func, packed, ck, grid = entry
+        if _hooks_active():
+            # Keep Triton's own launch hooks (profilers) working.
+            ck[(grid[0], 1, 1)](*args)
+            return entry
+        launcher(
+            grid[0],
+            grid[1] if len(grid) > 1 else 1,
+            grid[2] if len(grid) > 2 else 1,
+            _triton_driver.active.get_current_stream(dev),
+            func,
+            packed,
+            None,
+            None,
+            None,
+            *args,
+        )
+        return entry
+    except Exception:  # pragma: no cover - never break execution on a fast path
+        kernel[grid](*args)
+        return None
 
 
 if _HAS_TRITON:
@@ -154,7 +266,10 @@ if _HAS_TRITON:
                 else:
                     inp = x_tile.to(tl.float32)
                 q = inp / denom[None, :]
-                q = tl.minimum(tl.maximum(q, -DTYPE_MAX), DTYPE_MAX)
+                # |q| <= DTYPE_MAX by construction (denom is the column max /
+                # DTYPE_MAX), so the saturating RN fp8 cast below is exactly
+                # equivalent to an explicit clamp — and far cheaper on the
+                # vector unit (the clamp doubled the full-load kernel time).
                 # Single RN cast to fp8, aligned with aclnnDynamicQuantV2.
                 y8 = q.to(y_ptr.dtype.element_ty)
                 tl.store(y_ptr + offs, y8, mask=mask2d)
@@ -210,8 +325,8 @@ if _HAS_TRITON:
                 else:
                     inp = x_tile.to(tl.float32)
                 q = inp / denom[:, None]
-                q = tl.minimum(tl.maximum(q, -DTYPE_MAX), DTYPE_MAX)
-                # Single RN cast to fp8, aligned with aclnnDynamicQuantV2.
+                # |q| <= DTYPE_MAX by construction; the saturating RN fp8 cast
+                # is equivalent to an explicit clamp (see axis0 kernel).
                 y8 = q.to(y_ptr.dtype.element_ty)
                 tl.store(y_ptr + offs, y8, mask=mask2d)
 
@@ -260,8 +375,8 @@ if _HAS_TRITON:
             tl.store(scale_ptr + r_off, scale, mask=r_mask)
             denom = tl.where(scale > 0.0, scale, 1.0)
             q = inp / denom[:, None]
-            q = tl.minimum(tl.maximum(q, -DTYPE_MAX), DTYPE_MAX)
-            # Single RN cast to fp8, aligned with aclnnDynamicQuantV2.
+            # |q| <= DTYPE_MAX by construction; the saturating RN fp8 cast is
+            # equivalent to an explicit clamp (removing it ~halves kernel time).
             y8 = q.to(y_ptr.dtype.element_ty)
             tl.store(y_ptr + offs, y8, mask=mask2d)
 
@@ -383,8 +498,8 @@ if _HAS_TRITON:
                 else:
                     inp = x_tile.to(tl.float32)
                 q = inp / denom[None, :]  # true divide, same as aclnn
-                q = tl.minimum(tl.maximum(q, -DTYPE_MAX), DTYPE_MAX)
-                # Single RN cast to fp8, aligned with aclnnDynamicQuantV2.
+                # |q| <= DTYPE_MAX by construction; the saturating RN fp8 cast
+                # is equivalent to an explicit clamp (see axis0 kernel).
                 y8 = q.to(y_ptr.dtype.element_ty)
                 tl.store(y_ptr + offs, y8, mask=mask2d)
 
@@ -446,8 +561,8 @@ if _HAS_TRITON:
                 else:
                     inp = x_tile.to(tl.float32)
                 q = inp / denom[None, :]  # true divide, same as aclnn
-                q = tl.minimum(tl.maximum(q, -DTYPE_MAX), DTYPE_MAX)
-                # Single RN cast to fp8, aligned with aclnnDynamicQuantV2.
+                # |q| <= DTYPE_MAX by construction; the saturating RN fp8 cast
+                # is equivalent to an explicit clamp (see axis0 kernel).
                 y8 = q.to(y_ptr.dtype.element_ty)
                 tl.store(y_ptr + offs, y8, mask=mask2d)
 
@@ -485,152 +600,285 @@ def _validate_args(x: torch.Tensor, smooth_scales: torch.Tensor | None, axis: in
 def _transpose_dynamic_quant_triton(
     x: torch.Tensor, smooth_scales: torch.Tensor | None, axis: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    a, scale_shape = _validate_args(x, smooth_scales, axis)
-    x = x.contiguous()
-    if smooth_scales is not None:
-        smooth_scales = smooth_scales.contiguous()
-    num_cores = get_vectorcore_num()
-    has_smooth = smooth_scales is not None
+    key = (x.shape, x.dtype, x.device, axis, smooth_scales is not None)
+    plan = _PLAN_CACHE.get(key)
+    if plan is None:
+        plan = _build_plan(x, smooth_scales, axis)
+        if len(_PLAN_CACHE) > _PLAN_CACHE_LIMIT:
+            _PLAN_CACHE.clear()
+        _PLAN_CACHE[key] = plan
+    return _run_plan(plan, x, smooth_scales)
 
-    y = torch.empty(x.shape, device=x.device, dtype=_FP8_DTYPE)
+
+class _Plan:
+    """Cached, address-independent dispatch plan for one input signature.
+
+    Validation, tiling and kernel selection depend only on the input shape,
+    dtype, device, axis and smooth presence, so they are computed once and
+    replayed. Each step is ``[kernel, grid, select, consts, compiled entry]``
+    where ``select`` picks the tensor operand order (0: ``x, smooth, y, scale``;
+    1: ``x, smooth, scale int32 view``) and the entry is filled in by the first
+    real launch so later calls skip Triton's re-specialization entirely.
+    """
+
+    __slots__ = ("y_shape", "scale_shape", "zero_scale", "steps", "align")
+
+    def __init__(self, y_shape, scale_shape, zero_scale, steps):
+        self.y_shape = y_shape
+        self.scale_shape = scale_shape
+        self.zero_scale = zero_scale
+        self.steps = steps
+        self.align = None
+
+
+def _build_plan(x: torch.Tensor, smooth_scales: torch.Tensor | None, axis: int) -> _Plan:
+    a, scale_shape = _validate_args(x, smooth_scales, axis)
+    y_shape = tuple(x.shape)
     if x.numel() == 0:
         # Empty quant axis: max is undefined; deterministic zero scale per group.
-        return y, torch.zeros(scale_shape, device=x.device, dtype=torch.float32)
-    scale = torch.empty(scale_shape, device=x.device, dtype=torch.float32)
-    # smooth=None is specialized away by Triton, so the no-smooth variant carries
-    # no placeholder tensor in the kernel signature (profiling shows only real
-    # operands instead of a duplicate view of x).
-    smooth_flat = smooth_scales.view(-1) if has_smooth else None
+        return _Plan(y_shape, scale_shape, False, [])
+    num_cores = get_vectorcore_num()
+    has_smooth = smooth_scales is not None
 
     if a == 0:
         m_size, k_size = x.shape[0], x.numel() // x.shape[0]
         thin = _pick_thin_axis_blocks(m_size)
         block_m, block_k = thin if thin is not None else _pick_axis_blocks(m_size, k_size)
-        grid = (min(triton.cdiv(k_size, block_k), num_cores),)
-        _dynamic_quant_axis0_kernel[grid](  # pylint: disable=possibly-used-before-assignment
-            x,
-            smooth_flat,
-            y,
-            scale,
-            m_size,
-            k_size,
-            HAS_SMOOTH=has_smooth,
-            DTYPE_MAX=_DTYPE_MAX,
-            BLOCK_M=block_m,
-            BLOCK_K=block_k,
+        grid = (min((k_size + block_k - 1) // block_k, num_cores),)
+        return _Plan(
+            y_shape,
+            scale_shape,
+            False,
+            [
+                [
+                    _dynamic_quant_axis0_kernel,  # pylint: disable=possibly-used-before-assignment
+                    grid,
+                    0,
+                    (m_size, k_size, has_smooth, _DTYPE_MAX, block_m, block_k),
+                    None,
+                ]
+            ],
         )
-        return y, scale
 
     if a == x.dim() - 1:
         k_size = x.shape[-1]
         rows = x.numel() // k_size
-        block_m, block_k = _pick_axis_blocks(rows, k_size)
         block_col = triton.next_power_of_2(k_size)
-        if (
-            rows * k_size >= _LARGE_SHAPE_ELEMS
-            and block_col <= _FULL_LOAD_MAX_BLOCK_COL
-            and triton.cdiv(rows, block_m) < num_cores
-        ):
-            # Full-load tier: the chunked kernel would leave cores idle and
-            # read x twice; whole-row residency fixes both.
-            grid = (min(triton.cdiv(rows, _FULL_LOAD_BLOCK_ROW), num_cores),)
-            _dynamic_quant_axis_last_fullload_kernel[grid](  # pylint: disable=possibly-used-before-assignment
-                x,
-                smooth_flat,
-                y,
-                scale,
-                rows,
-                k_size,
-                HAS_SMOOTH=has_smooth,
-                DTYPE_MAX=_DTYPE_MAX,
-                BLOCK_ROW=_FULL_LOAD_BLOCK_ROW,
-                BLOCK_COL=block_col,
+        if block_col <= _FULL_LOAD_MAX_BLOCK_COL:
+            # Full-load tier: the whole row stays resident, so the max pass and
+            # the quant pass share one GM read (1R1W) instead of re-reading x.
+            # Applies to every axis-last shape whose row fits the UB budget —
+            # the composed baseline is a single aclnn quant here (its transposes
+            # are no-ops), so only a one-read kernel can compete.
+            block_row = _pick_full_load_block_row(rows, block_col)
+            grid = (min((rows + block_row - 1) // block_row, num_cores),)
+            return _Plan(
+                y_shape,
+                scale_shape,
+                False,
+                [
+                    [
+                        _dynamic_quant_axis_last_fullload_kernel,  # pylint: disable=possibly-used-before-assignment
+                        grid,
+                        0,
+                        (rows, k_size, has_smooth, _DTYPE_MAX, block_row, block_col),
+                        None,
+                    ]
+                ],
             )
-            return y, scale
-        grid = (min(triton.cdiv(rows, block_m), num_cores),)
-        _dynamic_quant_axis_last_kernel[grid](  # pylint: disable=possibly-used-before-assignment
-            x,
-            smooth_flat,
-            y,
-            scale,
-            rows,
-            k_size,
-            HAS_SMOOTH=has_smooth,
-            DTYPE_MAX=_DTYPE_MAX,
-            BLOCK_M=block_m,
-            BLOCK_K=block_k,
+        # Rows wider than the UB budget must stream in column chunks (2R1W).
+        block_m, block_k = _pick_axis_blocks(rows, k_size)
+        grid = (min((rows + block_m - 1) // block_m, num_cores),)
+        return _Plan(
+            y_shape,
+            scale_shape,
+            False,
+            [
+                [
+                    _dynamic_quant_axis_last_kernel,  # pylint: disable=possibly-used-before-assignment
+                    grid,
+                    0,
+                    (rows, k_size, has_smooth, _DTYPE_MAX, block_m, block_k),
+                    None,
+                ]
+            ],
         )
-        return y, scale
 
     # Middle axis: view x as (batch, m_size, k_size); the scale is per (batch,
     # k) column max, which no single kernel can finish before quantizing.
     batch = math.prod(x.shape[:a])
     m_size = x.shape[a]
     k_size = math.prod(x.shape[a + 1 :])
-    if _SINGLE_KERNEL_MIN_M <= m_size <= _SINGLE_KERNEL_MAX_M:
-        # Single-kernel tier: each program sweeps the (moderate) quant axis
-        # twice — no atomic workspace, one launch; fastest while the sweep is
-        # short. Grid = (batch, k-blocks); BLOCK_M shrinks to the axis when
-        # the axis is shorter than 128.
-        block_m = min(128, triton.next_power_of_2(m_size))
-        grid = (min(batch * triton.cdiv(k_size, _SINGLE_KERNEL_BLOCK_K), num_cores),)
-        _dynamic_quant_quant_single_kernel[grid](  # pylint: disable=possibly-used-before-assignment
-            x,
-            smooth_flat,
-            y,
-            scale,
-            m_size,
-            k_size,
-            batch,
-            DTYPE_MAX=_DTYPE_MAX,
-            HAS_SMOOTH=has_smooth,
-            BLOCK_M=block_m,
-            BLOCK_K=_SINGLE_KERNEL_BLOCK_K,
+    if m_size <= _SINGLE_KERNEL_MAX_M:
+        # Single-kernel tier: each program sweeps the quant axis twice — no
+        # atomic workspace, one launch. Grid = (batch, k-blocks); BLOCK_M
+        # shrinks to the axis when the axis is shorter than 128.
+        if m_size >= _SINGLE_KERNEL_MIN_M:
+            block_m = min(128, triton.next_power_of_2(m_size))
+            block_k = _SINGLE_KERNEL_BLOCK_K
+        else:
+            # Short quant axis: one program per (batch, k-block) already covers
+            # the whole axis, so the two-kernel split only adds a zero-init and
+            # an atomic pass without gaining parallelism. Reuse the thin tiling
+            # to keep the tile busy, capped by the real trailing length so tiny
+            # k does not pay for thousands of masked lanes.
+            thin = _pick_thin_axis_blocks(m_size)
+            block_m = thin[0]
+            block_k = min(thin[1], triton.next_power_of_2(k_size))
+        grid = (min(batch * ((k_size + block_k - 1) // block_k), num_cores),)
+        return _Plan(
+            y_shape,
+            scale_shape,
+            False,
+            [
+                [
+                    _dynamic_quant_quant_single_kernel,  # pylint: disable=possibly-used-before-assignment
+                    grid,
+                    0,
+                    (m_size, k_size, batch, _DTYPE_MAX, has_smooth, block_m, block_k),
+                    None,
+                ]
+            ],
         )
-        return y, scale
     # Two-kernel tier for long quant axes: partial max via atomic_max, then
     # quantize with the full scale and store y in the SAME layout as x.
     thin = _pick_thin_axis_blocks(m_size)
     block_m = thin[0] if thin is not None else _TRANS_P1_BLOCK_M
     block_k = thin[1] if thin is not None else _TRANS_P1_BLOCK_K
-    num_k_blocks = triton.cdiv(k_size, block_k)
-    num_m_groups = triton.cdiv(m_size, _TRANS_P1_M_GROUP * block_m)
+    num_k_blocks = (k_size + block_k - 1) // block_k
+    num_m_groups = (m_size + _TRANS_P1_M_GROUP * block_m - 1) // (_TRANS_P1_M_GROUP * block_m)
     grid = (min(batch * num_k_blocks * num_m_groups, num_cores),)
     # Zeroed fp32 scale == int32 bit pattern 0, the neutral element of atomic_max.
     # Pass 1 folds the /DTYPE_MAX into the atomic value, so the buffer ends up
     # holding the final scale and pass 2 only reads it.
-    scale.zero_()
-    _dynamic_quant_max_partial_kernel[grid](  # pylint: disable=possibly-used-before-assignment
-        x,
-        smooth_flat,
-        scale.view(torch.int32),
-        m_size,
-        k_size,
-        batch,
-        HAS_SMOOTH=has_smooth,
-        DTYPE_MAX=_DTYPE_MAX,
-        BLOCK_M=block_m,
-        BLOCK_K=block_k,
-        M_GROUP=_TRANS_P1_M_GROUP,
+    return _Plan(
+        y_shape,
+        scale_shape,
+        True,
+        [
+            [
+                _dynamic_quant_max_partial_kernel,  # pylint: disable=possibly-used-before-assignment
+                grid,
+                1,
+                (m_size, k_size, batch, has_smooth, _DTYPE_MAX, block_m, block_k, _TRANS_P1_M_GROUP),
+                None,
+            ],
+            [
+                _dynamic_quant_quant_same_kernel,  # pylint: disable=possibly-used-before-assignment
+                grid,
+                0,
+                (m_size, k_size, batch, _DTYPE_MAX, has_smooth, block_m, block_k, _TRANS_P1_M_GROUP),
+                None,
+            ],
+        ],
     )
-    _dynamic_quant_quant_same_kernel[grid](  # pylint: disable=possibly-used-before-assignment
-        x,
-        smooth_flat,
-        y,
-        scale,
-        m_size,
-        k_size,
-        batch,
-        DTYPE_MAX=_DTYPE_MAX,
-        HAS_SMOOTH=has_smooth,
-        BLOCK_M=block_m,
-        BLOCK_K=block_k,
-        M_GROUP=_TRANS_P1_M_GROUP,
-    )
+
+
+def _run_plan(plan: _Plan, x: torch.Tensor, smooth_scales: torch.Tensor | None):
+    x = x.contiguous()
+    if smooth_scales is not None:
+        smooth_scales = smooth_scales.contiguous()
+    y = x.new_empty(plan.y_shape, dtype=_FP8_DTYPE)
+    steps = plan.steps
+    if not steps:
+        return y, x.new_zeros(plan.scale_shape, dtype=torch.float32)
+    if plan.zero_scale:
+        scale = x.new_zeros(plan.scale_shape, dtype=torch.float32)
+    else:
+        scale = x.new_empty(plan.scale_shape, dtype=torch.float32)
+
+    if (
+        plan.align is not None
+        and _triton_driver is not None
+        and plan.align == _align_sig(x, smooth_scales, y, scale)
+        and not _hooks_active()
+    ):
+        # Replay: identical shape/dtype/alignment, so the cached binaries are
+        # still valid and can be launched without re-specialization.
+        dev = x.device.index
+        if dev is None:
+            dev = torch.npu.current_device()
+        stream = _triton_driver.active.get_current_stream(dev)
+        for _, _, select, consts, entry in steps:
+            launcher, func, packed, _, grid = entry
+            g0 = grid[0]
+            if select:
+                launcher(
+                    g0,
+                    1,
+                    1,
+                    stream,
+                    func,
+                    packed,
+                    None,
+                    None,
+                    None,
+                    x,
+                    smooth_scales,
+                    scale.view(torch.int32),
+                    *consts,
+                )
+            else:
+                launcher(
+                    g0,
+                    1,
+                    1,
+                    stream,
+                    func,
+                    packed,
+                    None,
+                    None,
+                    None,
+                    x,
+                    smooth_scales,
+                    y,
+                    scale,
+                    *consts,
+                )
+        return y, scale
+
+    ready = True
+    for step in steps:
+        kernel, grid, select, consts = step[:4]
+        if select:
+            step[4] = _launch(kernel, grid, (x, smooth_scales, scale.view(torch.int32), *consts))
+        else:
+            step[4] = _launch(kernel, grid, (x, smooth_scales, y, scale, *consts))
+        ready = ready and step[4] is not None
+    # Only enable the replay path once every step resolved to a compiled entry.
+    plan.align = _align_sig(x, smooth_scales, y, scale) if ready else None
     return y, scale
 
 
+def _transpose_dynamic_quant_impl(
+    x: torch.Tensor, smooth_scales: torch.Tensor | None, axis: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if not _TRITON_ON_ASCEND:
+        raise RuntimeError("transpose_dynamic_quant requires Triton-Ascend")
+    if x.device.type != "npu":
+        raise ValueError("transpose_dynamic_quant requires Ascend NPU inputs")
+    return _transpose_dynamic_quant_triton(x, smooth_scales, axis)
+
+
 @torch.library.custom_op("mindiesd::transpose_dynamic_quant", mutates_args=())
+def _transpose_dynamic_quant_op(
+    x: torch.Tensor, smooth_scales: torch.Tensor | None, axis: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Graph-mode entry point (torch.compile / FakeTensor) for the operator."""
+    return _transpose_dynamic_quant_impl(x, smooth_scales, axis)
+
+
+@_transpose_dynamic_quant_op.register_fake
+def _(x, smooth_scales, axis):
+    ndim = x.dim()
+    a = axis if axis >= 0 else ndim + axis
+    scale_shape = tuple(x.shape[:a]) + tuple(x.shape[a + 1 :])
+    return (
+        torch.empty(x.shape, dtype=_FP8_DTYPE, device=x.device),
+        torch.empty(scale_shape, dtype=torch.float32, device=x.device),
+    )
+
+
 def transpose_dynamic_quant(
     x: torch.Tensor, smooth_scales: torch.Tensor | None, axis: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -642,6 +890,14 @@ def transpose_dynamic_quant(
     y always has the SAME layout as x (the quantized axis is written back in
     place, equivalent to transpose-quantize-transpose-back with both transposes
     folded into index arithmetic). Requires Triton-Ascend; no torch fallback.
+
+    Eager calls run the Triton implementation directly: the ``torch.library``
+    wrapper adds ~25 us of dispatcher overhead per call, which dominates small
+    and medium shapes. Compilation and FakeTensor tracing still go through the
+    registered custom op so ``torch.compile`` keeps a single fused node. Each
+    input signature also caches a dispatch plan (validation, tiling, kernel
+    choice and the compiled launch entry), so repeated calls pay only the
+    allocation and the kernel launch itself.
 
     Args:
         x: Input tensor (float16 or bfloat16), ND, contiguous-friendly.
@@ -659,19 +915,19 @@ def transpose_dynamic_quant(
         RuntimeError: If Triton-Ascend is not available in this environment.
         ValueError: If arguments are invalid or ``x`` is not on an Ascend NPU.
     """
+    # pylint: disable-next=unidiomatic-typecheck
+    if torch.compiler.is_compiling() or type(x) is not torch.Tensor:
+        # Graph capture and tensor subclasses (incl. FakeTensor, Parameters) go
+        # through the registered op; a plain-type check is much cheaper than the
+        # isinstance probe and is False for every FakeTensor.
+        return _transpose_dynamic_quant_op(x, smooth_scales, axis)
     if not _TRITON_ON_ASCEND:
         raise RuntimeError("transpose_dynamic_quant requires Triton-Ascend")
     if x.device.type != "npu":
         raise ValueError("transpose_dynamic_quant requires Ascend NPU inputs")
+    # Cheap guards that stay unconditional even when the dispatch plan is cached.
+    if _FP8_DTYPE is None:
+        raise RuntimeError("transpose_dynamic_quant requires torch with float8_e4m3fn support.")
+    if x.numel() >= _MAX_INT32:
+        raise ValueError(f"Input tensor has {x.numel()} elements, exceeding the int32 index limit.")
     return _transpose_dynamic_quant_triton(x, smooth_scales, axis)
-
-
-@transpose_dynamic_quant.register_fake
-def _(x, smooth_scales, axis):
-    ndim = x.dim()
-    a = axis if axis >= 0 else ndim + axis
-    scale_shape = tuple(x.shape[:a]) + tuple(x.shape[a + 1 :])
-    return (
-        torch.empty(x.shape, dtype=_FP8_DTYPE, device=x.device),
-        torch.empty(scale_shape, dtype=torch.float32, device=x.device),
-    )

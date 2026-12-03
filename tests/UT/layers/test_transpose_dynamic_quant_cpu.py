@@ -20,6 +20,7 @@ PyTorch references (device rounding is covered by the NPU suite instead).
 # pylint: disable=redefined-outer-name  # pytest fixtures are requested by parameter name.
 
 import importlib
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -88,31 +89,111 @@ def test_validate_args_requires_float8_dtype(monkeypatch):
 # dispatch: every tier must pick its kernel, tile and grid without a device
 # --------------------------------------------------------------------------- #
 class _Recorder:
-    """Kernel stand-in that records (grid, args, constexprs) instead of launching."""
+    """Kernel stand-in: bind positional args to parameter names, then record."""
 
-    def __init__(self):
+    def __init__(self, params):
+        self.params = params
         self.launches = []
 
     def __getitem__(self, grid):
         def launch(*args, **kwargs):
-            self.launches.append((grid, args, kwargs))
+            bound = dict(zip(self.params, args))
+            bound.update(kwargs)
+            self.launches.append((grid, args, bound))
 
         return launch
 
 
-_KERNELS = (
-    "_dynamic_quant_axis0_kernel",
-    "_dynamic_quant_axis_last_kernel",
-    "_dynamic_quant_axis_last_fullload_kernel",
-    "_dynamic_quant_quant_single_kernel",
-    "_dynamic_quant_max_partial_kernel",
-    "_dynamic_quant_quant_same_kernel",
-)
+_KERNEL_PARAMS = {
+    "_dynamic_quant_axis0_kernel": (
+        "x_ptr",
+        "smooth_ptr",
+        "y_ptr",
+        "scale_ptr",
+        "rows",
+        "cols",
+        "HAS_SMOOTH",
+        "DTYPE_MAX",
+        "BLOCK_M",
+        "BLOCK_K",
+    ),
+    "_dynamic_quant_axis_last_kernel": (
+        "x_ptr",
+        "smooth_ptr",
+        "y_ptr",
+        "scale_ptr",
+        "rows",
+        "cols",
+        "HAS_SMOOTH",
+        "DTYPE_MAX",
+        "BLOCK_M",
+        "BLOCK_K",
+    ),
+    "_dynamic_quant_axis_last_fullload_kernel": (
+        "x_ptr",
+        "smooth_ptr",
+        "y_ptr",
+        "scale_ptr",
+        "rows",
+        "cols",
+        "HAS_SMOOTH",
+        "DTYPE_MAX",
+        "BLOCK_ROW",
+        "BLOCK_COL",
+    ),
+    "_dynamic_quant_quant_single_kernel": (
+        "x_ptr",
+        "smooth_ptr",
+        "y_ptr",
+        "scale_ptr",
+        "m_size",
+        "k_size",
+        "batch",
+        "DTYPE_MAX",
+        "HAS_SMOOTH",
+        "BLOCK_M",
+        "BLOCK_K",
+    ),
+    "_dynamic_quant_max_partial_kernel": (
+        "x_ptr",
+        "smooth_ptr",
+        "scale_ptr",
+        "m_size",
+        "k_size",
+        "batch",
+        "HAS_SMOOTH",
+        "DTYPE_MAX",
+        "BLOCK_M",
+        "BLOCK_K",
+        "M_GROUP",
+    ),
+    "_dynamic_quant_quant_same_kernel": (
+        "x_ptr",
+        "smooth_ptr",
+        "y_ptr",
+        "scale_ptr",
+        "m_size",
+        "k_size",
+        "batch",
+        "DTYPE_MAX",
+        "HAS_SMOOTH",
+        "BLOCK_M",
+        "BLOCK_K",
+        "M_GROUP",
+    ),
+}
 
 
 @pytest.fixture
 def recorded(monkeypatch):
-    recorders = {name: _Recorder() for name in _KERNELS}
+    # Disable the compiled-entry fast path and hook probing, and clear the
+    # caches, so every case launches exactly once through its own recorder.
+    monkeypatch.setattr(tdq, "_triton_driver", None)
+    monkeypatch.setattr(tdq, "_triton_knobs", None)
+    tdq._PLAN_CACHE.clear()
+    tdq._LAUNCH_CACHE.clear()
+
+    recorders = {name: _Recorder(params) for name, params in _KERNEL_PARAMS.items()}
     for name, recorder in recorders.items():
         monkeypatch.setattr(tdq, name, recorder, raising=False)
     return recorders
@@ -149,11 +230,13 @@ def test_dispatch_axis0_large_shape_tile(recorded):
 
 
 def test_dispatch_axis_last_chunked_tile(recorded):
-    x = torch.randn(16, 32, dtype=torch.bfloat16)
+    # A row wider than 8192 cannot be held in the UB, so it streams in chunks.
+    x = torch.randn(16, 16384, dtype=torch.bfloat16)
     _, scale = tdq._transpose_dynamic_quant_triton(x, None, -1)
 
     _, _, kwargs = recorded["_dynamic_quant_axis_last_kernel"].launches[0]
     assert (kwargs["BLOCK_M"], kwargs["BLOCK_K"]) == (64, 64)
+    assert not recorded["_dynamic_quant_axis_last_fullload_kernel"].launches
     assert tuple(scale.shape) == (16,)
 
 
@@ -164,8 +247,21 @@ def test_dispatch_axis_last_full_load_tier(recorded, monkeypatch):
 
     ((grid, _, kwargs),) = recorded["_dynamic_quant_axis_last_fullload_kernel"].launches
     assert grid == (40,)
-    assert (kwargs["BLOCK_ROW"], kwargs["BLOCK_COL"]) == (2, 4096)
+    assert (kwargs["BLOCK_ROW"], kwargs["BLOCK_COL"]) == (4, 4096)
     assert tuple(scale.shape) == (2048,)
+
+
+def test_dispatch_axis_last_full_load_small(recorded, monkeypatch):
+    # The widened full-load tier also covers small axis-last shapes.
+    monkeypatch.setattr(tdq, "get_vectorcore_num", lambda: 40)
+    x = torch.randn(16, 32, dtype=torch.bfloat16)
+    _, scale = tdq._transpose_dynamic_quant_triton(x, None, -1)
+
+    ((grid, _, kwargs),) = recorded["_dynamic_quant_axis_last_fullload_kernel"].launches
+    assert grid == (1,)  # 16 rows / 16 rows per program
+    assert (kwargs["BLOCK_ROW"], kwargs["BLOCK_COL"]) == (16, 32)
+    assert not recorded["_dynamic_quant_axis_last_kernel"].launches
+    assert tuple(scale.shape) == (16,)
 
 
 def test_dispatch_middle_axis_single_kernel(recorded):
@@ -195,12 +291,15 @@ def test_dispatch_middle_axis_two_kernel(recorded):
     assert tuple(y.shape) == (2, 10000, 4)
 
 
-def test_dispatch_middle_axis_thin_two_kernel(recorded):
+def test_dispatch_middle_axis_thin_single_kernel(recorded):
+    # A short quant axis (m_size=32) now takes the single-kernel thin tier.
     x = torch.randn(1, 32, 4096, dtype=torch.bfloat16)
     tdq._transpose_dynamic_quant_triton(x, None, 1)
 
-    _, _, kwargs = recorded["_dynamic_quant_max_partial_kernel"].launches[0]
+    _, _, kwargs = recorded["_dynamic_quant_quant_single_kernel"].launches[0]
     assert (kwargs["BLOCK_M"], kwargs["BLOCK_K"]) == (32, 256)
+    assert not recorded["_dynamic_quant_max_partial_kernel"].launches
+    assert not recorded["_dynamic_quant_quant_same_kernel"].launches
 
 
 def test_dispatch_empty_axis_returns_zero_scale(recorded):
@@ -222,6 +321,171 @@ def test_dispatch_smooth_and_noncontiguous_input(recorded):
     assert tuple(args[0].shape) == (3, 100, 4) and args[0].is_contiguous()
     assert tuple(args[1].shape) == (100,) and args[1].is_contiguous()
     assert tuple(scale.shape) == (3, 4)
+
+
+# --------------------------------------------------------------------------- #
+# compiled-entry fast path and dispatch-plan cache (fake Triton internals)
+# --------------------------------------------------------------------------- #
+class _FakeCompiledKernel:
+    """Stand-in for a Triton CompiledKernel exposing the replay entry points."""
+
+    function = object()
+    packed_metadata = object()
+
+    def __init__(self):
+        self.direct_calls = 0
+        self.hook_calls = 0
+
+    def run(self, *args):
+        self.direct_calls += 1
+
+    def result(self):
+        return self
+
+    def __getitem__(self, grid):
+        def launch(*args):
+            self.hook_calls += 1
+
+        return launch
+
+
+class _FakeKernel:
+    """JITFunction stand-in: ``kernel[grid](...)`` compiles and returns the stub."""
+
+    def __init__(self):
+        self.compiled = _FakeCompiledKernel()
+        self.compile_calls = 0
+
+    def __getitem__(self, grid):
+        def launch(*args, **kwargs):
+            self.compile_calls += 1
+            return self.compiled
+
+        return launch
+
+
+class _FakeDriver:
+    class active:
+        @staticmethod
+        def get_current_stream(dev):
+            return "stream"
+
+
+class _BrokenDriver:
+    class active:
+        @staticmethod
+        def get_current_stream(dev):
+            raise RuntimeError("no stream")
+
+
+class _FakeHook:
+    def __init__(self, calls):
+        self.calls = calls
+
+
+def _fake_knobs(enter=0, exit_=0):
+    return SimpleNamespace(
+        runtime=SimpleNamespace(
+            launch_enter_hook=_FakeHook(enter),
+            launch_exit_hook=_FakeHook(exit_),
+        )
+    )
+
+
+@pytest.fixture
+def fast_path(monkeypatch):
+    kernel = _FakeKernel()
+    monkeypatch.setattr(tdq, "_dynamic_quant_axis0_kernel", kernel, raising=False)
+    monkeypatch.setattr(tdq, "_triton_driver", _FakeDriver)
+    # Default: no profiler hooks -> fast replay is allowed.
+    monkeypatch.setattr(tdq, "_triton_knobs", _fake_knobs())
+    monkeypatch.setattr(torch, "npu", SimpleNamespace(current_device=lambda: 0), raising=False)
+    tdq._PLAN_CACHE.clear()
+    tdq._LAUNCH_CACHE.clear()
+    return kernel
+
+
+def test_plan_cache_hit_skips_rebuild(fast_path, monkeypatch):
+    calls = []
+    real_build = tdq._build_plan
+
+    def counting_build(*args, **kwargs):
+        calls.append(1)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(tdq, "_build_plan", counting_build)
+    x = torch.randn(8, 8, dtype=torch.bfloat16)
+    tdq._transpose_dynamic_quant_triton(x, None, 0)
+    tdq._transpose_dynamic_quant_triton(x, None, 0)
+
+    assert len(calls) == 1
+
+
+def test_plan_cache_eviction_when_limit_exceeded(fast_path, monkeypatch):
+    monkeypatch.setattr(tdq, "_PLAN_CACHE_LIMIT", 0)
+    tdq._transpose_dynamic_quant_triton(torch.randn(8, 8, dtype=torch.bfloat16), None, 0)
+    tdq._transpose_dynamic_quant_triton(torch.randn(8, 16, dtype=torch.bfloat16), None, 0)
+
+    # The second distinct signature trips the limit and clears the cache first.
+    assert len(tdq._PLAN_CACHE) == 1
+
+
+def test_fast_launch_replays_compiled_entry(fast_path):
+    x = torch.randn(8, 8, dtype=torch.bfloat16)
+    tdq._transpose_dynamic_quant_triton(x, None, 0)  # compile + latch plan.align
+    assert fast_path.compile_calls == 1
+
+    # Replay: cached plan, matching alignment, hooks inactive -> direct launcher.
+    tdq._transpose_dynamic_quant_triton(x, None, 0)
+    assert fast_path.compile_calls == 1
+    assert fast_path.compiled.direct_calls >= 1
+
+    # Launch-cache hit path: drop the plan cache, keep the compiled entry.
+    tdq._PLAN_CACHE.clear()
+    tdq._transpose_dynamic_quant_triton(x, None, 0)
+    assert fast_path.compile_calls == 1
+    assert fast_path.compiled.direct_calls >= 2
+
+
+def test_fast_launch_with_smooth_replays(fast_path):
+    # Covers the smooth branch of _align_sig and its replay path.
+    x = torch.randn(8, 8, dtype=torch.bfloat16)
+    smooth = torch.randn(8, dtype=torch.bfloat16)
+    tdq._transpose_dynamic_quant_triton(x, smooth, 0)
+    tdq._transpose_dynamic_quant_triton(x, smooth, 0)
+
+    assert fast_path.compile_calls == 1
+    assert fast_path.compiled.direct_calls >= 1
+
+
+def test_hooks_active_switch(fast_path, monkeypatch):
+    assert tdq._hooks_active() is False
+    monkeypatch.setattr(tdq, "_triton_knobs", _fake_knobs(enter=1))
+    assert tdq._hooks_active() is True
+    monkeypatch.setattr(tdq, "_triton_knobs", None)
+    assert tdq._hooks_active() is True
+
+
+def test_launch_keeps_hooks_when_profiler_active(fast_path, monkeypatch):
+    monkeypatch.setattr(tdq, "_triton_knobs", _fake_knobs(enter=1))
+    x = torch.randn(8, 8, dtype=torch.bfloat16)
+    tdq._transpose_dynamic_quant_triton(x, None, 0)  # compile
+    tdq._PLAN_CACHE.clear()
+    tdq._transpose_dynamic_quant_triton(x, None, 0)  # entry hit, hook active
+
+    assert fast_path.compiled.hook_calls >= 1
+
+
+def test_launch_falls_back_when_fast_path_raises(fast_path, monkeypatch):
+    monkeypatch.setattr(tdq, "_triton_driver", _BrokenDriver)
+    x = torch.randn(8, 8, dtype=torch.bfloat16)
+    tdq._transpose_dynamic_quant_triton(x, None, 0)  # compile + cache entry
+    assert fast_path.compile_calls == 1
+
+    tdq._PLAN_CACHE.clear()
+    # Entry hit -> launcher raises -> except falls back to kernel[grid].
+    tdq._transpose_dynamic_quant_triton(x, None, 0)
+    assert fast_path.compile_calls == 2
 
 
 # --------------------------------------------------------------------------- #
