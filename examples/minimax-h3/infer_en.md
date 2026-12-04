@@ -382,7 +382,16 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
 
 ## 5. Training-Aware Inference Acceleration
 
-MiniMax-H3 supports training-aware inference acceleration (including FlashGen 4-step online LoRA and SLA + QAT inference). For details, see [flashgen-sla-qat.md](./flashgen-sla-qat.md).
+MiniMax-H3 provides FlashGen four-step inference, SLA sparse attention and native C7 W4A4 quantization. These features can be configured separately or combined as required.
+
+| Feature | Inference behavior | Usage |
+| --- | --- | --- |
+| FlashGen four-step LoRA | Load the task-specific LoRA and four-step sampling schedule for T2VA, FL2VA or Ref2VA | [Four-step online LoRA](./flashgen-sla-qat.md#flashgen-4-步在线-lora) |
+| SLA sparse attention | Use a BF16 or FP8 sparse branch in the main DiT, retain BF16 linear correction and optionally protect text/audio prefix KV | [SLA configuration](./flashgen-sla-qat.md#配置-sla) |
+| Native C7 W4A4 | Load an offline-merged floating transformer, encode weights and activations with C7 and execute native FP4 matrix multiplication | [C7 W4A4 configuration](./flashgen-sla-qat.md#配置原生-c7-w4a4) |
+| W4A4 + FP8 SLA | Use W4A4 linear layers with an FP8 SLA sparse branch and BF16 linear correction | [Combined inference startup](./flashgen-sla-qat.md#启动推理服务) |
+
+SLA does not require four-step inference; denoising steps and the sampling schedule must match the checkpoint. See the [FlashGen, SLA and QAT inference guide](./flashgen-sla-qat.md) for model preparation, offline LoRA merging, complete serving commands, requests and execution checks.
 
 ## 6. Benchmark
 
@@ -420,5 +429,5 @@ For performance benchmark data on additional Ascend hardware platforms, see [ben
 
 ## 7. Roadmap
 
-- Distributed sparse attention, quantized communication, and W4A4 quantization are currently being integrated.
+- Distributed sparse attention and quantized communication are currently being integrated.
 - Additional performance optimizations for MiniMax-H3 are continuously being updated; stay tuned.

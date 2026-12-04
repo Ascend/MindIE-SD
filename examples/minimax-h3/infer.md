@@ -382,7 +382,16 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
 
 ## 5. 以训助推
 
-MiniMax-H3 已支持以训助推（包含 FlashGen 4 步在线 LoRA 及 SLA 与 QAT 推理），详情见 [flashgen-sla-qat.md](./flashgen-sla-qat.md)。
+MiniMax-H3 提供 FlashGen 四步推理、SLA 稀疏注意力及原生 C7 W4A4 量化，可按需分别配置或组合使用。
+
+| 功能 | 推理方式 | 使用说明 |
+| --- | --- | --- |
+| FlashGen 四步 LoRA | 加载场景对应的 LoRA 与四步采样调度，支持 T2VA、FL2VA 和 Ref2VA | [四步在线 LoRA](./flashgen-sla-qat.md#flashgen-4-步在线-lora) |
+| SLA 稀疏注意力 | 主干使用 BF16 或 FP8 稀疏分支，线性修正保持 BF16；支持可选文本与音频前缀 KV 保护 | [SLA 配置](./flashgen-sla-qat.md#配置-sla) |
+| 原生 C7 W4A4 | 加载离线合并的浮点 transformer，按 C7 规则编码权重和激活，执行原生 FP4 矩阵乘 | [C7 W4A4 配置](./flashgen-sla-qat.md#配置原生-c7-w4a4) |
+| W4A4 + FP8 SLA | 线性层使用 W4A4，SLA 稀疏分支使用 FP8，线性修正保持 BF16 | [组合推理启动](./flashgen-sla-qat.md#启动推理服务) |
+
+SLA 本身不限定四步，推理步数与采样调度应匹配模型权重。权重准备、LoRA 离线合并、完整启动命令、请求及执行检查见 [FlashGen、SLA 与 QAT 推理指南](./flashgen-sla-qat.md)。
 
 ## 6. Benchmark
 
@@ -420,5 +429,5 @@ MiniMax-H3 已支持以训助推（包含 FlashGen 4 步在线 LoRA 及 SLA 与 
 
 ## 7. 后续计划
 
-- 分布式稀疏注意力、量化通信及 W4A4 量化等能力正在接入中；
+- 分布式稀疏注意力、量化通信等能力正在接入中；
 - 针对 MiniMax-H3 的更多性能优化特性将持续更新，敬请关注。
