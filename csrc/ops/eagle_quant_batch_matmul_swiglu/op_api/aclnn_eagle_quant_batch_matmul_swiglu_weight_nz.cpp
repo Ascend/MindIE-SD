@@ -64,8 +64,8 @@ namespace l0op {
 OP_TYPE_REGISTER(EagleQuantBatchMatmulSwiglu);
 
 aclnnStatus EagleQuantBatchMatmulSwiglu(const aclTensor *x1, const aclTensor *x2, const aclTensor *scale,
-    const aclTensor *pertokenScale, int64_t dtype, bool transposeX1, bool transposeX2, int64_t groupSize,
-    aclTensor *out, aclOpExecutor *executor) {
+    const aclTensor *bias, const aclTensor *pertokenScale, int64_t dtype, bool transposeX1, bool transposeX2,
+    int64_t groupSize, aclTensor *out, aclOpExecutor *executor) {
     L0_DFX(EagleQuantBatchMatmulSwiglu, x1, x2, scale, pertokenScale, dtype, transposeX1, transposeX2, groupSize);
     // Keep the L0 binary configuration aligned with the OpDef opFile.
     [[maybe_unused]] static const bool configRegistered = []() {
@@ -75,7 +75,7 @@ aclnnStatus EagleQuantBatchMatmulSwiglu(const aclTensor *x1, const aclTensor *x2
     }();
     const aclTensor *absent = nullptr;
     const auto expectedShape = out->GetViewShape();
-    auto ret = INFER_SHAPE(EagleQuantBatchMatmulSwiglu, OP_INPUT(x1, x2, scale, absent, absent, pertokenScale),
+    auto ret = INFER_SHAPE(EagleQuantBatchMatmulSwiglu, OP_INPUT(x1, x2, scale, absent, bias, pertokenScale),
         OP_OUTPUT(out), OP_ATTR(dtype, transposeX1, transposeX2, groupSize));
     if (ret != ACLNN_SUCCESS) {
         return ret;
@@ -86,7 +86,7 @@ aclnnStatus EagleQuantBatchMatmulSwiglu(const aclTensor *x1, const aclTensor *x2
     }
     // The output view aliases caller memory; no intermediate result or ViewCopy is needed.
     return ADD_TO_LAUNCHER_LIST_AICORE(EagleQuantBatchMatmulSwiglu,
-        OP_INPUT(x1, x2, scale, absent, absent, pertokenScale), OP_OUTPUT(out),
+        OP_INPUT(x1, x2, scale, absent, bias, pertokenScale), OP_OUTPUT(out),
         OP_ATTR(dtype, transposeX1, transposeX2, groupSize));
 }
 } // namespace l0op
@@ -101,17 +101,22 @@ aclnnStatus aclnnEagleQuantBatchMatmulSwigluWeightNzGetWorkspaceSize(const aclTe
         workspaceSize == nullptr || executor == nullptr) {
         return ACLNN_ERR_PARAM_NULLPTR;
     }
-    if (bias != nullptr || offset != nullptr || groupSize != 0 || x1->GetDataType() != op::DataType::DT_INT8 ||
+    if ((bias != nullptr &&
+            (bias->GetDataType() != op::DataType::DT_FLOAT || out->GetDataType() != op::DataType::DT_FLOAT16)) ||
+        offset != nullptr || groupSize != 0 || x1->GetDataType() != op::DataType::DT_INT8 ||
         x2->GetDataType() != op::DataType::DT_INT8 || scale->GetDataType() != op::DataType::DT_FLOAT ||
         pertokenScale->GetDataType() != op::DataType::DT_FLOAT ||
         (out->GetDataType() != op::DataType::DT_BF16 && out->GetDataType() != op::DataType::DT_FLOAT16) ||
         dtype != static_cast<int64_t>(out->GetDataType()) || x2->GetStorageFormat() != op::Format::FORMAT_FRACTAL_NZ) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
             "WeightNz SwiGLU requires INT8 ND/NZ inputs, FP32 scales, BF16/FP16 output, "
-            "group_size=0 and no bias/offset.");
+            "group_size=0, no offset, and optional FP32 VAE bias with FP16 output.");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    for (const auto *tensor : {x1, x2, scale, pertokenScale, static_cast<const aclTensor *>(out)}) {
+    for (const auto *tensor : {x1, x2, scale, bias, pertokenScale, static_cast<const aclTensor *>(out)}) {
+        if (tensor == nullptr) {
+            continue;
+        }
         int64_t size = 0;
         if (!op::IsContiguous(tensor) || !ShapeSize(tensor->GetViewShape(), size) ||
             (tensor != x2 && tensor->GetStorageFormat() != op::Format::FORMAT_ND &&
@@ -137,12 +142,17 @@ aclnnStatus aclnnEagleQuantBatchMatmulSwigluWeightNzGetWorkspaceSize(const aclTe
     auto *b = CreateTensorView(x2, weightShape, op::Format::FORMAT_FRACTAL_NZ, exec);
     auto *channel = CreateTensorView(scale, scale->GetViewShape(), op::Format::FORMAT_ND, exec);
     auto *token = CreateTensorView(pertokenScale, pertokenScale->GetViewShape(), op::Format::FORMAT_ND, exec);
+    auto *biasView =
+        bias == nullptr ? nullptr : CreateTensorView(bias, bias->GetViewShape(), op::Format::FORMAT_ND, exec);
+    if (bias != nullptr && biasView == nullptr) {
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
     auto *output = CreateTensorView(out, out->GetViewShape(), op::Format::FORMAT_ND, exec);
     if (a == nullptr || b == nullptr || channel == nullptr || token == nullptr || output == nullptr) {
         return ACLNN_ERR_INNER_NULLPTR;
     }
     const auto ret = l0op::EagleQuantBatchMatmulSwiglu(
-        a, b, channel, token, dtype, transposeX1, transposeX2, groupSize, output, exec);
+        a, b, channel, biasView, token, dtype, transposeX1, transposeX2, groupSize, output, exec);
     if (ret != ACLNN_SUCCESS) {
         return ret;
     }

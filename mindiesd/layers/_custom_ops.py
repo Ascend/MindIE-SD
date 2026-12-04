@@ -94,6 +94,49 @@ def _eagle_quant_batch_matmul_swiglu_fake(
     return x1.new_empty((*batch, m, n // 2), dtype=output_dtype)
 
 
+def eagle_quant_batch_matmul_swiglu_vae(
+    x1: torch.Tensor,
+    x2: torch.Tensor,
+    scale: torch.Tensor,
+    offset: torch.Tensor | None = None,
+    bias: torch.Tensor | None = None,
+    pertoken_scale: torch.Tensor | None = None,
+    output_dtype: torch.dtype = torch.float16,
+    transpose_x1: bool = False,
+    transpose_x2: bool = False,
+    group_size: int = 0,
+) -> torch.Tensor:
+    """INT8 QBMM with FP32 bias, FP16 projection rounding, then FP32 SwiGLU."""
+    return torch.ops.mindiesd.eagle_quant_batch_matmul_swiglu_vae(
+        x1, x2, scale, offset, bias, pertoken_scale, output_dtype, transpose_x1, transpose_x2, group_size
+    )
+
+
+@register_ops.register_mindie_fake_op("eagle_quant_batch_matmul_swiglu_vae")
+def _eagle_quant_batch_matmul_swiglu_vae_fake(
+    x1: torch.Tensor,
+    x2: torch.Tensor,
+    scale: torch.Tensor,
+    offset: torch.Tensor | None = None,
+    bias: torch.Tensor | None = None,
+    pertoken_scale: torch.Tensor | None = None,
+    output_dtype: torch.dtype = torch.float16,
+    transpose_x1: bool = False,
+    transpose_x2: bool = False,
+    group_size: int = 0,
+) -> torch.Tensor:
+    output_dtype = torch.float16 if output_dtype is None else output_dtype
+    torch._check(bias is not None)
+    torch._check(output_dtype == torch.float16 and bias.dtype == torch.float32)
+    output = _eagle_quant_batch_matmul_swiglu_fake(
+        x1, x2, scale, offset, None, pertoken_scale, output_dtype, transpose_x1, transpose_x2, group_size
+    )
+
+    torch._check(bias.dim() == 1 and bias.numel() == x2.shape[-2 if transpose_x2 else -1])
+    torch._check(bias.is_contiguous() and bias.device == x1.device)
+    return output
+
+
 def eagle_indexed_gate_norm_modulate(
     residual: torch.Tensor,
     gate: torch.Tensor,

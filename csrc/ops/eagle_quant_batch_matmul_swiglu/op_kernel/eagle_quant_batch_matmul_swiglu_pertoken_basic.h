@@ -143,8 +143,9 @@ template <TemplateBasicTypeForClass> class BmmDequantPertokenBasic {
         batch_ = tilingData->params.batchC;
         biasThreeDim_ = tilingData->params.biasThreeDim;
 
-        hasBias_ = tilingData->matmulTiling.isBias;
         biasDtype_ = tilingData->params.biasDtype;
+        // FP32 bias is added in the vector epilogue, not by the Cube matmul.
+        hasBias_ = tilingData->matmulTiling.isBias || biasDtype_ == DT_FLOAT;
         if (biasDtype_ == DT_INT32 || biasDtype_ == DT_FLOAT) {
             biasDtypeSize_ = sizeof(int32_t);
         } else {

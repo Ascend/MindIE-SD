@@ -2,6 +2,7 @@
 #include <string_view>
 #include "torch_npu/csrc/framework/utils/OpAdapter.h"
 #include "torch_npu/csrc/core/npu/NPUFormat.h"
+#include "torch_npu/csrc/aten/CustomFunctions.h"
 #include "pytorch_npu_helper.h"
 #include "eagle_quant_batch_matmul_swiglu.h"
 
@@ -33,19 +34,23 @@ void CheckTensor(const at::Tensor &tensor, const at::Tensor &x1, const char *nam
     TORCH_CHECK(format == ACL_FORMAT_ND || (allowNz && format == ACL_FORMAT_FRACTAL_NZ), name,
         allowNz ? " must use ND or FRACTAL_NZ storage" : " must use ND storage");
 }
-}
 
-at::Tensor eagle_quant_batch_matmul_swiglu_impl_npu(const at::Tensor &x1, const at::Tensor &x2, const at::Tensor &scale,
+at::Tensor RunQbmmSwiglu(const at::Tensor &x1, const at::Tensor &x2, const at::Tensor &scale,
     const c10::optional<at::Tensor> &offset, const c10::optional<at::Tensor> &bias,
     const c10::optional<at::Tensor> &pertoken_scale, c10::optional<at::ScalarType> requested_dtype, bool transpose_x1,
-    bool transpose_x2, int64_t group_size) {
-    const auto output_dtype = requested_dtype.value_or(at::kBFloat16);
+    bool transpose_x2, int64_t group_size, bool vae) {
+    const auto output_dtype = requested_dtype.value_or(vae ? at::kHalf : at::kBFloat16);
     TORCH_CHECK(
         x1.dim() >= 2 && x1.dim() <= 6 && x2.dim() >= 2 && x2.dim() <= 6, "x1 and x2 must have 2 to 6 dimensions");
     TORCH_CHECK(
         x1.scalar_type() == at::kChar && x2.scalar_type() == at::kChar, "the 910B plugin accepts INT8 x1 and x2");
     TORCH_CHECK(output_dtype == at::kBFloat16 || output_dtype == at::kHalf, "output_dtype must be BF16 or FP16");
-    TORCH_CHECK(!bias.has_value(), "bias is not supported; pass None");
+    if (vae) {
+        TORCH_CHECK(bias.has_value() && bias->scalar_type() == at::kFloat && output_dtype == at::kHalf,
+            "VAE SwiGLU requires FP32 bias and FP16 output");
+    } else {
+        TORCH_CHECK(!bias.has_value(), "bias is not supported; pass None");
+    }
     TORCH_CHECK(pertoken_scale.has_value(), "pertoken_scale is required");
     TORCH_CHECK(scale.scalar_type() == at::kFloat && pertoken_scale->scalar_type() == at::kFloat,
         "channel and token scales must be FP32");
@@ -65,6 +70,7 @@ at::Tensor eagle_quant_batch_matmul_swiglu_impl_npu(const at::Tensor &x1, const 
     const auto n = x2.size(transpose_x2 ? -2 : -1);
     TORCH_CHECK(m > 0 && k > 0, "M and K must be positive");
     TORCH_CHECK(n > 0 && n % 2 == 0, "SwiGLU requires positive even N");
+    TORCH_CHECK(!bias.has_value() || (bias->dim() == 1 && bias->numel() == n), "bias must have shape [N]");
     if (transpose_x2 && at_npu::native::get_npu_format(x2) == ACL_FORMAT_FRACTAL_NZ) {
         TORCH_CHECK((n / 2) % 16 == 0, "NZ weights require N/2 aligned to 16");
     }
@@ -90,6 +96,13 @@ at::Tensor eagle_quant_batch_matmul_swiglu_impl_npu(const at::Tensor &x1, const 
     auto batchB = x2.numel() / (k * n);
     TORCH_CHECK((batchA == 1 || batchA == batch) && (batchB == 1 || batchB == batch),
         "only equal batches or whole-matrix broadcasting are supported");
+    if (vae && m <= 256) {
+        const auto activation = transpose_x1 ? x1.transpose(-2, -1) : x1;
+        const auto projection_weight = transpose_x2 ? x2.transpose(-2, -1) : x2;
+        auto projected = at_npu::native::custom_ops::npu_quant_matmul(
+            activation, projection_weight, scale, offset, pertoken_scale, bias, static_cast<int64_t>(output_dtype));
+        return at_npu::native::custom_ops::npu_swiglu(projected, -1);
+    }
     shape[rank - 1] = n / 2;
     at::Tensor out = at_npu::native::empty_with_format(shape, x1.options().dtype(output_dtype), ACL_FORMAT_ND);
     int64_t dtype = static_cast<int64_t>(ConvertToAclDataType(output_dtype));
@@ -103,4 +116,21 @@ at::Tensor eagle_quant_batch_matmul_swiglu_impl_npu(const at::Tensor &x1, const 
             x1, weight, scale, offset, bias, pertoken_scale, dtype, transpose_x1, transpose_x2, group_size, out);
     }
     return out;
+}
+}
+
+at::Tensor eagle_quant_batch_matmul_swiglu_impl_npu(const at::Tensor &x1, const at::Tensor &x2, const at::Tensor &scale,
+    const c10::optional<at::Tensor> &offset, const c10::optional<at::Tensor> &bias,
+    const c10::optional<at::Tensor> &pertoken_scale, c10::optional<at::ScalarType> output_dtype, bool transpose_x1,
+    bool transpose_x2, int64_t group_size) {
+    return RunQbmmSwiglu(
+        x1, x2, scale, offset, bias, pertoken_scale, output_dtype, transpose_x1, transpose_x2, group_size, false);
+}
+
+at::Tensor eagle_quant_batch_matmul_swiglu_vae_impl_npu(const at::Tensor &x1, const at::Tensor &x2,
+    const at::Tensor &scale, const c10::optional<at::Tensor> &offset, const c10::optional<at::Tensor> &bias,
+    const c10::optional<at::Tensor> &pertoken_scale, c10::optional<at::ScalarType> output_dtype, bool transpose_x1,
+    bool transpose_x2, int64_t group_size) {
+    return RunQbmmSwiglu(
+        x1, x2, scale, offset, bias, pertoken_scale, output_dtype, transpose_x1, transpose_x2, group_size, true);
 }
