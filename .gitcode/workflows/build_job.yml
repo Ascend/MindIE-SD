@@ -26,6 +26,9 @@ jobs:
     select: selected_by_default
     needs: [ ]
     runs-on: [ self-hosted, default, "${{ inputs.runs_on_arch }}", cpu=64 ]
+    permissions:
+      id-token: write
+      repository: read
     container:
       image: ${{ inputs.CP_DOCKER_IMG }}
       options: --user root
