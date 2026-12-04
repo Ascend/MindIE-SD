@@ -78,7 +78,7 @@ def _reference_all(qkv, cos, sin, eps=EPS):
         value = _reference(packed[:, :, branch, :], cos_rows, sin_rows, eps)
         expected.append(value.reshape(batch, seq, HEADS, HEAD_DIM))
     expected.append(packed[:, :, 2, :].reshape(batch, seq, HEADS, HEAD_DIM).contiguous())
-    return tuple(expected)
+    return expected[0], expected[1], expected[2]
 
 
 def _make_inputs(batch, seq, rope_batch, seed):
@@ -94,8 +94,6 @@ def _assert_bitwise(actual, expected, message):
     assert torch.equal(actual.contiguous().view(torch.int16), expected.contiguous().view(torch.int16)), message
 
 
-# Q/K keep FP32 through RMSNorm and RoPE and round once to FP16; the CPU reference
-# sums in a different order than the vector unit, so allow one rounding step.
 QK_ATOL = 2**-10
 QK_RTOL = 2**-10
 QK_REQUIRED_MATCHED_RATIO = 0.99

@@ -432,7 +432,7 @@ assert key_out.data_ptr() == key.data_ptr()
 
 ### h3_vae_qkv_norm_rope
 
-将 MiniMax H3 视频 VAE decoder 的逐 head Q/K RMSNorm 与 split-half RoPE 融合为单个 AscendC 算子，并可选把 V 拷贝为 BNSD 布局。Q/K 归一化保持 FP32 计算，旋转前仅做一次 FP16 舍入；RoPE 使用 FP16 cos/sin 表、FP32 乘加和一次最终 FP16 舍入。
+将 MiniMax H3 视频 VAE decoder 的逐 head Q/K RMSNorm 与 split-half RoPE 融合为单个 AscendC 算子，并可选把 V 拷贝为 BNSD 布局。Q/K 归一化保持 FP32 计算，并在旋转前舍入为 FP16。RoPE 的两个乘积分别舍入为 FP16 后再执行 FP16 加法，与 checkpoint 的 eager 计算顺序一致。Q 和 K/V 由交替的 AIV 核处理，连续的 cos/sin 行按 tile 一次载入。
 
 ```python
 from mindiesd import h3_vae_qkv_norm_rope
@@ -444,9 +444,10 @@ h3_vae_qkv_norm_rope(qkv, cos, sin, eps=1e-5, copy_value=True) -> torch.Tensor
 
 - `qkv`：连续的 NPU FP16 `[B,S,32,192]`，每个 head 依次打包 `[Q(64), K(64), V(64)]`。
 - `cos`/`sin`：同设备连续的 FP16 `[1|B,S,1,48]` 表，batch 维可为 1 或 B。
+- batch 与序列长度的乘积不得超过 262144，epsilon 转换为 FP32 后须保持有限且为正。
 - `copy_value=True` 返回含 V 的 FP16 `[3,B,32,S,64]`，`False` 返回 `[2,B,32,S,64]`。
 - 逻辑 BSND 视图为 `out.transpose(2,3)`；Q/K 保留连续的 BNSD 底层存储，后续 `transpose(1,2)` 为无拷贝视图。
-- 注册于 ascend910b/ascend910_93。非法参数抛出 `ParametersInvalid`，底层执行错误原样传播。
+- 注册于 ascend910b/ascend910_93。Python 校验失败抛出 `ParametersInvalid`，底层契约拒绝与执行错误原样传播。
 
 ---
 

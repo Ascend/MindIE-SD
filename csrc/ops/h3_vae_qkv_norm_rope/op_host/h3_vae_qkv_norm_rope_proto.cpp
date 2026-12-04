@@ -34,8 +34,7 @@ constexpr int64_t ROTARY_DIM = 48;
 constexpr int64_t QKV_WIDTH = 3 * HEAD_DIM;
 } // namespace
 
-static ge::graphStatus InferShapeH3VaeQkvNormRope(gert::InferShapeContext *context)
-{
+static ge::graphStatus InferShapeH3VaeQkvNormRope(gert::InferShapeContext *context) {
     if (context == nullptr) {
         return ge::GRAPH_FAILED;
     }
@@ -57,9 +56,8 @@ static ge::graphStatus InferShapeH3VaeQkvNormRope(gert::InferShapeContext *conte
         OP_LOGE("H3VaeQkvNormRope", "qkv must be [B,S,32,192].");
         return ge::GRAPH_FAILED;
     }
-    if (cosShape->GetDimNum() != 4 || sinShape->GetDimNum() != 4 ||
-        cosShape->GetDim(2) != 1 || sinShape->GetDim(2) != 1 ||
-        cosShape->GetDim(3) != ROTARY_DIM || sinShape->GetDim(3) != ROTARY_DIM) {
+    if (cosShape->GetDimNum() != 4 || sinShape->GetDimNum() != 4 || cosShape->GetDim(2) != 1 ||
+        sinShape->GetDim(2) != 1 || cosShape->GetDim(3) != ROTARY_DIM || sinShape->GetDim(3) != ROTARY_DIM) {
         OP_LOGE("H3VaeQkvNormRope", "cos/sin must be [1|B,S,1,48].");
         return ge::GRAPH_FAILED;
     }
@@ -82,8 +80,7 @@ static ge::graphStatus InferShapeH3VaeQkvNormRope(gert::InferShapeContext *conte
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus InferDataTypeH3VaeQkvNormRope(gert::InferDataTypeContext *context)
-{
+static ge::graphStatus InferDataTypeH3VaeQkvNormRope(gert::InferDataTypeContext *context) {
     if (context == nullptr) {
         return ge::GRAPH_FAILED;
     }

@@ -42,8 +42,7 @@ constexpr uint32_t MAX_AIV_CORES = 40;
 constexpr uint32_t MAX_TOKENS = 262144;
 } // namespace
 
-static ge::graphStatus TilingH3VaeQkvNormRope(gert::TilingContext *context)
-{
+static ge::graphStatus TilingH3VaeQkvNormRope(gert::TilingContext *context) {
     if (context == nullptr || context->GetAttrs() == nullptr || context->GetPlatformInfo() == nullptr ||
         context->GetRawTilingData() == nullptr) {
         return ge::GRAPH_FAILED;
@@ -54,8 +53,8 @@ static ge::graphStatus TilingH3VaeQkvNormRope(gert::TilingContext *context)
     const gert::CompileTimeTensorDesc *qkvDesc = context->GetInputDesc(INPUT_QKV);
     const gert::CompileTimeTensorDesc *cosDesc = context->GetInputDesc(INPUT_COS);
     const gert::CompileTimeTensorDesc *sinDesc = context->GetInputDesc(INPUT_SIN);
-    if (qkvShape == nullptr || cosShape == nullptr || sinShape == nullptr ||
-        qkvDesc == nullptr || cosDesc == nullptr || sinDesc == nullptr) {
+    if (qkvShape == nullptr || cosShape == nullptr || sinShape == nullptr || qkvDesc == nullptr || cosDesc == nullptr ||
+        sinDesc == nullptr) {
         OP_LOGE(context->GetNodeName(), "Input shape or descriptor is null.");
         return ge::GRAPH_FAILED;
     }
@@ -137,8 +136,7 @@ static ge::graphStatus TilingH3VaeQkvNormRope(gert::TilingContext *context)
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus TilingPrepareForH3VaeQkvNormRope(gert::TilingParseContext *context)
-{
+static ge::graphStatus TilingPrepareForH3VaeQkvNormRope(gert::TilingParseContext *context) {
     if (context == nullptr) {
         return ge::GRAPH_FAILED;
     }

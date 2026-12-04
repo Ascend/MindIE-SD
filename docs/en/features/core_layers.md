@@ -507,7 +507,7 @@ split_qkv_norm_rope_concat(
 
 ### h3_vae_qkv_norm_rope
 
-Fuses per-head Q/K RMSNorm and split-half RoPE for the MiniMax H3 video VAE decoder into one AscendC operator, with an optional V copy into BNSD layout. Q/K normalization stays FP32 and rounds to FP16 once before rotation; RoPE uses FP16 cos/sin tables, FP32 multiply-add, and one final FP16 rounding.
+Fuses per-head Q/K RMSNorm and split-half RoPE for the MiniMax H3 video VAE decoder into one AscendC operator, with an optional V copy into BNSD layout. Q/K normalization stays FP32 and rounds to FP16 before rotation. Each RoPE product rounds to FP16 before the FP16 addition, matching the checkpoint's eager arithmetic. Q and K/V run on alternating AIV cores; contiguous cos/sin rows are loaded once per tile.
 
 ```python
 from mindiesd import h3_vae_qkv_norm_rope
@@ -519,9 +519,10 @@ h3_vae_qkv_norm_rope(qkv, cos, sin, eps=1e-5, copy_value=True) -> torch.Tensor
 
 - `qkv`: contiguous NPU FP16 `[B,S,32,192]`, packed per head as `[Q(64), K(64), V(64)]`.
 - `cos`/`sin`: contiguous FP16 `[1|B,S,1,48]` tables on the same device; batch may be 1 or B.
+- Batch times sequence length must not exceed 262144; epsilon must remain finite and positive after conversion to FP32.
 - Returns FP16 `[3,B,32,S,64]` with V when `copy_value=True`, or `[2,B,32,S,64]` without V.
 - The logical BSND view is `out.transpose(2,3)`; Q/K keep a contiguous BNSD backing store, so a later `transpose(1,2)` is a view without a copy.
-- Registered on ascend910b/ascend910_93. Invalid inputs raise `ParametersInvalid`; operator execution errors propagate unchanged.
+- Registered on ascend910b/ascend910_93. Python validation errors raise `ParametersInvalid`; native contract rejections and execution errors propagate unchanged.
 
 ---
 

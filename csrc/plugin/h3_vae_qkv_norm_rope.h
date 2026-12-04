@@ -17,10 +17,6 @@
 #include <ATen/Tensor.h>
 
 at::Tensor h3_vae_qkv_norm_rope_impl_npu(
-    const at::Tensor &qkv,
-    const at::Tensor &cos,
-    const at::Tensor &sin,
-    double eps,
-    bool copy_value);
+    const at::Tensor &qkv, const at::Tensor &cos, const at::Tensor &sin, double eps, bool copy_value);
 
 #endif // H3_VAE_QKV_NORM_ROPE_MINDIE_SD_IMPL_H

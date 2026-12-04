@@ -27,9 +27,7 @@ constexpr int64_t HEAD_DIM = 64;
 constexpr int64_t ROTARY_DIM = 48;
 constexpr int64_t QKV_WIDTH = 3 * HEAD_DIM;
 
-void CheckRopeInput(const at::Tensor &tensor, const at::Tensor &qkv, int64_t batch, int64_t seq,
-    const char *name)
-{
+void CheckRopeInput(const at::Tensor &tensor, const at::Tensor &qkv, int64_t batch, int64_t seq, const char *name) {
     TORCH_CHECK(tensor.device() == qkv.device(), name, " must be on the same NPU as qkv");
     TORCH_CHECK(tensor.scalar_type() == at::kHalf, name, " must be float16");
     TORCH_CHECK(tensor.is_contiguous(), name, " must be contiguous");
@@ -41,15 +39,9 @@ void CheckRopeInput(const at::Tensor &tensor, const at::Tensor &qkv, int64_t bat
 } // namespace
 
 at::Tensor h3_vae_qkv_norm_rope_impl_npu(
-    const at::Tensor &qkv,
-    const at::Tensor &cos,
-    const at::Tensor &sin,
-    double eps,
-    bool copy_value)
-{
+    const at::Tensor &qkv, const at::Tensor &cos, const at::Tensor &sin, double eps, bool copy_value) {
     TORCH_CHECK(qkv.device().type() == c10::DeviceType::PrivateUse1, "qkv must be an NPU tensor");
-    TORCH_CHECK(qkv.dim() == 4 && qkv.size(2) == HEADS && qkv.size(3) == QKV_WIDTH,
-        "qkv must be [B,S,32,192]");
+    TORCH_CHECK(qkv.dim() == 4 && qkv.size(2) == HEADS && qkv.size(3) == QKV_WIDTH, "qkv must be [B,S,32,192]");
     TORCH_CHECK(qkv.scalar_type() == at::kHalf, "qkv must be float16");
     TORCH_CHECK(qkv.is_contiguous(), "qkv must be contiguous");
     TORCH_CHECK(qkv.size(0) > 0 && qkv.size(1) > 0, "qkv batch and sequence must be positive");
@@ -58,6 +50,7 @@ at::Tensor h3_vae_qkv_norm_rope_impl_npu(
         "eps must be finite and positive after conversion to float32");
     const int64_t batch = qkv.size(0);
     const int64_t seq = qkv.size(1);
+    TORCH_CHECK(batch <= 262144 / seq, "packed token count exceeds the supported range");
     CheckRopeInput(cos, qkv, batch, seq, "cos");
     CheckRopeInput(sin, qkv, batch, seq, "sin");
 

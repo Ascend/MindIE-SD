@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-# coding=utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -17,7 +15,7 @@ import math
 import torch
 
 from ..utils import ParametersInvalid
-from . import register_ops  # noqa: F401  Register the existing C++ operator.
+from . import register_ops
 
 HEADS = 32
 HEAD_DIM = 64
@@ -57,6 +55,11 @@ def _validate_inputs(qkv, cos, sin, eps, copy_value):
         raise ParametersInvalid("h3_vae_qkv_norm_rope: eps must be a finite positive number")
 
 
+def _execute_h3_vae_qkv_norm_rope(qkv, cos, sin, eps, copy_value):
+    """Dispatch framework-validated tensors through the checked native operator."""
+    return torch.ops.mindiesd.h3_vae_qkv_norm_rope(qkv, cos, sin, eps, copy_value)
+
+
 def h3_vae_qkv_norm_rope(
     qkv: torch.Tensor,
     cos: torch.Tensor,
@@ -84,7 +87,7 @@ def h3_vae_qkv_norm_rope(
     _validate_inputs(qkv, cos, sin, eps, copy_value)
     if qkv.device.type != "npu":
         raise ParametersInvalid("h3_vae_qkv_norm_rope: qkv must be an NPU tensor")
-    return torch.ops.mindiesd.h3_vae_qkv_norm_rope(qkv, cos, sin, eps, copy_value)
+    return _execute_h3_vae_qkv_norm_rope(qkv, cos, sin, eps, copy_value)
 
 
 @register_ops.register_mindie_fake_op("h3_vae_qkv_norm_rope")
