@@ -13,12 +13,6 @@ env:
   pr_id: ${{ atomgit.event.pull_request.number }}
   owner_name: Ascend
 
-permissions:
-  project: read
-  repository: read
-  id-token: write
-  pr: write
-  note: write
 
 stages:
   stage1:
@@ -26,8 +20,8 @@ stages:
     select: selected_by_default
     jobs:
 
-      pre_commit:
-        name: pre_commit
+      pre-commit:
+        name: pre-commit
         runs-on: [ self-hosted, default, x86, cpu=4 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/common:latest
@@ -47,6 +41,9 @@ stages:
             uses: openlibing-pre-commit-action
 
       Detect_file_changes:
+        permissions:
+          repository: read
+          pr: read
         name: Detect_file_changes
         runs-on: [ self-hosted, default, x86, cpu=4 ]
         container:
@@ -94,6 +91,9 @@ stages:
               fi
 
       sca-pr:
+        permissions:
+          repository: read
+          id-token: write
         name: sca-pr
         runs-on: [ self-hosted, default, x86, cpu=4 ]
         container:
@@ -107,6 +107,9 @@ stages:
             with:
               project-name: MindIE
       malicious-scan:
+        permissions:
+          repository: read
+          id-token: write
         name: antipoison
         runs-on: [ self-hosted, default, x86, cpu=4 ]
         container:
@@ -121,6 +124,9 @@ stages:
               project-name: MindIE
               # rule、debug、platform-domain 等为可选项
       associate_pr_comment:
+        permissions:
+          repository: read
+          action: read
         name: associate_pr_comment
         select: selected_by_default
         runs-on: [ self-hosted, default, x86, cpu=16 ]
@@ -187,6 +193,9 @@ post:
         base_branch: "${{ atomgit.event.pull_request.base.ref }}"
 
     query_pipeline:
+      permissions:
+          repository: read
+          action: read
       name: associate_pr_comment
       select: selected_by_default
       runs-on: [ self-hosted, default, x86, cpu=4 ]
