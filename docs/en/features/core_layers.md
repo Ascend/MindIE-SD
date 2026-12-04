@@ -267,6 +267,7 @@ The fused operator series interfaces provide Ascend high-performance fused opera
 | rms_norm_indexed_scale_shift_dynamic_mx_quant | Function | Fused RMSNorm, indexed AdaLN affine and dynamic MX quantization operator |
 | indexed_gate_rms_norm_scale_shift_dynamic_mx_quant | Function | Fused indexed gate residual RMSNorm, indexed AdaLN affine and dynamic MX quantization operator |
 | split_qkv_norm_rope_concat | Function | Fused Split QKV, Q/K RMSNorm, partial RoPE, and optional V copy |
+| h3_vae_qkv_norm_rope | Function | Fused H3 VAE Q/K RMSNorm and split-half RoPE with optional V BNSD copy |
 | get_activation_layer | Function | Get activation function instance (with NPU-accelerated versions) |
 | transpose_dynamic_quant | Function | Transpose + dynamic quantization fused operator (FP8 output, configurable quant axis) |
 
@@ -501,6 +502,27 @@ split_qkv_norm_rope_concat(
 - Returns `(q_out, k_out, v_out)`, each `[T,N,D]`; the third value is `None` when `v_out=None`.
 - `validate_values=False` by default so only metadata is checked; set it to `True` for debugging or boundary checks to avoid full-tensor scans and host synchronization on hot paths.
 - 950PR&950DT products reference stack: CANN 9.2.1, torch_npu 2.10.0.post7, triton-ascend 3.6.0.post2. A6 requires an available Ascend 960DT.
+
+---
+
+### h3_vae_qkv_norm_rope
+
+Fuses per-head Q/K RMSNorm and split-half RoPE for the MiniMax H3 video VAE decoder into one AscendC operator, with an optional V copy into BNSD layout. Q/K normalization stays FP32 and rounds to FP16 before rotation. Each RoPE product rounds to FP16 before the FP16 addition, matching the checkpoint's eager arithmetic. Q and K/V run on alternating AIV cores; contiguous cos/sin rows are loaded once per tile.
+
+```python
+from mindiesd import h3_vae_qkv_norm_rope
+```
+
+```python
+h3_vae_qkv_norm_rope(qkv, cos, sin, eps=1e-5, copy_value=True) -> torch.Tensor
+```
+
+- `qkv`: contiguous NPU FP16 `[B,S,32,192]`, packed per head as `[Q(64), K(64), V(64)]`.
+- `cos`/`sin`: contiguous FP16 `[1|B,S,1,48]` tables on the same device; batch may be 1 or B.
+- Batch times sequence length must not exceed 262144; epsilon must remain finite and positive after conversion to FP32.
+- Returns FP16 `[3,B,32,S,64]` with V when `copy_value=True`, or `[2,B,32,S,64]` without V.
+- The logical BSND view is `out.transpose(2,3)`; Q/K keep a contiguous BNSD backing store, so a later `transpose(1,2)` is a view without a copy.
+- Registered on ascend910b/ascend910_93. Python validation errors raise `ParametersInvalid`; native contract rejections and execution errors propagate unchanged.
 
 ---
 

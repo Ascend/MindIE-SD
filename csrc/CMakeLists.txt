@@ -78,6 +78,7 @@ add_library(PTAExtensionOPS SHARED
     ./plugin/eagle_rms_norm_indexed_scale_shift.cpp
     ./plugin/norm_rope_concat.cpp
     ./plugin/eagle_split_norm_rope_concat.cpp
+    ./plugin/h3_vae_qkv_norm_rope.cpp
     ./plugin/eagle_ffn_linear.cpp
     ./plugin/eagle_quant_batch_matmul_swiglu.cpp
     ./plugin/eagle_hadamard_quant.cpp

@@ -264,6 +264,7 @@ out = sparse_attention(
 | rms_norm_indexed_scale_shift_dynamic_mx_quant | 函数 | RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合算子 |
 | indexed_gate_rms_norm_scale_shift_dynamic_mx_quant | 函数 | 索引门控残差 RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合算子 |
 | split_qkv_norm_rope_concat | 函数 | Split QKV、Q/K RMSNorm、Partial RoPE 与可选 V 拷贝融合算子 |
+| h3_vae_qkv_norm_rope | 函数 | H3 VAE Q/K RMSNorm 与 split-half RoPE 融合算子，可选 V 的 BNSD 拷贝 |
 | get_activation_layer | 函数 | 获取激活函数实例（含 NPU 加速版本） |
 | transpose_dynamic_quant | 函数 | 转置 + 动态量化融合算子（FP8 输出，量化轴可配置） |
 
@@ -428,6 +429,27 @@ query_out, key_out = apply_rotary_pos_emb(
 assert query_out.data_ptr() == query.data_ptr()
 assert key_out.data_ptr() == key.data_ptr()
 ```
+
+### h3_vae_qkv_norm_rope
+
+将 MiniMax H3 视频 VAE decoder 的逐 head Q/K RMSNorm 与 split-half RoPE 融合为单个 AscendC 算子，并可选把 V 拷贝为 BNSD 布局。Q/K 归一化保持 FP32 计算，并在旋转前舍入为 FP16。RoPE 的两个乘积分别舍入为 FP16 后再执行 FP16 加法，与 checkpoint 的 eager 计算顺序一致。Q 和 K/V 由交替的 AIV 核处理，连续的 cos/sin 行按 tile 一次载入。
+
+```python
+from mindiesd import h3_vae_qkv_norm_rope
+```
+
+```python
+h3_vae_qkv_norm_rope(qkv, cos, sin, eps=1e-5, copy_value=True) -> torch.Tensor
+```
+
+- `qkv`：连续的 NPU FP16 `[B,S,32,192]`，每个 head 依次打包 `[Q(64), K(64), V(64)]`。
+- `cos`/`sin`：同设备连续的 FP16 `[1|B,S,1,48]` 表，batch 维可为 1 或 B。
+- batch 与序列长度的乘积不得超过 262144，epsilon 转换为 FP32 后须保持有限且为正。
+- `copy_value=True` 返回含 V 的 FP16 `[3,B,32,S,64]`，`False` 返回 `[2,B,32,S,64]`。
+- 逻辑 BSND 视图为 `out.transpose(2,3)`；Q/K 保留连续的 BNSD 底层存储，后续 `transpose(1,2)` 为无拷贝视图。
+- 注册于 ascend910b/ascend910_93。Python 校验失败抛出 `ParametersInvalid`，底层契约拒绝与执行错误原样传播。
+
+---
 
 ### add_layer_norm
 
