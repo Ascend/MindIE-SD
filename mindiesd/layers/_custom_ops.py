@@ -106,6 +106,12 @@ def eagle_indexed_gate_norm_modulate(
     norm_type: int = 0,
     eps: float = 1e-6,
     output_dtype: torch.dtype | None = None,
+    *,
+    norm_in_fp32: bool = False,
+    norm_out_fp32: bool = True,
+    gate_col_start: int | None = None,
+    shift_col_start: int | None = None,
+    scale_col_start: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return (updated residual, modulated RMSNorm), with independent output dtype.
 
@@ -117,10 +123,13 @@ def eagle_indexed_gate_norm_modulate(
     argument reserves the interface; this mode requires a non-None weight.
     bias is reserved for future normalization modes and must be None.
 
-    All intermediate arithmetic stays FP32, including the updated residual
-    consumed by normalization. Both contiguous outputs use output_dtype
-    (FP16/BF16), defaulting to residual.dtype. Strided inputs are materialized
-    as contiguous ND in the native wrapper before the kernel launch.
+    By default the gated residual rounds to BF16 before both RMSNorm and the
+    residual output. The weighted RMSNorm result stays in FP32 for scale and
+    shift. Set norm_in_fp32=True to keep the gated residual in FP32, or
+    norm_out_fp32=False to round the weighted result to BF16 before modulation.
+    Both returned tensors use output_dtype, defaulting to residual.dtype.
+    A table with a column start can be wider than D; its D selected columns
+    start at that element offset. Each table may have its own physical row width.
     """
     return torch.ops.mindiesd.eagle_indexed_gate_norm_modulate(
         residual,
@@ -134,12 +143,33 @@ def eagle_indexed_gate_norm_modulate(
         norm_type=norm_type,
         eps=eps,
         output_dtype=output_dtype,
+        norm_in_fp32=norm_in_fp32,
+        norm_out_fp32=norm_out_fp32,
+        gate_col_start=gate_col_start,
+        shift_col_start=shift_col_start,
+        scale_col_start=scale_col_start,
     )
 
 
 @register_ops.register_mindie_fake_op("eagle_indexed_gate_norm_modulate")
 def eagle_indexed_gate_norm_modulate_fake(
-    residual, gate, branch, shift, scale, indices, weight=None, bias=None, norm_type=0, eps=1e-6, output_dtype=None
+    residual,
+    gate,
+    branch,
+    shift,
+    scale,
+    indices,
+    weight=None,
+    bias=None,
+    norm_type=0,
+    eps=1e-6,
+    output_dtype=None,
+    *,
+    norm_in_fp32=False,
+    norm_out_fp32=True,
+    gate_col_start=None,
+    shift_col_start=None,
+    scale_col_start=None,
 ):
     if norm_type != 0:
         raise ValueError("eagle_indexed_gate_norm_modulate: only norm_type=0 (weighted RMSNorm) is supported")
@@ -168,11 +198,14 @@ def eagle_indexed_gate_norm_modulate_fake(
     torch._check(branch.shape[1] == hidden)
     torch._check(gate.dim() == 2)
     torch._check(gate.shape[0] >= 1)
-    torch._check(gate.shape[1] == hidden)
-    for value in (shift, scale):
-        torch._check(value.dim() == 2)
-        torch._check(value.shape[0] == gate.shape[0])
-        torch._check(value.shape[1] == hidden)
+    for table, start in ((gate, gate_col_start), (shift, shift_col_start), (scale, scale_col_start)):
+        torch._check(table.dim() == 2)
+        torch._check(table.shape[0] == gate.shape[0])
+        if start is None:
+            torch._check(table.shape[1] == hidden, lambda: "a compact modulation table must have D columns")
+        else:
+            torch._check(start >= 0, lambda: "column starts must be nonnegative")
+            torch._check(start <= table.shape[1] - hidden, lambda: "the selected D columns must fit inside the table")
     torch._check(weight.dim() == 1)
     torch._check(weight.shape[0] == hidden)
     torch._check(indices.dim() == 1)

@@ -3,10 +3,12 @@
 import ast
 import importlib
 import os
+import sys
 import unittest
 from itertools import product
 from math import prod
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
@@ -157,10 +159,11 @@ def test_fixture_selects_logical_device_and_actual_registered_family(monkeypatch
         monkeypatch.setattr(module, "verify_selected_die", Mock())
         select.return_value = Mock(index=1)
     fixture = module.npu_device if "indexed" in name else module.device_fixture
+    monkeypatch.setitem(sys.modules, "mindiesd", ModuleType("mindiesd"))
     assert fixture.__wrapped__() == select.return_value
     select.assert_called_once_with()
     assert os.environ["ASCEND_RT_VISIBLE_DEVICES"] == "1,2"
-    if family == "A2" or (family in ("A3", "A5") and name == "eagle_split_norm_rope_concat"):
+    if family in ("A2", "A5") or (family == "A3" and name == "eagle_split_norm_rope_concat"):
         module.supported_soc_fixture.__wrapped__("npu:1")
     else:
         with pytest.raises(unittest.SkipTest):

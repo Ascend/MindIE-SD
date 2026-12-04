@@ -157,9 +157,11 @@ TORCH_LIBRARY(mindiesd, m) {
     m.def("mul_add(Tensor a, Tensor b, Tensor c) -> Tensor");
     m.def("eagle_rms_norm_indexed_scale_shift(Tensor x, Tensor weight, Tensor shift, Tensor scale, "
           "Tensor indices, float eps) -> Tensor");
-    m.def("eagle_indexed_gate_norm_modulate(Tensor residual, Tensor gate, Tensor branch, "
-          "Tensor shift, Tensor scale, Tensor indices, Tensor? weight=None, Tensor? bias=None, int norm_type=0, "
-          "float eps=1e-6, ScalarType? output_dtype=None) -> (Tensor, Tensor)");
+    m.def(
+        "eagle_indexed_gate_norm_modulate(Tensor residual, Tensor gate, Tensor branch, "
+        "Tensor shift, Tensor scale, Tensor indices, Tensor? weight=None, Tensor? bias=None, int norm_type=0, "
+        "float eps=1e-6, ScalarType? output_dtype=None, *, bool norm_in_fp32=False, bool norm_out_fp32=True, "
+        "SymInt? gate_col_start=None, SymInt? shift_col_start=None, SymInt? scale_col_start=None) -> (Tensor, Tensor)");
     m.def("eagle_ffn_linear(Tensor x, Tensor weight1, Tensor weight2, \
         Tensor? bias1=None, Tensor? bias2=None, str activation='gelu', int inner_precise=0) -> Tensor");
     m.def("quant_four_over_six_a5(Tensor x, int axis=-1, str round_mode='rint', \

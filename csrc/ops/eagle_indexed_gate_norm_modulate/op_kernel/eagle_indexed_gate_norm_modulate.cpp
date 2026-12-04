@@ -13,6 +13,9 @@
 
 using namespace AscendC;
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#include "eagle_indexed_gate_norm_modulate_950.h"
+#else
 template <typename Input, typename Output, typename Index, bool Tiled = false, uint32_t TILE_SIZE = 3072>
 class KernelIndexedGateNormModulate {
   public:
@@ -26,6 +29,8 @@ class KernelIndexedGateNormModulate {
         cores_ = data.usedCores;
         eps_ = data.eps;
         inverseHidden_ = data.inverseHidden;
+        normInFp32_ = data.normInFp32;
+        normOutFp32_ = data.normOutFp32;
         if constexpr (Tiled) {
             tileCount_ = (hidden_ + TILE_SIZE - 1) / TILE_SIZE;
             const uint32_t blocks = hidden_ / 128;
@@ -33,11 +38,17 @@ class KernelIndexedGateNormModulate {
             extraTiles_ = blocks % tileCount_;
         }
         inputGm_[RESIDUAL].SetGlobalBuffer((__gm__ Input *)residual);
-        inputGm_[GATE].SetGlobalBuffer((__gm__ Input *)gate);
+        inputGm_[GATE].SetGlobalBuffer((__gm__ Input *)gate + data.gateColStart);
         inputGm_[BRANCH].SetGlobalBuffer((__gm__ Input *)branch);
         inputGm_[WEIGHT].SetGlobalBuffer((__gm__ Input *)weight);
-        inputGm_[SHIFT].SetGlobalBuffer((__gm__ Input *)shift);
-        inputGm_[SCALE].SetGlobalBuffer((__gm__ Input *)scale);
+        inputGm_[SHIFT].SetGlobalBuffer((__gm__ Input *)shift + data.shiftColStart);
+        inputGm_[SCALE].SetGlobalBuffer((__gm__ Input *)scale + data.scaleColStart);
+        inputStride_[RESIDUAL] = hidden_;
+        inputStride_[BRANCH] = hidden_;
+        inputStride_[WEIGHT] = hidden_;
+        inputStride_[GATE] = data.gateRowStride;
+        inputStride_[SHIFT] = data.shiftRowStride;
+        inputStride_[SCALE] = data.scaleRowStride;
         indicesGm_.SetGlobalBuffer((__gm__ Index *)indices);
         residualOutGm_.SetGlobalBuffer((__gm__ Output *)residualOut);
         modulatedOutGm_.SetGlobalBuffer((__gm__ Output *)modulatedOut);
@@ -128,7 +139,7 @@ class KernelIndexedGateNormModulate {
         auto local = inputQueue_[slot].template AllocTensor<Input>();
         DataCopyExtParams params{1, static_cast<uint32_t>(length * sizeof(Input)), 0, 0, 0};
         DataCopyPadExtParams<Input> padding{false, 0, 0, static_cast<Input>(0)};
-        DataCopyPad(local, inputGm_[slot][row * hidden_ + offset], params, padding);
+        DataCopyPad(local, inputGm_[slot][row * inputStride_[slot] + offset], params, padding);
         inputQueue_[slot].EnQue(local);
         // Independent input queues may load concurrently; queue events protect buffer reuse.
     }
@@ -142,11 +153,30 @@ class KernelIndexedGateNormModulate {
         return result;
     }
 
+    __aicore__ inline void RoundThroughBf16(const LocalTensor<float> &value, const LocalTensor<bfloat16_t> &scratch) {
+        Cast(scratch, value, RoundMode::CAST_RINT, hidden_);
+        PipeBarrier<PIPE_V>();
+        Cast(value, scratch, RoundMode::CAST_NONE, hidden_);
+    }
+
+    __aicore__ inline void PrepareResidual(const LocalTensor<Output> &output, const LocalTensor<float> &updated) {
+        if (!normInFp32_) {
+            // The gated Triton path rounds to BF16 before RMSNorm, even for FP16 tensors.
+            // Share the output slot for this round trip; updated feeds both RMSNorm and the output cast.
+            RoundThroughBf16(updated, output.template ReinterpretCast<bfloat16_t>());
+            PipeBarrier<PIPE_V>();
+            if constexpr (IsSameType<Output, bfloat16_t>::value) {
+                return;
+            }
+        }
+        Cast(output, updated, RoundMode::CAST_RINT, hidden_);
+    }
+
     __aicore__ inline void StoreResidual(int64_t row, const LocalTensor<float> &updated) {
         if constexpr (Tiled) {
             WaitFlag<HardEvent::MTE3_V>(residualFree_);
             auto output = weightOutputBuffer_.template Get<Output>();
-            Cast(output, updated, RoundMode::CAST_RINT, hidden_);
+            PrepareResidual(output, updated);
             SetFlag<HardEvent::V_MTE3>(residualReady_);
             WaitFlag<HardEvent::V_MTE3>(residualReady_);
             DataCopyExtParams params{1, static_cast<uint32_t>(hidden_ * sizeof(Output)), 0, 0, 0};
@@ -155,7 +185,7 @@ class KernelIndexedGateNormModulate {
             return;
         }
         auto output = residualOutQueue_.AllocTensor<Output>();
-        Cast(output, updated, RoundMode::CAST_RINT, hidden_);
+        PrepareResidual(output, updated);
         residualOutQueue_.EnQue(output);
         output = residualOutQueue_.DeQue<Output>(); // V -> MTE3
         DataCopyExtParams params{1, static_cast<uint32_t>(hidden_ * sizeof(Output)), 0, 0, 0};
@@ -343,6 +373,12 @@ class KernelIndexedGateNormModulate {
         }
         PipeBarrier<PIPE_V>();
         Mul(work, work, weight, hidden_);
+        if (!normOutFp32_) {
+            // The residual's last FP32 read is complete. Reuse its buffer for the
+            // weighted RMSNorm result's BF16 intermediate before modulation.
+            PipeBarrier<PIPE_V>();
+            RoundThroughBf16(work, updated.template ReinterpretCast<bfloat16_t>());
+        }
         return work;
     }
 
@@ -372,16 +408,26 @@ class KernelIndexedGateNormModulate {
     GlobalTensor<Index> indicesGm_;
     GlobalTensor<Output> residualOutGm_, modulatedOutGm_;
     int64_t rows_, indexedRows_;
+    int64_t inputStride_[INPUT_COUNT];
+    bool normInFp32_, normOutFp32_;
     uint32_t hidden_, aligned_, cores_;
     uint32_t tileCount_, tileBase_, extraTiles_;
     float eps_, inverseHidden_;
     event_t residualReady_, residualFree_;
 };
+#endif
 
 extern "C" __global__ __aicore__ void eagle_indexed_gate_norm_modulate(GM_ADDR residual, GM_ADDR gate, GM_ADDR branch,
     GM_ADDR weight, GM_ADDR shift, GM_ADDR scale, GM_ADDR indices, GM_ADDR residualOut, GM_ADDR modulatedOut,
     GM_ADDR workspace, GM_ADDR tiling) {
     GET_TILING_DATA(data, tiling);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    if (TILING_KEY_IS(4)) {
+        eagle_indexed_gate::Kernel950<DTYPE_RESIDUAL, DTYPE_RESIDUAL_OUT, DTYPE_INDICES> op;
+        op.Init(residual, gate, branch, weight, shift, scale, indices, residualOut, modulatedOut, data);
+        op.Process();
+    }
+#else
     if (TILING_KEY_IS(1)) {
         KernelIndexedGateNormModulate<DTYPE_RESIDUAL, DTYPE_RESIDUAL_OUT, DTYPE_INDICES, true, 2048> op;
         op.Init(residual, gate, branch, weight, shift, scale, indices, residualOut, modulatedOut, data);
@@ -399,4 +445,5 @@ extern "C" __global__ __aicore__ void eagle_indexed_gate_norm_modulate(GM_ADDR r
         op.Init(residual, gate, branch, weight, shift, scale, indices, residualOut, modulatedOut, data);
         op.Process();
     }
+#endif
 }

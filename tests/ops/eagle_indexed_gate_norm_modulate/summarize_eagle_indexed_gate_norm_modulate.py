@@ -91,7 +91,7 @@ def main():
         + [""]
         + table(minima)
         + [
-            f"Physical NPU ID={args.device_id}; warm-up={args.warmup} (default 20); "
+            f"Logical NPU ID={args.device_id}; warm-up={args.warmup} (default 20); "
             f"independent captures={args.test_count} (default 20).",
             "After changing warm-ups, collect a fresh complete set (default 20 rounds) on the same device and inputs "
             "in a new output directory. Keep all samples and warnings if variation persists.",

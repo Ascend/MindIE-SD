@@ -11,7 +11,6 @@
 # See the Mulan PSL v2 for more details.
 
 import math
-import os
 import random
 
 import torch
@@ -37,11 +36,13 @@ PROD_SCENARIOS = (
 
 
 def init_device(device_id):
-    if device_id < 0 or os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
-        raise ValueError("Use a nonnegative physical device ID; unset ASCEND_RT_VISIBLE_DEVICES")
-    import torch_npu  # noqa: F401
+    import torch_npu
 
-    torch.npu.set_device(device_id)
+    count = torch_npu.npu.device_count()
+    if not torch_npu.npu.is_available() or not 0 <= device_id < count:
+        raise ValueError(f"Requested logical device {device_id}, visible device count={count}")
+    torch_npu.npu.set_device(device_id)
+    print(f"Logical NPU ID={device_id}, name={torch_npu.npu.get_device_name(device_id)}")
     import mindiesd  # noqa: F401
 
     return f"npu:{device_id}"
@@ -85,7 +86,7 @@ def make_inputs(
     return result[0], result[1], result[2], result[3], result[4], result[5], indices
 
 
-def call_dut(inputs, output_dtype, eps=1e-6, log=True):
+def call_dut(inputs, output_dtype, eps=1e-6, log=True, *, norm_in_fp32=False, norm_out_fp32=True):
     if log:
         for name, value in zip(NAMES, inputs):
             print(
@@ -94,11 +95,23 @@ def call_dut(inputs, output_dtype, eps=1e-6, log=True):
             )
         print(
             f"layout=ND norm_type=0 eps={eps} output_dtype={output_dtype} "
+            f"norm_in_fp32={norm_in_fp32} norm_out_fp32={norm_out_fp32} "
             "DUT=torch.ops.mindiesd.eagle_indexed_gate_norm_modulate"
         )
     residual, gate, branch, weight, shift, scale, indices = inputs
     outputs = torch.ops.mindiesd.eagle_indexed_gate_norm_modulate(
-        residual, gate, branch, shift, scale, indices, weight=weight, norm_type=0, eps=eps, output_dtype=output_dtype
+        residual,
+        gate,
+        branch,
+        shift,
+        scale,
+        indices,
+        weight=weight,
+        norm_type=0,
+        eps=eps,
+        output_dtype=output_dtype,
+        norm_in_fp32=norm_in_fp32,
+        norm_out_fp32=norm_out_fp32,
     )
     assert len(outputs) == 2, "Expected exactly two DUT outputs"
     expected_dtype = output_dtype if output_dtype is not None else inputs[0].dtype
@@ -113,13 +126,17 @@ def call_dut(inputs, output_dtype, eps=1e-6, log=True):
     return outputs
 
 
-def golden(inputs, output_dtype, eps=1e-6):
-    """FP32 phases on the input device; low precision only at the two output stores."""
+def golden(inputs, output_dtype, eps=1e-6, *, norm_in_fp32=False, norm_out_fp32=True):
+    """Apply the selected precision at the input and weighted output of RMSNorm."""
     residual, gate, branch, weight, shift, scale, indices = inputs
     index = indices.long()
     updated = residual.float() + gate.float()[index] * branch.float()
+    if not norm_in_fp32:
+        updated = updated.to(torch.bfloat16).float()
     variance = (updated * updated).sum(-1, keepdim=True) / residual.shape[-1]
     normalized = updated * torch.rsqrt(variance + eps) * weight.float()
+    if not norm_out_fp32:
+        normalized = normalized.to(torch.bfloat16).float()
     output = normalized * (1.0 + scale.float()[index]) + shift.float()[index]
     return updated.to(output_dtype), output.to(output_dtype)
 
@@ -158,7 +175,7 @@ def compare(actual, expected, large=False):
         mixed = matched >= 0.99 and max_abs <= limit
         print(
             f"{name}: output_dtype={out.dtype} tolerance_dtype={out.dtype} metrics=CPU_FP64 "
-            f"reason=FP32_compute_then_output_round atol={atol} rtol={rtol} required_matched_ratio=0.99 "
+            f"atol={atol} rtol={rtol} required_matched_ratio=0.99 "
             f"absolute_floor=0.1 matched={matched:.9g} matched_ok={matched >= 0.99} max_abs={max_abs:.9g} "
             f"max_abs_ok={max_abs <= limit} index={_coordinate(worst, out.shape)} "
             f"actual={float(a[worst].item()):.9g} golden={g_worst:.9g} "

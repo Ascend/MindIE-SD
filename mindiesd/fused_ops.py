@@ -69,6 +69,9 @@ def eagle_indexed_gate_norm_modulate(
     norm_type=0,
     epsilon=1e-6,
     out_dtype=None,
+    *,
+    norm_in_fp32=False,
+    norm_out_fp32=True,
 ):
     """Forward the existing fused gate, RMSNorm and indexed modulation operator."""
     return _call_native("eagle_indexed_gate_norm_modulate", locals(), _MODULATION_KEYWORDS)

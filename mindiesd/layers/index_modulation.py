@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import struct
+from contextlib import nullcontext
 from functools import lru_cache
 from typing import Final
 
@@ -369,3 +370,108 @@ def indexed_gate(
             block_cols=block_cols,
         )
     return output
+
+
+def _dispatch_indexed_gate(residual: torch.Tensor, **kwargs) -> tuple[torch.Tensor, torch.Tensor]:
+    if residual.device.type not in ("npu", "meta"):
+        raise ValueError("indexed_gate_rms_norm_scale_shift requires NPU or Meta tensors")
+
+    from . import _custom_ops
+
+    with torch.npu.device(residual.device) if residual.device.type == "npu" else nullcontext():
+        return _custom_ops.eagle_indexed_gate_norm_modulate(residual=residual, **kwargs)
+
+
+def indexed_gate_rms_norm_scale_shift(
+    residual: torch.Tensor,
+    gate: torch.Tensor,
+    branch: torch.Tensor,
+    weight: torch.Tensor,
+    shift: torch.Tensor,
+    scale: torch.Tensor,
+    indices: torch.Tensor,
+    eps: float = 1e-6,
+    *,
+    output_dtype: torch.dtype | None = None,
+    norm_in_fp32: bool = False,
+    norm_out_fp32: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the gated residual and its weighted RMSNorm with indexed scale and shift.
+
+    For each row, compute updated = residual + gate[indices] * branch, then
+    RMSNorm(updated, weight, eps) * (1 + scale[indices]) + shift[indices].
+    By default updated rounds to BF16 before writing the residual and computing
+    RMSNorm, and the weighted RMSNorm result stays in FP32 for scale and shift.
+    Set norm_in_fp32=True to keep updated in FP32, or norm_out_fp32=False to
+    round the weighted result to BF16 before modulation. Both outputs have residual.shape
+    and use output_dtype, defaulting to residual.dtype.
+    """
+    return _dispatch_indexed_gate(
+        residual,
+        gate=gate,
+        branch=branch,
+        weight=weight,
+        shift=shift,
+        scale=scale,
+        indices=indices,
+        eps=eps,
+        output_dtype=output_dtype,
+        norm_in_fp32=norm_in_fp32,
+        norm_out_fp32=norm_out_fp32,
+    )
+
+
+def indexed_gate_rms_norm_scale_shift_packed(
+    residual: torch.Tensor,
+    adaln: torch.Tensor,
+    branch: torch.Tensor,
+    weight: torch.Tensor,
+    indices: torch.Tensor,
+    eps: float = 1e-6,
+    *,
+    previous_adaln: torch.Tensor | None = None,
+    column_starts: tuple[int, int, int] | None = None,
+    output_dtype: torch.dtype | None = None,
+    norm_in_fp32: bool = False,
+    norm_out_fp32: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Apply indexed gate/RMSNorm using D = residual.shape[-1] columns per slice.
+
+    For MiniMax-H3, adaln is [K,6D]. The same-block call reads slots (2,3,4).
+    With previous_adaln, gate comes from its slot 5, and shift and scale from
+    the current table's slots 0 and 1. For custom widths or layouts, supply
+    column_starts=(gate_start, shift_start, scale_start) in elements. Each slice
+    selects columns [start, start + D) from its parent table.
+    indices selects rows of the tables. Precision and outputs follow the compact entry point.
+    """
+    gate = adaln if previous_adaln is None else previous_adaln
+    if column_starts is None:
+        torch._check(residual.dim() == 2)
+        hidden = residual.shape[1]
+        for table in (gate, adaln):
+            torch._check(table.dim() == 2)
+            torch._check(table.shape[1] == 6 * hidden, lambda: "the default AdaLN layout requires 6D columns")
+        column_starts = (2 * hidden, 3 * hidden, 4 * hidden) if previous_adaln is None else (5 * hidden, 0, hidden)
+    elif not (
+        isinstance(column_starts, (tuple, list))
+        and len(column_starts) == 3
+        and all(isinstance(start, (int, torch.SymInt)) and not isinstance(start, bool) for start in column_starts)
+    ):
+        raise ValueError("column_starts must contain three integer column offsets (gate, shift, scale)")
+    gate_start, shift_start, scale_start = column_starts
+    return _dispatch_indexed_gate(
+        residual,
+        gate=gate,
+        branch=branch,
+        weight=weight,
+        shift=adaln,
+        scale=adaln,
+        indices=indices,
+        eps=eps,
+        output_dtype=output_dtype,
+        norm_in_fp32=norm_in_fp32,
+        norm_out_fp32=norm_out_fp32,
+        gate_col_start=gate_start,
+        shift_col_start=shift_start,
+        scale_col_start=scale_start,
+    )

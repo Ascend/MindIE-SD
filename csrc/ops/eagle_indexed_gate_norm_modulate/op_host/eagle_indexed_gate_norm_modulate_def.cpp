@@ -10,6 +10,8 @@
  * See the Mulan PSL v2 for more details.
  */
 #include "register/op_def_registry.h"
+#include <cstdlib>
+#include <string>
 
 namespace ops {
 class EagleIndexedGateNormModulate : public OpDef {
@@ -48,7 +50,18 @@ class EagleIndexedGateNormModulate : public OpDef {
         }
         this->Attr("eps").AttrType(REQUIRED).Float();
         this->Attr("output_dtype").AttrType(REQUIRED).Int(); // 0: FP16, 1: BF16
+        this->Attr("norm_in_fp32").AttrType(OPTIONAL).Bool(false);
+        this->Attr("gate_col_start").AttrType(OPTIONAL).Int(0);
+        this->Attr("shift_col_start").AttrType(OPTIONAL).Int(0);
+        this->Attr("scale_col_start").AttrType(OPTIONAL).Int(0);
+        this->Attr("norm_out_fp32").AttrType(OPTIONAL).Bool(true);
         this->AICore().AddConfig("ascend910b");
+        // build_ops.sh omits ascend950 from this semicolon-separated list on older toolkits.
+        const char *targets = std::getenv("ASCEND_COMPUTE_UNIT");
+        if (targets == nullptr || targets[0] == '\0' ||
+            (std::string(";") + targets + ";").find(";ascend950;") != std::string::npos) {
+            this->AICore().AddConfig("ascend950");
+        }
     }
 };
 OP_ADD(EagleIndexedGateNormModulate);

@@ -9,7 +9,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Small-shape accuracy for rms_norm_indexed_scale_shift against a CPU FP32 golden."""
+"""Small-shape accuracy for indexed RMSNorm and modulation layers."""
 
 import os
 
@@ -200,3 +200,31 @@ def test_a5_native_dispatch_accuracy(device, monkeypatch, entry_name, rows, hidd
     assert calls == [True]
     check_output_contract(actual, inputs)
     compare(actual.cpu(), expected)
+
+
+def test_indexed_gate_rms_norm_scale_shift_model_call(device):
+    from mindiesd import indexed_gate_rms_norm_scale_shift
+    from tests.ops.device_support import require_support
+
+    require_support("eagle_indexed_gate_norm_modulate")
+
+    def bf16(values):
+        return torch.tensor(values, dtype=torch.bfloat16, device=device)
+
+    residual = bf16([[-1, 1], [1, 1], [1, -1]])
+    gate = bf16([[0, 0], [2, 2]])
+    branch = bf16([[1, -1], [3, 4], [-1, 1]])
+    weight = bf16([2, -4])
+    shift = bf16([[10, 20], [-3, 7]])
+    scale = bf16([[1, 0], [3, -0.5]])
+    indices = torch.tensor([1, 0, 1], dtype=torch.int64, device=device)
+    residual_out, modulated_out = indexed_gate_rms_norm_scale_shift(
+        residual, gate, branch, weight, shift, scale, indices, 3.0, output_dtype=torch.float16
+    )
+
+    # Each updated row has mean square 1. With eps=3 the RMSNorm multiplier is 1/2.
+    expected_residual = torch.tensor([[1, -1], [1, 1], [-1, 1]], dtype=torch.float16)
+    expected_modulated = torch.tensor([[1, 8], [12, 18], [-7, 6]], dtype=torch.float16)
+    assert residual_out.device == modulated_out.device == device
+    torch.testing.assert_close(residual_out.cpu(), expected_residual, rtol=0, atol=0)
+    torch.testing.assert_close(modulated_out.cpu(), expected_modulated, rtol=2**-10, atol=2**-10)

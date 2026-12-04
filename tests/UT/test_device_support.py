@@ -42,7 +42,7 @@ def test_indexed_and_split_soc_support():
     for operator in ["eagle_indexed_gate_norm_modulate", "eagle_split_norm_rope_concat"]:
         assert support.supports(operator, "A2")
         assert support.supports(operator, "A3") == (operator == "eagle_split_norm_rope_concat")
-        assert support.supports(operator, "A5") == (operator == "eagle_split_norm_rope_concat")
+        assert support.supports(operator, "A5")
         assert not support.supports(operator, "Duo")
 
 
@@ -116,6 +116,30 @@ def test_invalid_logical_device_index(monkeypatch, requested):
     monkeypatch.setenv("MINDIE_TEST_DEVICE_ID", requested)
     with pytest.raises(ValueError, match="MINDIE_TEST_DEVICE_ID must be a nonnegative logical device index"):
         support.selected_device_index()
+
+
+def test_indexed_production_launcher_uses_assigned_visible_ordinal(monkeypatch):
+    import os
+    import sys
+    from types import ModuleType
+
+    from tests.ops.eagle_indexed_gate_norm_modulate.eagle_indexed_gate_norm_modulate_accuracy_common import init_device
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "3,7")
+    monkeypatch.setitem(sys.modules, "mindiesd", ModuleType("mindiesd"))
+    with (
+        patch.object(torch_npu.npu, "is_available", return_value=True),
+        patch.object(torch_npu.npu, "device_count", return_value=2),
+        patch.object(torch_npu.npu, "set_device") as select,
+        patch.object(torch_npu.npu, "get_device_name", return_value="Ascend950PR_957b", create=True),
+    ):
+        for invalid in (-1, 2, 7):
+            with pytest.raises(ValueError, match="visible device count=2"):
+                init_device(invalid)
+        select.assert_not_called()
+        assert init_device(1) == "npu:1"
+        select.assert_called_once_with(1)
+    assert os.environ["ASCEND_RT_VISIBLE_DEVICES"] == "3,7"
 
 
 def test_init_rejects_out_of_range_device(monkeypatch):

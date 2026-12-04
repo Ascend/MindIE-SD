@@ -18,11 +18,19 @@ namespace optiling {
 BEGIN_TILING_DATA_DEF(EagleIndexedGateNormModulateTilingData)
 TILING_DATA_FIELD_DEF(int64_t, rows);
 TILING_DATA_FIELD_DEF(int64_t, indexedRows);
+TILING_DATA_FIELD_DEF(int64_t, gateRowStride);
+TILING_DATA_FIELD_DEF(int64_t, shiftRowStride);
+TILING_DATA_FIELD_DEF(int64_t, scaleRowStride);
+TILING_DATA_FIELD_DEF(int64_t, gateColStart);
+TILING_DATA_FIELD_DEF(int64_t, shiftColStart);
+TILING_DATA_FIELD_DEF(int64_t, scaleColStart);
+TILING_DATA_FIELD_DEF(uint32_t, normInFp32);
 TILING_DATA_FIELD_DEF(uint32_t, hiddenSize);
 TILING_DATA_FIELD_DEF(uint32_t, alignedSize);
 TILING_DATA_FIELD_DEF(uint32_t, usedCores);
 TILING_DATA_FIELD_DEF(float, eps);
 TILING_DATA_FIELD_DEF(float, inverseHidden);
+TILING_DATA_FIELD_DEF(uint32_t, normOutFp32);
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(EagleIndexedGateNormModulate, EagleIndexedGateNormModulateTilingData)
 } // namespace optiling

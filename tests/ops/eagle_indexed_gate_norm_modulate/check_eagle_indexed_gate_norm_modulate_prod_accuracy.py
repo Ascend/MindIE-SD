@@ -36,12 +36,12 @@ def check_unchanged(inputs, snapshots, label):
         assert torch.equal(bits, saved_bits), f"{label}: input {name} mutated; stability result invalid"
 
 
-def stress(inputs, output_dtype, runs, label):
+def stress(inputs, output_dtype, runs, label, precision):
     snapshots = tuple(x.clone() for x in inputs)
     snapshot_bytes = sum(x.numel() * x.element_size() for x in snapshots)
     print(f"{label}: NPU input snapshot bytes={snapshot_bytes}; two independent output baselines also stay on NPU")
     try:
-        initial = call_dut(inputs, output_dtype)
+        initial = call_dut(inputs, output_dtype, **precision)
         torch.npu.synchronize()
         check_unchanged(inputs, snapshots, f"{label} after baseline")
         assert len(initial) == 2
@@ -51,7 +51,7 @@ def stress(inputs, output_dtype, runs, label):
         baseline = tuple(x.clone() for x in initial)
         del initial
         for run in range(1, runs + 1):
-            actual = call_dut(inputs, output_dtype, log=False)
+            actual = call_dut(inputs, output_dtype, log=False, **precision)
             torch.npu.synchronize()
             assert len(actual) == 2, f"{label} run={run}: output count={len(actual)}"
             for name, value, ref in zip(OUTPUT_NAMES, actual, baseline):
@@ -99,6 +99,17 @@ def main():
     parser.add_argument("--rows", type=int, choices=PROD_SHAPES)
     parser.add_argument("--input-dtype", choices=DTYPES)
     parser.add_argument("--output-dtype", choices=DTYPES)
+    parser.add_argument(
+        "--norm-in-fp32",
+        action="store_true",
+        help="Keep residual + gate[indices] * branch in FP32 before RMSNorm.",
+    )
+    parser.add_argument(
+        "--norm-out-fp32",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Keep weighted RMSNorm in FP32 before modulation (default). Disable to round it to BF16.",
+    )
     args = parser.parse_args()
     if args.stress_runs <= 0 or args.device_id < 0:
         parser.error("--stress-runs must be positive and --device-id nonnegative")
@@ -113,6 +124,8 @@ def main():
     if not scenarios:
         parser.error("No selected representative case matches these filters; see README for the case matrix")
     device = init_device(args.device_id)
+    precision = {"norm_in_fp32": args.norm_in_fp32, "norm_out_fp32": args.norm_out_fp32}
+    print(f"precision={precision}")
     completed = []
     modes = ("accuracy", "stress") if args.mode == "all" else (args.mode,)
     for mode in modes:
@@ -123,13 +136,15 @@ def main():
             print(f"START {mode} {label}", flush=True)
             inputs = make_inputs(rows, hidden, DTYPES[input_name], device, distribution, indexed_rows=indexed_rows)
             if mode == "accuracy":
-                print("golden=NPU FP32 elementwise/reduction composition; mixed tolerance is soft")
-                expected = golden(inputs, DTYPES[output_name])
-                actual = call_dut(inputs, DTYPES[output_name])
+                print(
+                    "golden=NPU composition with selected RMSNorm input and output precision; mixed tolerance is soft"
+                )
+                expected = golden(inputs, DTYPES[output_name], **precision)
+                actual = call_dut(inputs, DTYPES[output_name], **precision)
                 compare(actual, expected, large=True)
                 del expected, actual
             else:
-                stress(inputs, DTYPES[output_name], args.stress_runs, label)
+                stress(inputs, DTYPES[output_name], args.stress_runs, label, precision)
             completed.append(f"PASS {mode} {label}" + (f" runs={args.stress_runs}" if mode == "stress" else ""))
             del inputs
     print("\n".join(completed))
