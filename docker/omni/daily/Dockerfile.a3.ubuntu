@@ -15,7 +15,7 @@ ARG MINDIESD_VERSION=3.2.0
 # branch's source (the repository root is the build context)
 # --------------------------------------------------------------------------
 # Override at build time with --build-arg OMNI_BASE_IMAGE="$OMNI_BASE_IMAGE".
-ARG OMNI_BASE_IMAGE=quay.io/ascend/vllm-omni:nightly-20261125-574fb73-a3
+ARG OMNI_BASE_IMAGE=quay.io/ascend/vllm-omni:nightly-20261204-4e007c8-a3
 FROM ${OMNI_BASE_IMAGE} AS omni-base
 
 FROM omni-base AS mindiesd-builder
@@ -120,6 +120,17 @@ RUN export PIP_EXTRA_INDEX_URL=https://mirrors.huaweicloud.com/ascend/repos/pypi
 # --------------------------------------------------------------------------
 RUN export PIP_EXTRA_INDEX_URL=https://mirrors.huaweicloud.com/ascend/repos/pypi && \
     pip install --no-cache-dir --no-deps msprof-analyze==26.2.0
+
+# --------------------------------------------------------------------------
+# 5. Ensure ffmpeg and ffprobe are available (fallback if omitted by base image)
+# --------------------------------------------------------------------------
+RUN if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then \
+        apt-get update && \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg && \
+        rm -rf /var/cache/apt/* /var/lib/apt/lists/*; \
+    fi && \
+    ffmpeg -version >/dev/null && \
+    ffprobe -version >/dev/null
 
 # --------------------------------------------------------------------------
 # Copy banner script
