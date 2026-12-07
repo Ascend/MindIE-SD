@@ -1,6 +1,6 @@
 # MiniMax-H3 4 步推理（FlashGen 在线 LoRA / SLA 与 QAT）
 
-本文档介绍 FlashGen 4 步在线 LoRA 推理，以及面向 Ascend 950（A5）的 SLA 与 QAT（原生 C7 W4A4）推理。SLA 可单独使用，推理步数与调度应匹配模型权重，不限于四步。
+本文档介绍 FlashGen 4 步在线 LoRA 推理，以及面向 Ascend 950（A5）的 SLA（Sparse Linear Attention，稀疏线性注意力）与 QAT（Quantization-Aware Training，量化感知训练；原生 C7 W4A4）推理。SLA 可单独使用，推理步数与调度应匹配模型权重，不限于四步。
 
 基础环境准备、模型权重下载及 50 步基座推理请参考 [infer.md](./infer.md)。
 
@@ -130,7 +130,7 @@ vllm serve "${MODEL}" \
 
 以 [Ascend 950PR 推荐无损（BF16）优化配置](./infer.md#311-推荐无损bf16优化配置) 为基础。先按场景设置以下变量，再将原启动命令中的 `--task-type fl2va` 替换为 `--task-type "${TASK_TYPE}"`，并在命令末尾追加 `--lora-backend peft --lora-path "${FLASHGEN_LORA}"`。
 
-下方 768p、5 秒预检使用 `MINDIE_SD_FA_TYPE=fused_attn_score`，并可按需省略 `--enable-diffusion-pipeline-profiler`；8 卡推荐配置已通过 `--diffusion-offload-config` 仅对 `text_encoder` 开启逐层卸载（不使用 DLO）。
+执行 768p、5 秒预检时使用 `MINDIE_SD_FA_TYPE=fused_attn_score`，并可按需省略 `--enable-diffusion-pipeline-profiler`；8 卡推荐配置已通过 `--diffusion-offload-config` 仅对 `text_encoder` 开启逐层卸载（不使用 DLO）。
 
 ```bash
 export MODEL_ROOT=/path/to/MiniMax-H3
@@ -224,7 +224,7 @@ curl --fail-with-body -sS "${API_URL}" \
 
 ### T2VA RTF<1
 
-在 8 卡 Ascend 950PR 上验证 FlashGen 4 步 T2VA 的 `RTF < 1`。使用原始浮点 `FL2VA/` 权重、提供 `mindiesd.quant_attention` 的 MindIE-SD。
+在 8 卡 Ascend 950PR 上验证 FlashGen 4 步 T2VA 的 RTF<1。使用原始浮点 `FL2VA/` 权重、提供 `mindiesd.quant_attention` 的 MindIE SD。
 
 #### 启动低时延 T2VA 服务
 
@@ -251,7 +251,7 @@ vllm serve "${MODEL_ROOT}/FL2VA" --omni --host 0.0.0.0 --port "${PORT}" \
 
 #### 发送 4 步 T2VA 请求并测量 RTF
 
-LoRA 已在服务启动时固定，请求省略 `lora` 字段。新增流式掩盖配置`preencode_mp4`。服务就绪后先发送一次预热，再用相同请求测量。端到端 RTF 为 HTTP 请求总耗时除以生成的 MP4 实际时长。
+LoRA 已在服务启动时固定，请求省略 `lora` 字段。新增流式掩盖配置 `preencode_mp4`。服务就绪后先发送一次预热，再用相同请求测量。端到端 RTF 为 HTTP 请求总耗时除以生成的 MP4 实际时长。
 
 ```bash
 export API_URL="http://127.0.0.1:${PORT}/v1/videos/sync"
@@ -279,7 +279,7 @@ SLA 选择注意力后端，C7 配置线性层权重和激活的量化；两者�
 基础环境准备沿用 [infer.md](./infer.md#2-环境准备)。运行环境需提供相应的 SLA/C7 推理后端及配套算子：
 
 - SLA 使用 MindIE SD 的 `SparseLinearAttention`；FP8 模式还需量化 `BlockSparseAttention` 的 scale 接口与配套 triton-ascend。
-- 原生 C7 需要支持 FP4 `npu_quant_matmul` 的 torch-npu/CANN，本地 K 维须能被 64 整除。
+- 原生 C7 需要支持 FP4 `npu_quant_matmul` 的 TorchNPU/CANN，本地 K 维须能被 64 整除。
 - 下文使用 Ascend 950 四卡、纯 Ulysses（`ring=1`）和 VAE tile 并行；不同模式的文本编码器卸载及并行配置见启动示例。
 
 ### 准备离线合并的 transformer
@@ -383,7 +383,7 @@ SLA 不要求使用四步模型，推理步数及调度应与模型权重匹配�
 
 ### 配置原生 C7 W4A4
 
-使用离线合并后的 BF16 transformer，准备方法见本节“准备离线合并的 transformer”。基座沿用[模型权重](./infer.md#21-模型权重)小节的模型目录，按任务设置 `--task-type fl2va` 或 `--task-type ref2va`。C7 在加载时编码权重、在线性层调用时编码激活，并使用原生 FP4 矩阵乘；需要支持 FP4 `npu_quant_matmul` 的 torch-npu/CANN，每个量化线性层的本地 K 维须能被 64 整除。
+使用离线合并后的 BF16 transformer，准备方法见本节“准备离线合并的 transformer”。基座沿用[模型权重](./infer.md#21-模型权重)小节的模型目录，按任务设置 `--task-type fl2va` 或 `--task-type ref2va`。C7 在加载时编码权重、在线性层调用时编码激活，并使用原生 FP4 矩阵乘；需要支持 FP4 `npu_quant_matmul` 的 TorchNPU/CANN，每个量化线性层的本地 K 维须能被 64 整除。
 
 量化配置如下。使用前，将 `ignored_layers` 替换为模型对应的量化排除清单；仅在无需排除任何层时保留空列表。若 checkpoint 已声明该清单，运行时配置必须与其一致。
 

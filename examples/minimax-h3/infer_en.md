@@ -1,5 +1,7 @@
 # MiniMax-H3
 
+This document describes how to deploy and run inference with MiniMax-H3 on Ascend NPUs, covering environment preparation, service startup, request sending, training-assisted inference, and benchmark results.
+
 ## 1. Overview
 
 On August 3, 2026, MiniMax officially open-sourced MiniMax-H3, a general omni-modal generation model with 33B parameters that covers workflows such as text-to-audio-video (T2VA), first/last frame to audio-video (FL2VA), and multimodal reference to audio-video (Ref2VA). The model uniformly understands multimodal context such as text, images, video, and audio, and generates native dual-channel audio-video with up to 15 seconds of 2K output, showing strong controllable generation capabilities in scenarios such as instruction following, brand and text rendering, and video motion transfer.
@@ -166,6 +168,7 @@ vllm serve "${MODEL}" \
   --diffusion-attention-config '{"default":{"backend":"RAINFUSION_ATTN","block_sparse":{"sparsity":0.8,"precision":"mix","start_step":8,"end_step":12}}}' \
   --diffusion-quantization-config '{"transformer":{"method":"mxfp8"}}'
 ```
+
 <!-- end id2 -->
 
 <!-- npu="A3,910b" id1 -->
@@ -250,10 +253,10 @@ vllm serve "${MODEL}" \
 
 #### 3.2.3 A3 Lite (16 die) YAML Deployment
 
-Use vLLM-Omni image `quay.io/ascend/vllm-omni:v0.34.0-a3` or a newer `-a3` image. Starting from this release, vLLM-Omni ships the three-stage deployment YAML used in this section. Set `DEPLOY_CONFIG` in the command below to the YAML file path inside the container.
+Use vLLM-Omni image `quay.io/ascend/vllm-omni:v0.34.0-a3` or a newer `-a3` image. Starting from vLLM-Omni v0.34.0-a3, vLLM-Omni ships the three-stage deployment YAML used in this section. Set `DEPLOY_CONFIG` in the command below to the YAML file path inside the container.
 [Deployment YAML](https://github.com/vllm-project/vllm-omni/blob/v0.34.0/vllm_omni/deploy/minimax_h3_disaggregated_16card_agkv2.yaml)
 
-The following command starts the T2VA / FL2VA service and overrides the GPU memory utilization of Stage 0 to `0.4`.
+The following command starts the T2VA / FL2VA service and overrides the NPU memory utilization of Stage 0 to `0.4`.
 
 <details>
 <summary>A3 Lite (16 die) YAML deployment command</summary>
@@ -285,7 +288,7 @@ This YAML uses AllGather-KV 2; do not combine it with the `RAINFUSION_ATTN` conf
 
 <!-- end id1 -->
 
-### 3.3 Other Optional Performance Optimization: Enabling cache-dit
+### 3.3 Other Optional Performance Optimization: Enabling Cache-DiT
 
 Append the following arguments to the end of the recommended launch command for your hardware to enable DiT block caching and TaylorSeer extrapolation (keep all environment variables and other launch arguments unchanged):
 
@@ -380,7 +383,7 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
 
 </details>
 
-## 5. Training-Aware Inference Acceleration
+## 5. Training-Assisted Inference Acceleration
 
 MiniMax-H3 provides FlashGen four-step inference, SLA sparse attention and native C7 W4A4 quantization. These features can be configured separately or combined as required.
 
@@ -397,7 +400,7 @@ SLA does not require four-step inference; denoising steps and the sampling sched
 
 ### 6.1 Atlas 850 Air-Cooled Supernode (Single-Node 8-Card Ascend 950PR)
 
-Test environment image: `quay.io/ascend/vllm-omni:nightly-20261122-df1bd5c-a5` (MindIE-SD 3.2.0, driver version `25.6.rc3.1`).
+Test environment image: `quay.io/ascend/vllm-omni:nightly-20261122-df1bd5c-a5` (MindIE SD 3.2.0, driver version `25.6.rc3.1`).
 
 Deployment uses single-node 8-card parallelism (USP8, Ring1, VAE `tile` parallel size 8) with Cache-DiT disabled and no LoRA. Test requests use 24 FPS and 50 denoising steps across T2VA, FL2VA, and Ref2VA for 5s, 10s, and 15s durations. Formal measurements are recorded after warmup for each configuration:
 
@@ -412,18 +415,18 @@ Deployment uses single-node 8-card parallelism (USP8, Ring1, VAE `tile` parallel
 | FL2VA | 1344×768 | 124 | 5 | Lossless (BF16) | 75.977 | 71.466 | 1.429 | 50 | 1.336 | — | 2.506 | 0.401 | 79.713 |
 | FL2VA | 1344×768 | 243 | 10 | Lossless (BF16) | 214.249 | 207.188 | 4.144 | 50 | 1.344 | — | 4.803 | 0.706 | 80.064 |
 | FL2VA | 1344×768 | 362 | 15 | Lossless (BF16) | 424.105 | 414.482 | 8.29 | 50 | 1.321 | — | 7.073 | 1.262 | 80.533 |
-| REF2VA | 1344×768 | 124 | 5 | Lossless (BF16) | 220.272 | 208.322 | 4.166 | 50 | 1.669 | 3.57 | 2.545 | 0.402 | 80.084 |
-| REF2VA | 1344×768 | 243 | 10 | Lossless (BF16) | 755.578 | 733.506 | 14.67 | 50 | 2.601 | 6.976 | 4.896 | 0.646 | 80.123 |
-| REF2VA | 1344×768 | 362 | 15 | Lossless (BF16) | 1578.622 | 1546.859 | 30.937 | 50 | 3.763 | 10.426 | 7.183 | 1.024 | 80.631 |
+| Ref2VA | 1344×768 | 124 | 5 | Lossless (BF16) | 220.272 | 208.322 | 4.166 | 50 | 1.669 | 3.57 | 2.545 | 0.402 | 80.084 |
+| Ref2VA | 1344×768 | 243 | 10 | Lossless (BF16) | 755.578 | 733.506 | 14.67 | 50 | 2.601 | 6.976 | 4.896 | 0.646 | 80.123 |
+| Ref2VA | 1344×768 | 362 | 15 | Lossless (BF16) | 1578.622 | 1546.859 | 30.937 | 50 | 3.763 | 10.426 | 7.183 | 1.024 | 80.631 |
 | T2VA | 1344×768 | 124 | 5 | Lossy (W8A8F8+80% Sparse) | 49.9 | 43.855 | 0.877 | 50 | 1.241 | — | 2.482 | 0.381 | 49.811 |
 | T2VA | 1344×768 | 243 | 10 | Lossy (W8A8F8+80% Sparse) | 128.071 | 116.862 | 2.337 | 50 | 1.226 | — | 4.843 | 0.689 | 50.221 |
 | T2VA | 1344×768 | 362 | 15 | Lossy (W8A8F8+80% Sparse) | 239.449 | 224.182 | 4.484 | 50 | 1.231 | — | 7.075 | 0.918 | 50.553 |
 | FL2VA | 1344×768 | 124 | 5 | Lossy (W8A8F8+80% Sparse) | 54.901 | 48.611 | 0.972 | 50 | 1.333 | — | 2.488 | 0.374 | 49.791 |
 | FL2VA | 1344×768 | 243 | 10 | Lossy (W8A8F8+80% Sparse) | 135.798 | 124.679 | 2.494 | 50 | 1.331 | — | 4.818 | 0.611 | 50.201 |
 | FL2VA | 1344×768 | 362 | 15 | Lossy (W8A8F8+80% Sparse) | 243.95 | 228.291 | 4.566 | 50 | 1.358 | — | 7.093 | 0.927 | 50.67 |
-| REF2VA | 1344×768 | 124 | 5 | Lossy (W8A8F8+80% Sparse) | 140.521 | 128.569 | 2.571 | 50 | 1.574 | 3.61 | 2.579 | 0.369 | 49.928 |
-| REF2VA | 1344×768 | 243 | 10 | Lossy (W8A8F8+80% Sparse) | 430.815 | 408.709 | 8.174 | 50 | 2.567 | 7.086 | 4.939 | 0.662 | 50.26 |
-| REF2VA | 1344×768 | 362 | 15 | Lossy (W8A8F8+80% Sparse) | 857.189 | 822.143 | 16.443 | 50 | 3.688 | 10.471 | 7.231 | 0.861 | 51.168 |
+| Ref2VA | 1344×768 | 124 | 5 | Lossy (W8A8F8+80% Sparse) | 140.521 | 128.569 | 2.571 | 50 | 1.574 | 3.61 | 2.579 | 0.369 | 49.928 |
+| Ref2VA | 1344×768 | 243 | 10 | Lossy (W8A8F8+80% Sparse) | 430.815 | 408.709 | 8.174 | 50 | 2.567 | 7.086 | 4.939 | 0.662 | 50.26 |
+| Ref2VA | 1344×768 | 362 | 15 | Lossy (W8A8F8+80% Sparse) | 857.189 | 822.143 | 16.443 | 50 | 3.688 | 10.471 | 7.231 | 0.861 | 51.168 |
 
 For performance benchmark data on additional Ascend hardware platforms, see [benchmark.md](./benchmark.md).
 
