@@ -40,6 +40,7 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
     using ArchTag = typename BlockMmadPV::ArchTag;
 
     using ElementQ = typename BlockMmadQK::ElementA;
+    static constexpr bool QK_MX = std::is_same_v<ElementQ, float8_e4m3_t>;
     using ElementK = typename BlockMmadQK::ElementB;
     using ElementS = typename EpilogueOnlineSoftmax::ElementInput;
     using ElementP = typename BlockMmadPV::ElementA;
@@ -229,6 +230,10 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
         int64_t qBOffset = 0;
         int64_t kBOffset = 0;
         int64_t vBOffset = 0;
+        int64_t mxVScaleBOffset;
+        if constexpr (QK_MX) {
+            mxVScaleBOffset = 0;
+        }
         int64_t oBOffset = 0;
         int64_t lseBOffset = 0;
         int64_t qScaleBOffset = 0;
@@ -254,6 +259,9 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
                     }
                 }
                 if constexpr (kvFormat == Format::TND) {
+                    if constexpr (QK_MX) {
+                        mxVScaleBOffset += CeilDiv(kvSeqlen, 64) * kvHeads_ * embed_ * 2;
+                    }
                     kBOffset += kvSeqlen * strideKV;
                     vBOffset += kvSeqlen * strideKV;
                     kScaleBOffset += CeilDiv(kvSeqlen, static_cast<int64_t>(QUANT_BLOCK_SIZE)) * kvHeads_;
@@ -358,7 +366,8 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
             // the rowNum of cur task
             // no qS*qN combination even in GQA/MQA senario, since each qN has a different sparse pattern
             uint32_t rowNum = qSTileSizeAct;
-            uint32_t rowNumRound = RoundUp(rowNum, std::is_same_v<LayoutQ, layout::RowMajor> ? 16 : 64);
+            constexpr int ROW_ALIGNMENT = std::is_same_v<LayoutQ, layout::RowMajor> ? (QK_MX ? 32 : 16) : 64;
+            const uint32_t rowNumRound = RoundUp(rowNum, ROW_ALIGNMENT);
             uint32_t kvSLoopNum = static_cast<uint32_t>(CeilDiv(gatheredKvSeqlen, static_cast<int64_t>(kvBaseTile_)));
             uint32_t kvSTileSizeAct = kvBaseTile_;
 #ifdef __DAV_CUBE__
@@ -376,6 +385,22 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
             }
 
             GemmCoord actualBlockShapeQ{rowNum, embed_, 0};
+            if constexpr (QK_MX) {
+                AscendC::GlobalTensor<uint8_t> mxQScale, mxKScale;
+                mxQScale.SetGlobalBuffer((__gm__ uint8_t *)params.query_scale + gmOffsetQ / 32);
+                mxKScale.SetGlobalBuffer((__gm__ uint8_t *)params.key_scale + gmOffsetK / 32);
+                blockMmadQK.SetMxScales(
+                    mxQScale, mxKScale, qFormat == Format::BNSD ? 1 : qHeads_, kvFormat == Format::BNSD ? 1 : kvHeads_);
+                AscendC::GlobalTensor<uint8_t> mxVScale;
+                int64_t vScaleOffset;
+                if constexpr (kvFormat == Format::BNSD) {
+                    vScaleOffset = (curBatch * kvHeads_ + kvHeadIdx) * CeilDiv(kvSeqlenAligned_, 64) * embed_ * 2;
+                } else {
+                    vScaleOffset = mxVScaleBOffset + kvHeadIdx * embed_ * 2;
+                }
+                mxVScale.SetGlobalBuffer((__gm__ uint8_t *)params.value_scale + vScaleOffset);
+                blockMmadPV.SetMxScales(mxVScale, kvFormat == Format::BNSD ? 1 : kvHeads_);
+            }
             if constexpr (std::is_same_v<LayoutQ, layout::RowMajor>) {
                 auto gmQLayoutTla = tla::MakeLayout<ElementQ, LayoutQ>(qBaseTile_, qShapeCol);
                 auto gmQTensorTla = tla::MakeTensor(gQ[gmOffsetQ], gmQLayoutTla, Arch::PositionGM{});
@@ -441,9 +466,11 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
                     uint32_t qsOffset = 0;
                     uint32_t ksOffset = 0;
                     uint32_t vsOffset = curBatch * kvHeads_ * embed_ + kvHeadIdx * embed_;
-                    if (gatheredKvSTileIdx == 0) {
-                        AscendC::DataCopy(scaleTensor, valueScale[vsOffset], embed_);
-                        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID7);
+                    if constexpr (!QK_MX) {
+                        if (gatheredKvSTileIdx == 0) {
+                            AscendC::DataCopy(scaleTensor, valueScale[vsOffset], embed_);
+                            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID7);
+                        }
                     }
                     if constexpr (qFormat == Format::BNSD) {
                         uint32_t qScaleSeqNum = CeilDiv(qSeqlenAligned_, QUANT_BLOCK_SIZE);
@@ -482,12 +509,14 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
                         actualBlockShapeQK, (gatheredKvSTileIdx == 0), isLastKvSTile, nextKvSTileSize, ubSBufId,
                         l1PBufId, mm1ToSmFlag, smToMm2Flag, gSparseIdx[sparseTableStartOffset],
                         gSparseIdx[nextSparseTableStartOffset], lseGmUb);
-                    if (gatheredKvSTileIdx == 0) {
-                        static constexpr float fp8MaxReciprocal = 1.0f / 448.0f; // exp((half)ln(448))
-                        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID7);
-                        AscendC::Muls(scaleTensor[embed_], scaleTensor, fp8MaxReciprocal, embed_);
-                        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID7);
-                        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID7);
+                    if constexpr (!QK_MX) {
+                        if (gatheredKvSTileIdx == 0) {
+                            static constexpr float fp8MaxReciprocal = 1.0f / 448.0f; // exp((half)ln(448))
+                            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID7);
+                            AscendC::Muls(scaleTensor[embed_], scaleTensor, fp8MaxReciprocal, embed_);
+                            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID7);
+                            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID7);
+                        }
                     }
                     AscendC::PipeBarrier<PIPE_V>();
 #endif
@@ -609,6 +638,9 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
         mm2L1TileHelper_ = mm2L1TileHelper;
         mm2L1AddrStart_ = mm1L1TileM_ * mm1L1TileKLeft_ * qL1BufNum_ * sizeof(ElementQ) +
             mm1L1TileKRight_ * mm1L1TileN_ * kL1BufNum_ * sizeof(ElementK);
+        if constexpr (QK_MX) {
+            mm2L1AddrStart_ += BlockMmadQK::MX_SCALE_L1_BYTES;
+        }
     }
 
     __aicore__ inline void InitCrossCoreDstBuf(AscendC::LocalTensor<ElementP> (&l1PTensor)[MAX_CROSS_CORE_BUF_STAGES],

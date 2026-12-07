@@ -64,6 +64,63 @@ def test_sparse_attention_optional_native_arguments(layout, shape, kind, optiona
     assert output.dtype == expected_dtype
 
 
+def _eqbsa_mx_inputs(layout, dim=64, value_dtype=torch.int8):
+    q_shape = (2, 4, 3, dim) if layout == "BNSD" else (6, 4, dim)
+    kv_shape = (2, 2, 65, dim) if layout == "BNSD" else (66, 2, dim)
+    v_scale_shape = (2, 2, 2, dim, 2) if layout == "BNSD" else (3, 2, dim, 2)
+    return dict(
+        query=torch.empty(q_shape, dtype=torch.float8_e4m3fn),
+        key=torch.empty(kv_shape, dtype=torch.float8_e4m3fn),
+        value=torch.empty(kv_shape, dtype=value_dtype),
+        query_scale=torch.empty((*q_shape[:-1], dim // 64, 2), dtype=torch.uint8),
+        key_scale=torch.empty((*kv_shape[:-1], dim // 64, 2), dtype=torch.uint8),
+        value_scale=torch.empty(v_scale_shape, dtype=torch.uint8),
+        q_input_layout=layout,
+        kv_input_layout=layout,
+        num_key_value_heads=2,
+        actual_seq_lengths=[3, 3],
+        actual_seq_lengths_kv=[1, 65] if layout == "TND" else [65, 65],
+    )
+
+
+@pytest.mark.parametrize(
+    "layout,dim,value_dtype,output_dtype",
+    [("BNSD", 128, torch.float8_e4m3fn, torch.float16), ("TND", 64, torch.int8, None)],
+)
+def test_eqbsa_mx_fake_outputs(layout, dim, value_dtype, output_dtype):
+    args = _eqbsa_mx_inputs(layout, dim, value_dtype)
+    out, lse = ops.eagle_quant_block_sparse_attention_fake(**args, output_dtype=output_dtype)
+    assert out.shape == args["query"].shape and out.dtype == (output_dtype or torch.bfloat16)
+    assert lse.shape == (*out.shape[:-1], 1) and lse.dtype == torch.float32
+
+
+@pytest.mark.parametrize(
+    "field,replacement,error",
+    [
+        ("softmax_lse_flag", 2, "softmax_lse_flag"),
+        ("key", torch.empty(1), "E4M3"),
+        ("kv_input_layout", "BNSD", "matching BNSD or TND"),
+        ("value", torch.empty((66, 2), dtype=torch.int8), "ranks"),
+        ("num_key_value_heads", 1, "head counts"),
+        ("value", torch.empty((65, 2, 64), dtype=torch.int8), "token counts"),
+        ("query", torch.empty((6, 4, 32), dtype=torch.float8_e4m3fn), "Q/K head dimension"),
+        ("value", torch.empty((66, 2, 32), dtype=torch.int8), "V head dimension"),
+        ("query_scale", None, "Q/K scale"),
+        ("key_scale", torch.empty((66, 2, 1, 2)), "Q/K scale"),
+        ("key_scale", torch.empty((66, 2, 2, 1), dtype=torch.uint8), "Q/K scale"),
+        ("actual_seq_lengths_kv", None, "actual sequence lengths"),
+        ("value_scale", torch.empty((2, 2, 64, 2), dtype=torch.uint8), "V scale"),
+        ("inner_precise", 0, "inner_precise"),
+        ("output_dtype", torch.float32, "output must"),
+    ],
+)
+def test_eqbsa_mx_fake_rejects_invalid_input(field, replacement, error):
+    args = _eqbsa_mx_inputs("TND")
+    args[field] = replacement
+    with pytest.raises(RuntimeError, match=error):
+        ops.eagle_quant_block_sparse_attention_fake(**args)
+
+
 @pytest.mark.parametrize("shape", [(2, 3, 8), (5, 3, 8)])
 def test_adaln_and_layernorm_fake_shapes(shape):
     x = torch.zeros(shape)

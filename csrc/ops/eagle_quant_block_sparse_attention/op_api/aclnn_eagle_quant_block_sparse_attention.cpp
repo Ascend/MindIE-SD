@@ -50,19 +50,19 @@ static bool CheckDataType(const aclTensor *query, const aclTensor *key, const ac
     const DataType kDtype = key->GetDataType();
     const DataType vDtype = value->GetDataType();
 
-    static const std::unordered_map<DataType, std::vector<DataType>> validKvType = {
+    static const std::unordered_map<DataType, std::vector<DataType>> validValueTypes = {
         {DataType::DT_FLOAT16, {DataType::DT_FLOAT16}}, {DataType::DT_BF16, {DataType::DT_BF16}},
         {DataType::DT_INT8, {DataType::DT_INT8, DataType::DT_FLOAT8_E4M3FN}},
+        {DataType::DT_FLOAT8_E4M3FN, {DataType::DT_FLOAT8_E4M3FN, DataType::DT_INT8}},
         {DataType::DT_FLOAT4_E2M1, {DataType::DT_FLOAT4_E2M1}}};
 
-    auto iter = validKvType.find(qDtype);
-    if (iter == validKvType.end()) {
+    auto iter = validValueTypes.find(qDtype);
+    if (iter == validValueTypes.end()) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Unsupported query datatype %d.", static_cast<int>(qDtype));
         return false;
     }
 
-    if (std::find(iter->second.begin(), iter->second.end(), kDtype) == iter->second.end() ||
-        std::find(iter->second.begin(), iter->second.end(), vDtype) == iter->second.end()) {
+    if (kDtype != qDtype || std::find(iter->second.begin(), iter->second.end(), vDtype) == iter->second.end()) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Key/Value datatype mismatch with query.");
         return false;
     }
@@ -184,6 +184,15 @@ static aclnnStatus ValidateParams(const aclTensor *query, const aclTensor *key, 
         return ACLNN_ERR_PARAM_INVALID;
     }
 
+    const auto &keyShape = key->GetViewShape();
+    const auto &valueShape = value->GetViewShape();
+    const size_t rank = kvIsBNSD ? 4 : 3;
+    const size_t tokenAxis = kvIsBNSD ? 2 : 0;
+    CHECK_RET(keyShape.GetDimNum() == rank && valueShape.GetDimNum() == rank, ACLNN_ERR_PARAM_INVALID);
+    if (keyShape.GetDim(tokenAxis) != valueShape.GetDim(tokenAxis)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "K and V must have the same token count in layout %s.", kvLayout.c_str());
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     return ParseblockShapeOptional(blockShapeOptional);
 }
 
@@ -289,6 +298,12 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
         kvInputLayout, blockShape);
     if (ret != ACLNN_SUCCESS) {
         return ret;
+    }
+    if (query->GetDataType() == DataType::DT_FLOAT8_E4M3FN) {
+        for (const auto *scale : {queryScaleOptional, keyScaleOptional, valueScaleOptional}) {
+            CHECK_RET(scale != nullptr, ACLNN_ERR_PARAM_NULLPTR);
+            CHECK_RET(scale->GetDataType() == DataType::DT_FLOAT8_E8M0, ACLNN_ERR_PARAM_INVALID);
+        }
     }
 
     ret = ValidateAdditionalParams(innerPrecise, attentionOut, workspaceSize, executor);

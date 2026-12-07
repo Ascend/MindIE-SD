@@ -1,13 +1,14 @@
-# EQBSA qmode1 测试
+# EQBSA INT8 和 MXFP8 测试
 
 测试直接调用注册算子 `torch.ops.mindiesd.eagle_quant_block_sparse_attention`。
 需要 Linux、Ascend 950、与当前源码匹配的 CANN / torch_npu / MindIE-SD 构建。
-本目录只覆盖 qmode1（INT8 Q/K、FP8 E4M3 V），不测试业务 layer。
+两种输入均默认使用 `inner_precise=4`，支持 `softmax_lse_flag=0/1`。INT8 Q/K 搭配 FP8 E4M3 V；
+全 MXFP8 Q/K/V 将 P 乘 448 后量化，Cube 的 P scale 固定为 1，输出除以行和的 448 倍。`inner_precise=6` 预留给沿 KV 每 32 个元素计算 P scale 的方案，当前传入会报错。
 
 ## 场景及输入
 
-- 小 shape 共 68 条，包含 58 条数值场景、2 条真实算子非法 LSE flag 检查，以及
-  BNSD/TND 各 4 条注册算子 FakeTensor 检查。FakeTensor 对 0/1 核对 O、LSE 的元数据，对 -1/2 核对报错。
+- 小 shape 覆盖两种精度的数值、真实算子参数校验及注册算子 FakeTensor 检查。
+  FakeTensor 对 0/1 核对 O、LSE 的元数据，对 -1/2 核对报错；MXFP8 同时验证省略或传错 inner_precise。
   覆盖 BNSD/TND、D=64/128、O=FP16/BF16、256/257 尾块、KV=512+1、
   多 batch/GQA、dense、全空/部分空稀疏行及零 logits。
   每条数值场景同时调用 LSE=0/1，按字节比较 O（含正负零）。
@@ -19,13 +20,15 @@
   两种布局各覆盖 3 组稀疏 Q 块高与 Q 长度组合，即 (32,128)、(96,225)、(65,137)。
   偶数量化组的 Q 源数据乘以 1/8，分别检验从组内起步、跨组和尾行的 O 与 LSE。
 - 大 shape：Q=[1,32,2304,128]，K/V=[1,4,30757,128]，BNSD，O=BF16。
-  LSE=0/1 各有 uniform/normal，共 4 条精度及压测场景。
-  默认性能测试采集同一组 normal 输入上的 CANN FP8 BSA、EQBSA LSE=0、EQBSA LSE=1。
-- EQBSA 默认稀疏块为 [128,128]，Q scale 寻址回归使用上述三种块高。inner_precise=4，scale_value=1/sqrt(D)。
+  每种输入精度有 4 条精度及压测场景，覆盖 LSE=0/1 和 uniform/normal。精度入口默认选 INT8。
+  默认性能采集 CANN FP8 BSA 及两种 EQBSA 输入精度的 LSE 开关对照。
+- EQBSA 默认稀疏块为 [128,128]，scale_value=1/sqrt(D)。INT8 的 Q scale 寻址回归使用上述三种块高。
   Q/K 每 64 token 做对称 absmax/127、RNE INT8 编码；V 按通道 absmax/448、
   RNE FP8 E4M3 编码，以 INT8 位模式存储。三个 scale 均为 FP32。
   全零量化分组使用 scale=1，编码值为 0。
   O 保持 Q 的 shape；LSE 的 shape 为 Q.shape[:-1]+[1]，dtype=FP32。
+- MXFP8 的 Q/K 沿 D、V 沿 KV 每 32 个元素共享一个 E8M0 scale。P 编码前乘 448，
+  PV 矩阵乘使用固定 P scale 1，输出归一化的分母为行和的 448 倍。LSE 由量化前的行最大值和指数和计算。
 - BF16 源数据在目标物理 layout 上直接生成，随后在 CPU 完成上述输入编码。
   整个 uniform 用例采用 U[-5,5]；normal 用例为 Q/K/V 分别抽取
   μ~U[-5,5]、σ~U[0.1,2]，生成整个张量，不钳位正态样本。
@@ -121,12 +124,14 @@ bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_a
 
 # 可以只选一个阶段或直接按实际参数筛选
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_prod_accuracy.sh --device-id 3 --mode accuracy --softmax-lse-flag 1 --distribution normal
+bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_prod_accuracy.sh --precision mxfp8 --softmax-lse-flag 1 --mode accuracy
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_prod_accuracy.sh --device-id 3 --mode stress --stress-runs 1000
 
 # 性能固定一张卡，对比 CANN 与 EQBSA，并测量 EQBSA 的 LSE 开销
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_msprof_op.sh --device-id 3 --impls cann_fp8_bsa,eqbsa
 # 只采 EQBSA 开关对照，可附加 --softmax-lse-flag 0 或 1
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_msprof_op.sh --device-id 3 --impls eqbsa
+bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_msprof_op.sh --precision mxfp8
 ```
 
 小用例通过公共 device_support 选择可见逻辑卡，默认选 0，可由 MINDIE_TEST_DEVICE_ID 指定。
@@ -138,14 +143,14 @@ bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_a
 Python worker 先 set_device，再导入 MindIE-SD。sh 清除 ASCEND_RT_VISIBLE_DEVICES；
 独立大精度和性能 Python 入口发现该变量非空会报错。性能只接受一张卡。
 
-本目录没有独立 CPU UT；golden/造数/门禁是辅助函数。
+NPU 小形状用例覆盖 INT8 和 MXFP8 的常量 V 场景。Q、K 全零，V 全一，稠密掩码下分别取 256、257 个有效 key，直接校验算子输出 O 全一、LSE 等于有效 key 数的自然对数。
 仓库 `tests/scripts/run_suites.py --npu_only` 只收集唯一 test 文件，
 不会自动启动独立大精度、1000 轮压测或 msprof。
 pytest 通过不代表另外三种执行已通过。
 
 ## 性能口径
 
-默认生产 shape 支持三条采样路径，使用相同 seed、BF16 原始 Q/K/V 和起始稀疏 mask。
+默认生产 shape 支持五条采样路径，使用相同 seed、BF16 原始 Q/K/V 和起始稀疏 mask。
 EQBSA 的开、关两路使用相同的编码输入，目标 kernel 为 `EagleQuantBlockSparseAttention`。
 CANN 基线适用于 B=1、BNSD、BF16 输出，复用原有的旋转、FP8 量化及 `BlockSparseAttention` 路径。
 它将相邻两列 [128,128] 稀疏块取并集，生成 [128,256] 的 mask。默认 shape 的 241 列变为
@@ -157,9 +162,9 @@ CANN 基线适用于 B=1、BNSD、BF16 输出，复用原有的旋转、FP8 量�
 - 跨实现加速比为 CANN 最小耗时 / EQBSA 关闭 LSE 的最小耗时。
 - EQBSA 的 LSE 开销为开启减去关闭的最小耗时差，以及该差值占关闭耗时的百分比。
 
-Ascend 950 上每个场景默认 **3 轮独立采集**（`--test-count 3`）。Attention 预热按 max(Q,KV) 分档：
-<30000 为 20 次、30000～49999 为 2 次、≥50000 为 1 次；
-当前 30757 对应 **2 次**。`--warm-up` 可覆盖，包括 0；`--test-count` 可指定任意正整数轮数。
+Ascend 950 上每个场景默认 **3 轮独立采集**（`--test-count 3`）。预热按 Q、KV 长度乘积的平方根分档，
+小于 20000 为 20 次，[20000,30000) 为 10 次，[30000,50000) 为 2 次，达到 50000 为 1 次。
+当前 2304 × 30757 对应 **20 次**。`--warm-up` 可覆盖，包括 0；`--test-count` 可指定任意正整数轮数。
 全部采集完成后集中连续打印逐轮 Task Duration 表，再打印各场景最小值。
 同时保存最大值与 (max-min)/min×100%；严格 >10% 时提示考虑增加预热，
 固定卡及输入配置，在新目录按所选 `--test-count` 完整复测。最小值仅是当前条件下观测的最佳值，
@@ -206,7 +211,7 @@ OpBasicInfo*.csv、dump 数据及摘要；仅唯一有效 Task Duration 和目�
 ## 本地验证边界
 
 本次在 Windows 上完成语法、静态规则、CPU 造数/参考预检及调度状态验证。
-当前可隔离收集 68 条小用例。58 条数值场景通过 CPU 造数和参考输出契约检查，
+以下历史验证数据对应 INT8 方案的 68 条小用例。58 条数值场景通过 CPU 造数和参考输出契约检查，
 其中原有 52 条的输入位模式与参考输出均与本次检视前一致。注册 FakeTensor 在 CPU 调度验证中覆盖 8 个组合。
 尾块修复的 CPU 分阶段复现精确重现服务器失败坐标的 O 和 LSE；屏蔽无效 logits 后
 该 Q 分块与原 golden 逐位一致，并枚举检查了 KV tile 长度 1～512 的 DN32 掩码边界。

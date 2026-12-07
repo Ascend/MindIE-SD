@@ -7,7 +7,7 @@
 
 namespace NpuArch::Epilogue::Block {
 
-template <typename T2, typename T, bool SAVE_LSE_GM>
+template <typename T2, typename T, bool SAVE_LSE_GM, bool MX = false>
 __simd_vf__ inline void DnSoftmaxQuantBlock_fused_2x512x32_vf(__ubuf__ T2 *dstUbStart, __ubuf__ T *srcUbStart,
     __ubuf__ T *maxUbStart, __ubuf__ T *inMaxUbStart, __ubuf__ float *expMaxUbStart, __ubuf__ float *expSumUbStart,
     __ubuf__ float *inSumUbStart, __ubuf__ T *scaleUb, __ubuf__ T *lseGmUb, bool isLastKvSTile) {
@@ -89,21 +89,33 @@ __simd_vf__ inline void DnSoftmaxQuantBlock_fused_2x512x32_vf(__ubuf__ T2 *dstUb
     LoadAlign<T, PostLiteral::POST_MODE_UPDATE>(halfReg[SRC_1], src_rd_ptr1, VL_ELE_B16); \
     LoadAlign<T, PostLiteral::POST_MODE_UPDATE>(halfReg[SRC_2], src_rd_ptr1, VL_ELE_B16); \
     LoadAlign<T, PostLiteral::POST_MODE_UPDATE>(halfReg[SRC_3], src_rd_ptr1, VL_ELE_B16); \
-    Mul(halfReg[SRC_0], halfReg[SRC_0], halfReg[SCALE], pregAll); \
-    Mul(halfReg[SRC_1], halfReg[SRC_1], halfReg[SCALE], pregAll); \
-    Mul(halfReg[SRC_2], halfReg[SRC_2], halfReg[SCALE], pregAll); \
-    Mul(halfReg[SRC_3], halfReg[SRC_3], halfReg[SCALE], pregAll); \
+    if constexpr (!MX) { \
+        Mul(halfReg[SRC_0], halfReg[SRC_0], halfReg[SCALE], pregAll); \
+        Mul(halfReg[SRC_1], halfReg[SRC_1], halfReg[SCALE], pregAll); \
+        Mul(halfReg[SRC_2], halfReg[SRC_2], halfReg[SCALE], pregAll); \
+        Mul(halfReg[SRC_3], halfReg[SRC_3], halfReg[SCALE], pregAll); \
+    } \
     Max(halfReg[MAX_0], halfReg[MAX_0], halfReg[SRC_0], pregAll); \
-    StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_0], VL_ELE_B16, pregAll); \
+    if constexpr (!MX) { \
+        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_0], VL_ELE_B16, pregAll); \
+    } \
     Max(halfReg[MAX_1], halfReg[MAX_1], halfReg[SRC_1], pregAll); \
-    StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_1], VL_ELE_B16, pregAll); \
+    if constexpr (!MX) { \
+        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_1], VL_ELE_B16, pregAll); \
+    } \
     Max(halfReg[MAX_2], halfReg[MAX_2], halfReg[SRC_2], pregAll); \
-    StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_2], VL_ELE_B16, pregAll); \
+    if constexpr (!MX) { \
+        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_2], VL_ELE_B16, pregAll); \
+    } \
     Max(halfReg[MAX_3], halfReg[MAX_3], halfReg[SRC_3], pregAll); \
-    StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_3], VL_ELE_B16, pregAll);
+    if constexpr (!MX) { \
+        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, halfReg[SRC_3], VL_ELE_B16, pregAll); \
+    }
 
 #define PROCESS_K_BLOCK(k) \
-    DataCopy<T, LoadDist::DIST_BRC_B16>(halfReg[SCALE], scaleUb + (k)); \
+    if constexpr (!MX) { \
+        DataCopy<T, LoadDist::DIST_BRC_B16>(halfReg[SCALE], scaleUb + (k)); \
+    } \
     PROCESS_CORE_GROUP() \
     PROCESS_CORE_GROUP() \
     PROCESS_CORE_GROUP() \

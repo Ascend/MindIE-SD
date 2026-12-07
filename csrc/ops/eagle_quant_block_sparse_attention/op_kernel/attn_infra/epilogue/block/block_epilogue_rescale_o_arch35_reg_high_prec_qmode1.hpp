@@ -42,11 +42,11 @@ template <class ElementS> struct QMode1RescaleOLseBuffers<LseMode::OUT_ONLY, Ele
 };
 
 template <class ElementO_, class ElementOTmp_, class ElementS_, class TileCopy_, class OTmpSrcPos_, LseMode LSE_MODE_,
-    LseFormat LSE_FORMAT_, bool Q_IS_TND_>
-class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_IS_TND_>, ElementO_, ElementOTmp_,
+    LseFormat LSE_FORMAT_, bool Q_IS_TND_, bool MX>
+class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_IS_TND_, MX>, ElementO_, ElementOTmp_,
     ElementS_, TileCopy_, OTmpSrcPos_> : private QMode1RescaleOLseBuffers<LSE_MODE_, ElementS_> {
   public:
-    using DispatchPolicy = EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_IS_TND_>;
+    using DispatchPolicy = EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_IS_TND_, MX>;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using ElementO = ElementO_;
     using ElementOTmp = ElementOTmp_;
@@ -63,7 +63,7 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_I
     static constexpr uint32_t RESCALE_ROW_MAX_ELEM_NUM = 64;
     static constexpr uint32_t RESCALE_COL_MAX_ELEM_NUM = 128;
     static constexpr uint32_t RESCALE_VREG_SIZE = 256 / sizeof(ElementOTmp);
-    static constexpr bool DEQ = true;
+    static constexpr bool DEQ = !MX;
 
     __aicore__ inline BlockEpilogue(Arch::Resource<ArchTag> &resource, uint32_t embed_ = 128, uint32_t qHeads = 1) {
         constexpr uint32_t LO_UB_TENSOR_OFFSET = 4 * UB_UINT8_BLOCK_SIZE;
@@ -232,15 +232,24 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_I
         // Also retires the previous LSE DMA before reusing its single UB buffer.
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
 
+        auto denominatorUb = glUb;
+        if constexpr (MX) {
+            if (isLastKvSTile) {
+                // MX consumes V scales on Cube. Reuse the free scale buffer for O and keep glUb for LSE.
+                AscendC::Muls(scaleTensor, glUbTensor32, 448.0f, 2 * rowNumCurSubCore);
+                AscendC::PipeBarrier<PIPE_V>();
+                denominatorUb = scaleUb;
+            }
+        }
         if (isFirstKvSTile) {
             if (!isLastKvSTile) {
                 AscendC::DataCopy(goUbTensor32, loUbTensor[ubOTmpBufId], rowNumCurSubCore * colNumOri);
                 AscendC::PipeBarrier<PIPE_V>();
             } else { // go = lo div sum
                 if (colNumOri == 64) {
-                    RescaleFunc64<true, true>(goUb, loUb, dmUb, glUb, scaleUb, rowNumCurSubCore);
+                    RescaleFunc64<true, true>(goUb, loUb, dmUb, denominatorUb, scaleUb, rowNumCurSubCore);
                 } else {
-                    DivFuncLastAndFirst<ElementOTmp, 128, DEQ>(goUb, loUb, glUb, scaleUb, rowNumCurSubCore);
+                    DivFuncLastAndFirst<ElementOTmp, 128, DEQ>(goUb, loUb, denominatorUb, scaleUb, rowNumCurSubCore);
                 }
             }
         } else if (!isLastKvSTile) {
@@ -251,9 +260,10 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_I
             }
         } else {
             if (colNumOri == 64) {
-                RescaleFunc64<false, true>(goUb, loUb, dmUb, glUb, scaleUb, rowNumCurSubCore);
+                RescaleFunc64<false, true>(goUb, loUb, dmUb, denominatorUb, scaleUb, rowNumCurSubCore);
             } else {
-                RescaleFuncLastNotFirst<ElementOTmp, 128, DEQ>(goUb, loUb, dmUb, glUb, scaleUb, rowNumCurSubCore);
+                RescaleFuncLastNotFirst<ElementOTmp, 128, DEQ>(
+                    goUb, loUb, dmUb, denominatorUb, scaleUb, rowNumCurSubCore);
             }
         }
 
@@ -302,7 +312,7 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_I
         using namespace AscendC::Reg;
         RegTensor<float> goVreg, loVreg, dmVreg, glVreg, scaleVreg;
         MaskReg pregFull = CreateMask<float, MaskPattern::ALL>();
-        if constexpr (IS_LAST) {
+        if constexpr (IS_LAST && DEQ) {
             LoadAlign<float>(scaleVreg, scaleUb);
         }
         for (uint16_t i = 0; i < row; ++i) {
@@ -314,7 +324,9 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_I
                 Add(loVreg, goVreg, loVreg, pregFull);
             }
             if constexpr (IS_LAST) {
-                Mul(loVreg, loVreg, scaleVreg, pregFull);
+                if constexpr (DEQ) {
+                    Mul(loVreg, loVreg, scaleVreg, pregFull);
+                }
                 LoadAlign<float, LoadDist::DIST_BRC_B32>(glVreg, glUb + 2 * i);
                 Div(loVreg, loVreg, glVreg, pregFull);
             }
@@ -449,12 +461,12 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode1RescaleO<LSE_MODE_, LSE_FORMAT_, Q_I
                 Mul(loVreg0_2, loVreg0_2, scaleVreg1, pregFull);
                 Mul(loVreg1, loVreg1, scaleVreg0, pregFull);
                 Mul(loVreg1_2, loVreg1_2, scaleVreg1, pregFull);
-            } /* else {
-                Add(loVreg0,   mulVreg0,   loVreg0,   pregFull);
+            } else {
+                Add(loVreg0, mulVreg0, loVreg0, pregFull);
                 Add(loVreg0_2, mulVreg0_2, loVreg0_2, pregFull);
-                Add(loVreg1,   mulVreg1,   loVreg1,   pregFull);
+                Add(loVreg1, mulVreg1, loVreg1, pregFull);
                 Add(loVreg1_2, mulVreg1_2, loVreg1_2, pregFull);
-            } */
+            }
 
             Div(divVreg0, loVreg0, glVreg0, pregFull);
             Div(divVreg0_2, loVreg0_2, glVreg0, pregFull);

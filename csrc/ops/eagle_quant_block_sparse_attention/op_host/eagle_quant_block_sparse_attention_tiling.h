@@ -219,7 +219,7 @@ class BSATiling {
     float scaleValue_ = 0.0f;
     uint32_t maskType_ = 0;
     uint32_t sparsePatternMode_ = 0;
-    uint32_t innerPrecise_ = 1; // 0=FP32, 1=FP16, 4=qmode2 APPROX, 5=qmode2 EXP
+    uint32_t innerPrecise_ = BsaInnerCalcPrec::LOW_HIGH_MIXED;
     bool softmaxLseFlag_ = false;
 
     uint32_t totalQBlocks_ = 0;

@@ -226,14 +226,6 @@ ge::graphStatus BSATiling::CheckQKVDtype(gert::TilingContext *bsaContext) {
         return ge::GRAPH_FAILED;
     }
 
-    // 原有FP16/BF16校验保留
-    if (dataType_ != ge::DT_FLOAT16 && dataType_ != ge::DT_BF16 && dataType_ != ge::DT_INT8 &&
-        dataType_ != ge::DT_FLOAT4_E2M1) {
-        OP_LOGE(
-            bsaContext->GetNodeName(), "The supported dtype of query/key is float16, bfloat16, int8 or float4_e2m1.");
-        return ge::GRAPH_FAILED;
-    }
-
     if (dataType_ == ge::DT_FLOAT4_E2M1) {
         if (kDataType != ge::DT_FLOAT4_E2M1 || vDataType_ != ge::DT_FLOAT4_E2M1) {
             OP_LOGE(bsaContext->GetNodeName(), "MXFP4 mode requires query/key/value to all use float4_e2m1.");
@@ -258,13 +250,32 @@ ge::graphStatus BSATiling::CheckQKVDtype(gert::TilingContext *bsaContext) {
         return ge::GRAPH_SUCCESS;
     }
 
-    // 950 混合精度特判：Q/K=int8, V=FLOAT8_E4M3FN
-    if (socVer_ == SOC_VER_950_CODE && dataType_ == ge::DT_INT8 && kDataType == ge::DT_INT8) {
+    if (dataType_ == ge::DT_FLOAT8_E4M3FN) {
+        if (socVer_ != SOC_VER_950_CODE || kDataType != dataType_ ||
+            (vDataType_ != ge::DT_FLOAT8_E4M3FN && vDataType_ != ge::DT_INT8)) {
+            OP_LOGE(bsaContext->GetNodeName(), "MXFP8 requires 950, E4M3 Q/K and E4M3 V or INT8 V storage.");
+            return ge::GRAPH_FAILED;
+        }
+        for (int index : {QUERY_SCALE_INDEX, KEY_SCALE_INDEX, VALUE_SCALE_INDEX}) {
+            const auto *desc = bsaContext->GetOptionalInputDesc(index);
+            if (desc == nullptr || desc->GetDataType() != ge::DT_FLOAT8_E8M0) {
+                OP_LOGE(bsaContext->GetNodeName(), "MXFP8 requires E8M0 Q/K/V scales.");
+                return ge::GRAPH_FAILED;
+            }
+        }
         return ge::GRAPH_SUCCESS;
-    } else if (dataType_ != kDataType || dataType_ != vDataType_) {
-        // 非混合精度场景保持原有严格一致性校验
-        OP_LOGE(bsaContext->GetNodeName(),
-            "Tensor query/key/value must have consistent dtype, or use 950 mixed prec (Q/K=int8, V=fp8).");
+    }
+    if (dataType_ != ge::DT_FLOAT16 && dataType_ != ge::DT_BF16 && dataType_ != ge::DT_INT8) {
+        OP_LOGE(bsaContext->GetNodeName(), "Unsupported query dtype %d.", static_cast<int>(dataType_));
+        return ge::GRAPH_FAILED;
+    }
+    if (socVer_ == SOC_VER_950_CODE && dataType_ == ge::DT_INT8 && kDataType == ge::DT_INT8) {
+        if (vDataType_ == ge::DT_FLOAT8_E4M3FN || vDataType_ == ge::DT_INT8) {
+            return ge::GRAPH_SUCCESS;
+        }
+    }
+    if (dataType_ != kDataType || dataType_ != vDataType_) {
+        OP_LOGE(bsaContext->GetNodeName(), "Inconsistent Q/K/V dtype.");
         return ge::GRAPH_FAILED;
     }
 
@@ -311,6 +322,10 @@ ge::graphStatus BSATiling::ParseQKVInTND(gert::TilingContext *bsaContext) {
     }
     totalTokensT_ = queryShape->GetStorageShape().GetDim(TND_DIM_T);
     totalTokensKv_ = keyShape->GetStorageShape().GetDim(TND_DIM_T);
+    if (totalTokensKv_ != valueShape->GetStorageShape().GetDim(TND_DIM_T)) {
+        OP_LOGE(bsaContext->GetNodeName(), "TND key and value must have the same token count.");
+        return ge::GRAPH_FAILED;
+    }
     numHeads_ = static_cast<uint32_t>(queryShape->GetStorageShape().GetDim(TND_DIM_N));
     auto kHeads = static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(TND_DIM_N));
     auto vHeads = static_cast<uint32_t>(valueShape->GetStorageShape().GetDim(TND_DIM_N));
@@ -349,6 +364,10 @@ ge::graphStatus BSATiling::ParseQKVInBNSD(gert::TilingContext *bsaContext) {
     auto embeddingSizeV = static_cast<uint32_t>(valueShape->GetStorageShape().GetDim(BNSD_DIM_D));
     maxQSeqlen_ = static_cast<uint32_t>(queryShape->GetStorageShape().GetDim(BNSD_DIM_S));
     maxKvSeqlen_ = static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(BNSD_DIM_S));
+    if (keyShape->GetStorageShape().GetDim(BNSD_DIM_S) != valueShape->GetStorageShape().GetDim(BNSD_DIM_S)) {
+        OP_LOGE(bsaContext->GetNodeName(), "BNSD key and value must have the same sequence length.");
+        return ge::GRAPH_FAILED;
+    }
     if (batch_ != kBatch || batch_ != vBatch) {
         OP_LOGE(bsaContext->GetNodeName(),
             "Tensor query/key/value must have consistent batch with each other, "
@@ -685,6 +704,11 @@ void BSATiling::CalcSplitCoreTilingParams950() {
     uint32_t totalRowNumBlockMask = batch_ * numHeads_ * xBlockNumAligned_;
     avgRowPerSubCore_ = (totalRowNumBlockMask + aivNum_ - 1) / aivNum_;
     preActiveSubCoreNum_ = (totalRowNumBlockMask + avgRowPerSubCore_ - 1) / avgRowPerSubCore_;
+    if (dataType_ == ge::DT_FLOAT8_E4M3FN) {
+        // Each MIX block supplies one compute AIC and two AIVs for mask preprocessing.
+        const uint32_t maskBlocks = CeilDiv(preActiveSubCoreNum_, 2U);
+        blockDim_ = std::min(aicNum_, std::max(totalTaskNum_, maskBlocks));
+    }
 }
 
 ge::graphStatus BSATiling::CalculateTaskSplit(gert::TilingContext *bsaContext) {
@@ -856,12 +880,11 @@ ge::graphStatus BSATiling::FillTilingData(gert::TilingContext *bsaContext) {
 
     // 生成tilingKey（按照开发规范：在tiling层生成）
     uint64_t tilingKey = GenerateTilingKey(bsaContext);
-    // The whitelist below only applies to the qmode1 (8bit) path inherited from 71e9da7.
-    // qmode2 / MXFP4 (float4_e2m1) uses its own tiling keys and is validated by GenerateTilingKey.
     if (dataType_ != ge::DT_FLOAT4_E2M1) {
         const uint64_t baseKey = softmaxLseFlag_ ? tilingKey - 100000000ULL : tilingKey;
         if (baseKey != 9050010030444442ULL && baseKey != 9050010050444443ULL && baseKey != 9050010030455552ULL &&
-            baseKey != 9050010050455553ULL) {
+            baseKey != 9050010050455553ULL && baseKey != 9050030030444442ULL && baseKey != 9050030050444443ULL &&
+            baseKey != 9050030030455552ULL && baseKey != 9050030050455553ULL) {
             OP_LOGE(bsaContext->GetNodeName(), "Unsupported qmode1 tiling key: %lu.", tilingKey);
             return ge::GRAPH_FAILED;
         }
@@ -929,7 +952,7 @@ uint64_t BSATiling::GenerateTilingKey(gert::TilingContext *bsaContext) {
         tilingKey += 0; // 00 for FP16
     } else if (dataType_ == ge::DT_BF16) {
         tilingKey += 22220ULL; // 22 for BF16 -> 9000000030000002 + 22220 = 9000000030022222
-    } else if (dataType_ == ge::DT_INT8 || dataType_ == ge::DT_FLOAT4_E2M1) {
+    } else if (dataType_ == ge::DT_FLOAT8_E4M3FN || dataType_ == ge::DT_INT8 || dataType_ == ge::DT_FLOAT4_E2M1) {
         auto oOutputDesc = bsaContext->GetOutputDesc(0);
         OP_CHECK_NULL_WITH_CONTEXT(bsaContext, oOutputDesc);
         auto dtypeO = oOutputDesc->GetDataType();
@@ -956,12 +979,12 @@ uint64_t BSATiling::GenerateTilingKey(gert::TilingContext *bsaContext) {
     // [位5-7] Softmax Precision（十万位）
     if (innerPrecise_ == 1) {
         tilingKey += 100000ULL; // 1 for Half (FP16) Softmax
-    } else if (innerPrecise_ == 4) {
+    } else if (innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED) {
         tilingKey += 400000ULL; // qmode2 APPROX (qmode1 unchanged)
     } else if (innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED_EXP) {
         tilingKey += 500000ULL; // MXFP4 qmode2 EXP
     }
-    // innerPrecise_ == 0: 0 for Float Softmax（默认值）
+    // innerPrecise_ == 0: 0 for Float Softmax
 
     // [位2-4] Mask Type（千位）
     if (maskType_ == 3) { // Causal mask
@@ -984,6 +1007,8 @@ uint64_t BSATiling::GenerateTilingKey(gert::TilingContext *bsaContext) {
     constexpr uint64_t QUANT_MODE_OFFSET = 10000000000ULL; // 10^10
     if (dataType_ == ge::DT_FLOAT4_E2M1) {
         tilingKey += QUANT_MODE_OFFSET * 2ULL;
+    } else if (dataType_ == ge::DT_FLOAT8_E4M3FN) {
+        tilingKey += QUANT_MODE_OFFSET * 3ULL;
     } else if (vDataType_ == ge::DT_FLOAT8_E4M3FN || vDataType_ == ge::DT_INT8) {
         tilingKey += QUANT_MODE_OFFSET * 1ULL;
     } else if (vDataType_ == ge::DT_FLOAT8_E5M2) {
@@ -1009,6 +1034,51 @@ ge::graphStatus BSATiling::GetBsaTiling(
         return ret;
     }
     // 校验TND格式下qseqlen和kvseqlen之和是否分别等于Q和KV的T
+    if (dataType_ == ge::DT_FLOAT8_E4M3FN) {
+        // Each token has one E8M0 scale per 32 D elements, physically paired.
+        for (int index : {9, 10}) {
+            const auto *scaleShape = bsaContext->GetOptionalInputShape(index);
+            const auto *inputShape = bsaContext->GetInputShape(index == 9 ? QUERY_INDEX : KEY_INDEX);
+            if (scaleShape == nullptr || inputShape == nullptr) {
+                return ge::GRAPH_FAILED;
+            }
+            const auto &shape = scaleShape->GetStorageShape();
+            const auto &input = inputShape->GetStorageShape();
+            size_t rank = input.GetDimNum();
+            if (shape.GetDimNum() != rank + 1 || shape.GetDim(rank - 1) != embeddingSize_ / 64 ||
+                shape.GetDim(rank) != 2) {
+                OP_LOGE(bsaContext->GetNodeName(), "MX Q/K scale shape must be input.shape[:-1] + [D/64, 2].");
+                return ge::GRAPH_FAILED;
+            }
+            for (size_t dim = 0; dim + 1 < rank; ++dim) {
+                if (shape.GetDim(dim) != input.GetDim(dim)) {
+                    OP_LOGE(bsaContext->GetNodeName(), "MX scale token/head dimensions must match Q/K.");
+                    return ge::GRAPH_FAILED;
+                }
+            }
+        }
+        const auto *vScale = bsaContext->GetOptionalInputShape(11);
+        if (vScale == nullptr) {
+            return ge::GRAPH_FAILED;
+        }
+        const auto &vs = vScale->GetStorageShape();
+        bool validVScale = false;
+        if (kvCacheLayout_ == RFAKvCacheLayout::BNSD) {
+            validVScale = vs.GetDimNum() == 5 && vs.GetDim(0) == batch_ && vs.GetDim(1) == kvHeads_ &&
+                vs.GetDim(2) == (maxKvSeqlen_ + 63) / 64 && vs.GetDim(3) == embeddingSize_ && vs.GetDim(4) == 2;
+        } else {
+            int64_t scaleGroups = 0;
+            for (uint32_t b = 0; b < batch_; ++b) {
+                scaleGroups += (kvSeqLenList_[b] + 63) / 64;
+            }
+            validVScale = vs.GetDimNum() == 4 && vs.GetDim(0) == scaleGroups && vs.GetDim(1) == kvHeads_ &&
+                vs.GetDim(2) == embeddingSize_ && vs.GetDim(3) == 2;
+        }
+        if (!validVScale) {
+            OP_LOGE(bsaContext->GetNodeName(), "MXFP8 V scale must use paired E8M0 groups along each KV sequence.");
+            return ge::GRAPH_FAILED;
+        }
+    }
     ret = ValidateTNDSeqlenSum(bsaContext);
     if (ret != ge::GRAPH_SUCCESS) {
         OP_LOGE(bsaContext->GetNodeName(), "ValidateTNDSeqlenSum failed");

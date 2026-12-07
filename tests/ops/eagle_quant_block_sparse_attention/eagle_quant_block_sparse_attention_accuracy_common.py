@@ -73,7 +73,7 @@ def preview(s):
     q_block = s.get("q_block_size", BLOCK_SHAPE[0])
     qshape = [sum(q), nq, d] if tnd else [b, nq, q[0], d]
     kshape = [sum(k), nk, d] if tnd else [b, nk, k[0], d]
-    return {
+    detail = {
         "scenario": s,
         "query": {"shape": qshape, "dtype": "int8"},
         "key": {"shape": kshape, "dtype": "int8"},
@@ -94,12 +94,23 @@ def preview(s):
         "attention_out": {"shape": qshape, "dtype": s["output_dtype"]},
         "softmax_lse": {"shape": qshape[:-1] + [1], "dtype": "float32", "defined": bool(s["softmax_lse_flag"])},
     }
+    if s.get("precision") == "mxfp8":
+        for key in ("query", "key", "value"):
+            detail[key]["dtype"] = "float8_e4m3fn"
+        for key, shape in (("query", qshape), ("key", kshape)):
+            detail[key + "_scale"] = {"shape": shape[:-1] + [d // 64, 2], "dtype": "uint8"}
+        groups = [(size + 63) // 64 for size in k]
+        detail["value_scale"] = {
+            "shape": [sum(groups), nk, d, 2] if tnd else [b, nk, groups[0], d, 2],
+            "dtype": "uint8",
+        }
+    return detail
 
 
 def name(s):
     block = f"_block{s['q_block_size']}x{BLOCK_SHAPE[1]}" if "q_block_size" in s else ""
     return (
-        f"{s['layout']}_B{s['batch_size']}_N{s['num_query_heads']}-{s['num_kv_heads']}_"
+        f"{'mxfp8_' if s.get('precision') == 'mxfp8' else ''}{s['layout']}_B{s['batch_size']}_N{s['num_query_heads']}-{s['num_kv_heads']}_"
         f"Q{s['query_seq_len']}_KV{s['kv_seq_len']}_D{s['head_dim']}_{s['output_dtype']}_"
         f"lse{s['softmax_lse_flag']}_{s['distribution']}_{s['special']}{block}"
     )
@@ -107,9 +118,20 @@ def name(s):
 
 def initialize(device):
     import os
+    from importlib.util import find_spec
+    from pathlib import Path
 
     if os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
         raise RuntimeError("unset ASCEND_RT_VISIBLE_DEVICES; use physical --device-id")
+    # CANN discovers custom inferShape libraries at the first device initialization.
+    spec = find_spec("mindiesd")
+    if spec is None or spec.origin is None:
+        raise ModuleNotFoundError("MindIE-SD package is not available")
+    vendor = Path(spec.origin).parent / "ops" / "vendors" / "aie_ascendc"
+    paths = os.environ.get("ASCEND_CUSTOM_OPP_PATH", "").split(os.pathsep)
+    if vendor.is_dir() and str(vendor) not in paths:
+        os.environ["ASCEND_CUSTOM_OPP_PATH"] = os.pathsep.join([str(vendor), *filter(None, paths)])
+
     import torch
     import torch_npu
 
@@ -138,7 +160,11 @@ def make_source_inputs(s):
     parameters, src = {}, {}
     for key in ("query", "key", "value"):
         shape = spec[key]["shape"]
-        if s["distribution"] == "uniform":
+        if s["special"] == "constant_value":
+            value = int(key == "value")
+            params = {"distribution": "constant", "value": value}
+            src[key] = torch.full(shape, value, dtype=torch.bfloat16)
+        elif s["distribution"] == "uniform":
             params = {"distribution": "uniform", "low": -5, "high": 5, "seed": s["seed"]}
             src[key] = (torch.rand(shape, generator=gen) * 10 - 5).bfloat16()
         else:
@@ -170,7 +196,7 @@ def make_source_inputs(s):
         valid_mask[..., 0] = 1
         valid_mask[..., -1] = 1
         valid_mask[:, -1, :] = 1
-        if s["special"] == "dense":
+        if s["special"] in ("dense", "constant_value"):
             valid_mask.fill_(1)
         elif s["special"] == "empty":
             valid_mask.zero_()
@@ -186,6 +212,27 @@ def make_source_inputs(s):
     return src, mask, parameters
 
 
+def encode_mx(x):
+    """Encode 32 adjacent values along the last axis with one E8M0 scale."""
+    import torch
+
+    groups = x.float().unflatten(-1, (-1, 32))
+    maximum = groups.abs().amax(-1)
+    exponent = (maximum.clamp_min(2.0**-126).log2().floor() - 8).clamp(-127, 127)
+    exponent = torch.where(maximum == 0, 0.0, exponent)
+    data = (groups / exponent.exp2().unsqueeze(-1)).clamp(-448, 448).to(torch.float8_e4m3fn)
+    return data.reshape(x.shape).contiguous(), (exponent + 127).to(torch.uint8).unflatten(-1, (-1, 2)).contiguous()
+
+
+def encode_mx_value(value):
+    import torch
+
+    size = value.shape[-2]
+    padded = torch.nn.functional.pad(value.transpose(-1, -2), (0, -size % 64))
+    data, scale = encode_mx(padded)
+    return data[..., :size].transpose(-1, -2).contiguous(), scale.transpose(-3, -2).contiguous()
+
+
 def make_inputs(s):
     """Encode Q/K per 64 actual tokens and V per channel on the CPU."""
     import torch
@@ -194,6 +241,19 @@ def make_inputs(s):
     spec = preview(s)
     data = {"block_sparse_mask": mask}
     tnd = s["layout"] == "TND"
+    if s.get("precision") == "mxfp8":
+        for key in ("query", "key"):
+            data[key], data[key + "_scale"] = encode_mx(src[key])
+        if tnd:
+            chunks = [encode_mx_value(batch.transpose(0, 1)) for batch in src["value"].split(lengths(s, "kv"))]
+            for index, key in enumerate(("value", "value_scale")):
+                data[key] = torch.cat([chunk[index].transpose(0, 1) for chunk in chunks]).contiguous()
+        else:
+            data["value"], data["value_scale"] = encode_mx_value(src["value"])
+        parameters["encoding"] = (
+            "CPU E4M3/group32/E8M0; Q/K along D; V along per-batch KV; P multiplier=448, cube P scale=1"
+        )
+        return data, parameters
     for key, kind in (("query", "query"), ("key", "kv"), ("value", "kv")):
         encoded = torch.empty_like(src[key], dtype=torch.int8)
         scales = torch.empty(spec[key + "_scale"]["shape"], dtype=torch.float32)
@@ -306,6 +366,10 @@ def batch_views(data, s, batch):
             start = sum(sizes[:batch])
             result[key] = data[key][start : start + sizes[batch]].transpose(0, 1)
             start_scale = sum((v + 63) // 64 for v in sizes[:batch])
+            if s.get("precision") == "mxfp8":
+                offset, count = (start_scale, (sizes[batch] + 63) // 64) if key == "value" else (start, sizes[batch])
+                result[key + "_scale"] = data[key + "_scale"][offset : offset + count].transpose(0, 1)
+                continue
             scale = (
                 data[key + "_scale"][start_scale : start_scale + (sizes[batch] + 63) // 64].t()
                 if key != "value"
@@ -350,21 +414,28 @@ def _kernel_tile(q, k, v, qs, ks, vs, selected, scale):
         )
         # Fixpipe DEQF16 is saturating (it does not support INF_NAN mode).
         # See the Ascend 950 asc_copy_l0c2ub quant_pre contract linked in README.
-        scores = ((q.int() @ k[indices].int().t()).float() * scale).clamp(-65504, 65504).half()
-        dequant = (qs * ks[indices // 64]).half()
-        scores = (scores * dequant[None, :]).half()
+        if qs is None:  # MX operands already include their block scales.
+            scores = ((q @ k[indices].t()) * scale).half()
+        else:
+            scores = ((q.int() @ k[indices].int().t()).float() * scale).clamp(-65504, 65504).half()
+            dequant = (qs * ks[indices // 64]).half()
+            scores = (scores * dequant[None, :]).half()
         new_max = torch.maximum(gm, scores.amax(-1))
         alpha = (gm - new_max).half().exp().half().float()
         p = (scores - new_max[:, None]).half().exp().half()
         gl = alpha * gl + _sum_fp16_dn32(p)
         # The kernel's positive FP16->FP8 RNA bit encoding (including its minimum code).
-        bits = (((p * 448).half().view(torch.int16).int().clamp_min(8256) - 8128) >> 7).to(torch.uint8)
+        multiplier = 448
+        bits = (((p * multiplier).half().view(torch.int16).int().clamp_min(8256) - 8128) >> 7).to(torch.uint8)
         pv = bits.view(torch.float8_e4m3fn).float() @ v[indices].float()
         go = go * alpha[:, None] + pv
         gm = new_max
     if not selected:
         return go, torch.full_like(gl, -math.inf)
-    return (go * (vs / 448)[None, :]) / gl[:, None], gm.float() + gl.log()
+    if qs is None:
+        return go / (gl * 448)[:, None], gm.float() + gl.log()
+    scaled = go * (vs / 448)[None, :]
+    return scaled / gl[:, None], gm.float() + gl.log()
 
 
 def golden(data, s, staged=False):
@@ -381,6 +452,16 @@ def golden(data, s, staged=False):
         views = batch_views(data, s, b)
         q, k = views["query"], views["key"]
         v = views["value"].contiguous().view(torch.float8_e4m3fn).float()
+        mx = s.get("precision") == "mxfp8"
+        if mx:
+
+            def decode(values, scales):
+                return values.float() * (scales.float() - 127).exp2().flatten(-2).repeat_interleave(32, -1)
+
+            q = decode(q, views["query_scale"])
+            k = decode(k, views["key_scale"])
+            vs = (views["value_scale"].float() - 127).exp2().transpose(-1, -2).flatten(1, 2)
+            v = v * vs.repeat_interleave(32, 1)[:, : v.shape[1]]
         out = torch.zeros_like(q, dtype=torch.float32)
         lse = torch.full((*q.shape[:-1], 1), -math.inf, dtype=torch.float32, device=q.device)
         for h in range(s["num_query_heads"]):
@@ -395,20 +476,22 @@ def golden(data, s, staged=False):
                         q[h, row:end],
                         k[kh],
                         v[kh],
-                        views["query_scale"][h, row // 64],
-                        views["key_scale"][kh],
-                        views["value_scale"][kh],
+                        None if mx else views["query_scale"][h, row // 64],
+                        None if mx else views["key_scale"][kh],
+                        None if mx else views["value_scale"][kh],
                         selected,
                         s["head_dim"] ** -0.5,
                     )
                 else:
                     # All arithmetic, including dequantization, remains on NPU.
                     qf, kf = q[h, row:end].float(), k[kh].float()
-                    vf = v[kh] * views["value_scale"][kh][None, :]
+                    vf = v[kh] if mx else v[kh] * views["value_scale"][kh][None, :]
                     scale = _fixpipe_deq_scale(s["head_dim"] ** -0.5)
                     scores = ((qf @ kf.t()) * scale).clamp(-65504, 65504).half()
-                    dequant = (views["query_scale"][h, row // 64] * views["key_scale"][kh]).half()
-                    scores = (scores * dequant.repeat_interleave(64)[: k.shape[1]][None, :]).half().float()
+                    if not mx:
+                        dequant = (views["query_scale"][h, row // 64] * views["key_scale"][kh]).half()
+                        scores = (scores * dequant.repeat_interleave(64)[: k.shape[1]][None, :]).half()
+                    scores = scores.float()
                     keep = mask.repeat_interleave(128)[: k.shape[1]].bool()
                     scores = scores.masked_fill(~keep[None, :], -math.inf)
                     tile_lse = scores.logsumexp(-1)

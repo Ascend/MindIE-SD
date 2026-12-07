@@ -41,6 +41,10 @@ extern "C" __global__ __aicore__ void eagle_quant_block_sparse_attention(__gm__ 
         uint64_t tilingKey = tilingDataPtr->tilingKey;
 
 #if (__CCE_AICORE__ == 310)
+        TILING_KEY_IS(QKMXFP8_VFP8_QTND_OF16_KEY);
+        TILING_KEY_IS(QKMXFP8_VFP8_QBNSD_OF16_KEY);
+        TILING_KEY_IS(QKMXFP8_VFP8_QTND_OBF16_KEY);
+        TILING_KEY_IS(QKMXFP8_VFP8_QBNSD_OBF16_KEY);
         TILING_KEY_IS(QKINT8_VFP8E4M3_QTND_KVTND_NOCACHE_SMF16_REF32_NOMASK_KEY);
         TILING_KEY_IS(QKINT8_VFP8E4M3_QBNSD_KVBNSD_NOCACHE_SMF16_REF32_NOMASK_KEY);
         TILING_KEY_IS(QKINT8_VFP8E4M3_QTND_KVTND_NOCACHE_SMF16_REF32_OBF16_NOMASK_KEY);
@@ -57,7 +61,39 @@ extern "C" __global__ __aicore__ void eagle_quant_block_sparse_attention(__gm__ 
         TILING_KEY_IS(QKV_MXFP4_QTND_KVTND_NOCACHE_SMF16_REF32_OBF16_NOMASK_EXP_KEY);
         TILING_KEY_IS(QKV_MXFP4_QBNSD_KVBNSD_NOCACHE_SMF16_REF32_OBF16_NOMASK_APPROX_KEY);
         TILING_KEY_IS(QKV_MXFP4_QBNSD_KVBNSD_NOCACHE_SMF16_REF32_OBF16_NOMASK_EXP_KEY);
-#if TILING_KEY_VAR == QKINT8_VFP8E4M3_QTND_KVTND_NOCACHE_SMF16_REF32_NOMASK_KEY
+        TILING_KEY_IS(QKMXFP8_VFP8_QTND_OF16_LSE_OUT_KEY);
+        TILING_KEY_IS(QKMXFP8_VFP8_QBNSD_OF16_LSE_OUT_KEY);
+        TILING_KEY_IS(QKMXFP8_VFP8_QTND_OBF16_LSE_OUT_KEY);
+        TILING_KEY_IS(QKMXFP8_VFP8_QBNSD_OBF16_LSE_OUT_KEY);
+#if TILING_KEY_VAR == QKMXFP8_VFP8_QTND_OF16_KEY || TILING_KEY_VAR == QKMXFP8_VFP8_QTND_OF16_LSE_OUT_KEY
+        constexpr auto lseMode = TILING_KEY_VAR == QKMXFP8_VFP8_QTND_OF16_LSE_OUT_KEY ? Epilogue::LseMode::OUT_ONLY
+                                                                                      : Epilogue::LseMode::NONE;
+        BsaInferIntfRegular<float8_e4m3_t, float8_e4m3_t, half, half, float, BsaKernelArch35::Format::TND,
+            BsaKernelArch35::Format::TND, 3, lseMode, Epilogue::LseFormat::TN1>(query, key, value, mask, blockTable,
+            query_scale, key_scale, value_scale, attentionOut, actualSeqLengths, actualSeqLengthsKv, blockSparseMask,
+            user, softmaxLse, tiling);
+#elif TILING_KEY_VAR == QKMXFP8_VFP8_QBNSD_OF16_KEY || TILING_KEY_VAR == QKMXFP8_VFP8_QBNSD_OF16_LSE_OUT_KEY
+        constexpr auto lseMode = TILING_KEY_VAR == QKMXFP8_VFP8_QBNSD_OF16_LSE_OUT_KEY ? Epilogue::LseMode::OUT_ONLY
+                                                                                       : Epilogue::LseMode::NONE;
+        BsaInferIntfRegular<float8_e4m3_t, float8_e4m3_t, half, half, float, BsaKernelArch35::Format::BNSD,
+            BsaKernelArch35::Format::BNSD, 3, lseMode, Epilogue::LseFormat::BNS1>(query, key, value, mask, blockTable,
+            query_scale, key_scale, value_scale, attentionOut, actualSeqLengths, actualSeqLengthsKv, blockSparseMask,
+            user, softmaxLse, tiling);
+#elif TILING_KEY_VAR == QKMXFP8_VFP8_QTND_OBF16_KEY || TILING_KEY_VAR == QKMXFP8_VFP8_QTND_OBF16_LSE_OUT_KEY
+        constexpr auto lseMode = TILING_KEY_VAR == QKMXFP8_VFP8_QTND_OBF16_LSE_OUT_KEY ? Epilogue::LseMode::OUT_ONLY
+                                                                                       : Epilogue::LseMode::NONE;
+        BsaInferIntfRegular<float8_e4m3_t, float8_e4m3_t, bfloat16_t, half, float, BsaKernelArch35::Format::TND,
+            BsaKernelArch35::Format::TND, 3, lseMode, Epilogue::LseFormat::TN1>(query, key, value, mask, blockTable,
+            query_scale, key_scale, value_scale, attentionOut, actualSeqLengths, actualSeqLengthsKv, blockSparseMask,
+            user, softmaxLse, tiling);
+#elif TILING_KEY_VAR == QKMXFP8_VFP8_QBNSD_OBF16_KEY || TILING_KEY_VAR == QKMXFP8_VFP8_QBNSD_OBF16_LSE_OUT_KEY
+        constexpr auto lseMode = TILING_KEY_VAR == QKMXFP8_VFP8_QBNSD_OBF16_LSE_OUT_KEY ? Epilogue::LseMode::OUT_ONLY
+                                                                                        : Epilogue::LseMode::NONE;
+        BsaInferIntfRegular<float8_e4m3_t, float8_e4m3_t, bfloat16_t, half, float, BsaKernelArch35::Format::BNSD,
+            BsaKernelArch35::Format::BNSD, 3, lseMode, Epilogue::LseFormat::BNS1>(query, key, value, mask, blockTable,
+            query_scale, key_scale, value_scale, attentionOut, actualSeqLengths, actualSeqLengthsKv, blockSparseMask,
+            user, softmaxLse, tiling);
+#elif TILING_KEY_VAR == QKINT8_VFP8E4M3_QTND_KVTND_NOCACHE_SMF16_REF32_NOMASK_KEY
         BsaInferIntfRegular<int8_t, float8_e4m3_t, half, half, float, BsaKernelArch35::Format::TND,
             BsaKernelArch35::Format::TND, 1, Epilogue::LseMode::NONE, Epilogue::LseFormat::TN1>(query, key, value, mask,
             blockTable, query_scale, key_scale, value_scale, attentionOut, actualSeqLengths, actualSeqLengthsKv,

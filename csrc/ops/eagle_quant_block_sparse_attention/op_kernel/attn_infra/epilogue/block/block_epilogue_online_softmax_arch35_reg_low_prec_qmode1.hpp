@@ -47,10 +47,10 @@ template <> struct ElementPTmpTypeLookup<float8_e4m3_t> {
 
 enum class KvBaseTileRegSplitStages { ONE, TWO };
 
-template <class OutputType_, class LayoutS_>
-class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<half, LayoutS_>> {
+template <bool QK_MX, class OutputType_, class LayoutS_>
+class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode<QK_MX>, OutputType_, Gemm::GemmType<half, LayoutS_>> {
   public:
-    using DispatchPolicy = EpilogueOnlineSoftmaxBsaQMode1;
+    using DispatchPolicy = EpilogueOnlineSoftmaxBsaQMode<QK_MX>;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using ElementOutput = typename OutputType_::Element;
     using ElementOutputTmp = typename ElementPTmpTypeLookup<ElementOutput>::type;
@@ -227,13 +227,17 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
         }
 
         uint32_t n = actualBlockShape.n();
-        uint16_t nRound = RoundUp(n, 16);
+        constexpr int N_ALIGNMENT = QK_MX ? 64 : 16;
+        const uint16_t nRound = RoundUp(n, N_ALIGNMENT);
         auto paddingSize = (nRound - n) * FP8_BLOCK_SIZE;
 
         // Wait for QK Fixpipe to finish.
         WaitCrossCoreSync<4, PIPE_V>(mm1ToSmFlag);
         uint32_t currentScaleBufId;
-        if (isFirstKvSTile) {
+        if constexpr (QK_MX) {
+            // Q/K E8M0 scales must never be read through the FLOAT32 scale view.
+            currentScaleBufId = 0;
+        } else if (isFirstKvSTile) {
             constexpr uint32_t QUANT_BLOCK_SIZE = 64U;
             auto qlayout = gmQSTensorTla.layout();
             auto qOffset =
@@ -258,19 +262,27 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
         }
 
         if (unlikely(n < nRound)) {
-            AscendC::Duplicate(lsUbTensor[ubSBufId * MAX_UB_S_ELEM_NUM + n * FP8_BLOCK_SIZE], minValue, paddingSize);
+            // Fill every padded DN32 column before the reduction, including whole 16-key groups.
+            ElementInput paddingValue = minValue;
+            if constexpr (QK_MX) {
+                paddingValue = static_cast<ElementInput>(-__builtin_inff());
+            }
+            AscendC::Duplicate(
+                lsUbTensor[ubSBufId * MAX_UB_S_ELEM_NUM + n * FP8_BLOCK_SIZE], paddingValue, paddingSize);
             if (mRound == 64) {
-                AscendC::Duplicate(
-                    lsUbTensor[ubSBufId * MAX_UB_S_ELEM_NUM + (n + nRound) * FP8_BLOCK_SIZE], minValue, paddingSize);
+                AscendC::Duplicate(lsUbTensor[ubSBufId * MAX_UB_S_ELEM_NUM + (n + nRound) * FP8_BLOCK_SIZE],
+                    paddingValue, paddingSize);
             }
         }
 
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(ubSBufId + 2); // alloc P
-        AscendC::WaitFlag<AscendC::HardEvent::S_V>(currentScaleBufId);
+        if constexpr (!QK_MX) {
+            AscendC::WaitFlag<AscendC::HardEvent::S_V>(currentScaleBufId);
+        }
         auto lpUbOutTensor = lpUbTensor[ubSBufId * MAX_UB_S_ELEM_NUM].template ReinterpretCast<float8_e4m3_t>();
         if (unlikely(n < nRound)) {
-            DnSoftmaxQuantBlock<float8_e4m3_t, half, SAVE_LSE_GM, true>(lpUbOutTensor,
+            DnSoftmaxQuantBlock<float8_e4m3_t, half, SAVE_LSE_GM, !QK_MX>(lpUbOutTensor,
                 lsUbTensor[ubSBufId * MAX_UB_S_ELEM_NUM], gmUbTensor, gmUbTensor,
                 dmUbTensor[l1PBufId * DM_UB_GLOBAL_ELEM_NUM], glUbTensor, glUbTensor, scaleTensor[currentScaleBufId],
                 tmpTensor, nRound, mRound / 32, lseGmUb, isLastKvSTile, n);
@@ -285,7 +297,9 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
                 dmUbTensor[l1PBufId * DM_UB_GLOBAL_ELEM_NUM], glUbTensor, glUbTensor, scaleTensor[currentScaleBufId],
                 tmpTensor, nRound, mRound / 32, lseGmUb, isLastKvSTile);
         }
-        AscendC::SetFlag<AscendC::HardEvent::V_S>(currentScaleBufId);
+        if constexpr (!QK_MX) {
+            AscendC::SetFlag<AscendC::HardEvent::V_S>(currentScaleBufId);
+        }
 
         if (unlikely(n < nRound)) {
             AscendC::PipeBarrier<PIPE_V>();
@@ -344,8 +358,8 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
         __ubuf__ float *expSumUbStart = (__ubuf__ float *)expSumTensor.GetPhyAddr();
         __ubuf__ T *scaleUb = (__ubuf__ T *)scaleTensor.GetPhyAddr();
 
-        DnSoftmaxQuantBlock_fused_2x512x32_vf<T2, T, SAVE_LSE_GM>(dstUbStart, srcUbStart, maxUbStart, inMaxUbStart,
-            expMaxUbStart, expSumUbStart, inSumUbStart, scaleUb, lseGmUb, isLastKvSTile);
+        DnSoftmaxQuantBlock_fused_2x512x32_vf<T2, T, SAVE_LSE_GM, QK_MX>(dstUbStart, srcUbStart, maxUbStart,
+            inMaxUbStart, expMaxUbStart, expSumUbStart, inSumUbStart, scaleUb, lseGmUb, isLastKvSTile);
     }
 
     template <typename T2, typename T, bool SAVE_LSE_GM, bool HAS_PADDING = false, uint16_t m = 32, bool DEQ = true,
@@ -441,7 +455,9 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
 
                 for (uint16_t k = 0; k < (uint16_t)((n + DEQ_BLK - 1) / DEQ_BLK); ++k) {
                     uint16_t n2 = VF_MIN(n - k * DEQ_BLK, DEQ_BLK);
-                    DataCopy<T, LoadDist::DIST_BRC_B16>(vregScale, scaleUb + k);
+                    if constexpr (!QK_MX) {
+                        DataCopy<T, LoadDist::DIST_BRC_B16>(vregScale, scaleUb + k);
+                    }
 
                     __ubuf__ T *src_rd_ptr1 = srcUb + (k * DEQ_BLK * m);
                     __ubuf__ T *src_wr_ptr1 = srcUb + (k * DEQ_BLK * m);
@@ -452,10 +468,12 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
                         LoadAlign<T, PostLiteral::POST_MODE_UPDATE>(vregSrc2, src_rd_ptr1, VL_ELE_B16);
                         LoadAlign<T, PostLiteral::POST_MODE_UPDATE>(vregSrc3, src_rd_ptr1, VL_ELE_B16);
 
-                        Mul(vregSrc0, vregSrc0, vregScale, pregAll);
-                        Mul(vregSrc1, vregSrc1, vregScale, pregAll);
-                        Mul(vregSrc2, vregSrc2, vregScale, pregAll);
-                        Mul(vregSrc3, vregSrc3, vregScale, pregAll);
+                        if constexpr (!QK_MX) {
+                            Mul(vregSrc0, vregSrc0, vregScale, pregAll);
+                            Mul(vregSrc1, vregSrc1, vregScale, pregAll);
+                            Mul(vregSrc2, vregSrc2, vregScale, pregAll);
+                            Mul(vregSrc3, vregSrc3, vregScale, pregAll);
+                        }
 
                         if constexpr (HAS_PADDING) {
                             uint32_t colOffset = k * DEQ_BLK + j * R * UNROLL;
@@ -476,13 +494,21 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
                         }
 
                         Max(vregMax0, vregMax0, vregSrc0, pregAll);
-                        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc0, VL_ELE_B16, pregAll);
+                        if constexpr (!QK_MX) {
+                            StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc0, VL_ELE_B16, pregAll);
+                        }
                         Max(vregMax1, vregMax1, vregSrc1, pregAll);
-                        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc1, VL_ELE_B16, pregAll);
+                        if constexpr (!QK_MX) {
+                            StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc1, VL_ELE_B16, pregAll);
+                        }
                         Max(vregMax2, vregMax2, vregSrc2, pregAll);
-                        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc2, VL_ELE_B16, pregAll);
+                        if constexpr (!QK_MX) {
+                            StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc2, VL_ELE_B16, pregAll);
+                        }
                         Max(vregMax3, vregMax3, vregSrc3, pregAll);
-                        StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc3, VL_ELE_B16, pregAll);
+                        if constexpr (!QK_MX) {
+                            StoreAlign<T, PostLiteral::POST_MODE_UPDATE>(src_wr_ptr1, vregSrc3, VL_ELE_B16, pregAll);
+                        }
                     }
                 }
                 Max(vregMax0, vregMax0, vregMax1, pregAll);
@@ -538,10 +564,11 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
                     Add(vregAcc2, vregAcc2, vregSrc2, pregAll);
                     Add(vregAcc3, vregAcc3, vregSrc3, pregAll);
 
-                    Muls(vregSrc0, vregSrc0, (T)448.0f, pregAll);
-                    Muls(vregSrc1, vregSrc1, (T)448.0f, pregAll);
-                    Muls(vregSrc2, vregSrc2, (T)448.0f, pregAll);
-                    Muls(vregSrc3, vregSrc3, (T)448.0f, pregAll);
+                    constexpr float pQuantScale = 448.0f;
+                    Muls(vregSrc0, vregSrc0, (T)pQuantScale, pregAll);
+                    Muls(vregSrc1, vregSrc1, (T)pQuantScale, pregAll);
+                    Muls(vregSrc2, vregSrc2, (T)pQuantScale, pregAll);
+                    Muls(vregSrc3, vregSrc3, (T)pQuantScale, pregAll);
 
                     // rna
                     Maxs(

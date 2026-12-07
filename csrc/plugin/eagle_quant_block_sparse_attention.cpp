@@ -109,6 +109,15 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
     CheckQkvDtype("key", key, key_dtype);
     CheckQkvDtype("value", value, value_dtype);
     const bool isMxfp4 = IsMxfp4Dtype(query_dtype) || IsMxfp4Dtype(key_dtype) || IsMxfp4Dtype(value_dtype);
+    const bool isMxfp8 = query.scalar_type() == at::ScalarType::Float8_e4m3fn;
+    if (isMxfp8) {
+        TORCH_CHECK(key.scalar_type() == at::ScalarType::Float8_e4m3fn, "MXFP8 requires FP8 E4M3 Q/K.");
+        TORCH_CHECK(query_scale.has_value() && key_scale.has_value() && value_scale.has_value(),
+            "MXFP8 requires query_scale, key_scale and value_scale.");
+        TORCH_CHECK(IsByteTensor(*query_scale) && IsByteTensor(*key_scale) && IsByteTensor(*value_scale),
+            "MXFP8 Q/K/V scales must contain E8M0 bytes in torch.uint8 storage.");
+        TORCH_CHECK(inner_precise == 4, "MXFP8 fixed P scale requires inner_precise=4.");
+    }
     TORCH_CHECK(!isMxfp4 || (IsMxfp4Dtype(query_dtype) && IsMxfp4Dtype(key_dtype) && IsMxfp4Dtype(value_dtype)),
         "eagle_quant_block_sparse_attention: MXFP4 requires query/key/value dtype to all be "
         "torch_npu.float4_e2m1fn_x2.");
@@ -171,12 +180,12 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
         isMxfp4 ? key_dtype_scale.value_or(at::Tensor()) : key_scale.value_or(at::Tensor());
     const at::Tensor valueScaleTensor =
         isMxfp4 ? value_dtype_scale.value_or(at::Tensor()) : value_scale.value_or(at::Tensor());
-    auto queryScaleWrapper =
-        isMxfp4 ? MakeScaleWrapper(queryScaleTensor) : MakeTensorWrapper(queryScaleTensor, noOverrideDtype);
+    auto queryScaleWrapper = (isMxfp4 || isMxfp8) ? MakeScaleWrapper(queryScaleTensor)
+                                                  : MakeTensorWrapper(queryScaleTensor, noOverrideDtype);
     auto keyScaleWrapper =
-        isMxfp4 ? MakeScaleWrapper(keyScaleTensor) : MakeTensorWrapper(keyScaleTensor, noOverrideDtype);
-    auto valueScaleWrapper =
-        isMxfp4 ? MakeScaleWrapper(valueScaleTensor) : MakeTensorWrapper(valueScaleTensor, noOverrideDtype);
+        (isMxfp4 || isMxfp8) ? MakeScaleWrapper(keyScaleTensor) : MakeTensorWrapper(keyScaleTensor, noOverrideDtype);
+    auto valueScaleWrapper = (isMxfp4 || isMxfp8) ? MakeScaleWrapper(valueScaleTensor)
+                                                  : MakeTensorWrapper(valueScaleTensor, noOverrideDtype);
 
     const at::Tensor qLevel0ScaleTensor = isMxfp4 ? query_scale.value_or(at::Tensor()) : at::Tensor();
     const at::Tensor kLevel0ScaleTensor = isMxfp4 ? key_scale.value_or(at::Tensor()) : at::Tensor();

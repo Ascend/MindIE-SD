@@ -3,6 +3,7 @@
 """Small real-operator tests. CPU arithmetic is only the golden, never the DUT."""
 
 import json
+import math
 import pytest
 from tests.ops.device_support import init_test_device, require_support
 from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_attention_accuracy_common import (
@@ -169,6 +170,22 @@ CASES += [
 ]
 
 
+CASES += [
+    scenario(
+        batch_size=1,
+        num_query_heads=1,
+        num_kv_heads=1,
+        query_seq_len=size,
+        kv_seq_len=size,
+        head_dim=64,
+        special="constant_value",
+    )
+    for size in (256, 257)
+]
+# Exercise all layout/output keys, aligned and ragged blocks, and empty rows for fixed-scale P.
+CASES += [dict(s, precision="mxfp8") for s in CASES if s["special"] != "q_scale_groups"]
+
+
 @pytest.fixture(scope="module", name="device")
 def npu_device(request):
     device = init_test_device().index
@@ -210,6 +227,11 @@ def test_small_cpu_golden_and_lse_identity(s, device, request):
     request.node.user_properties.append(("metrics", metrics))
     assert identity_pass, "LSE flag changed O bits (including signed zero)"
     assert metrics["passed"], "O/LSE gates failed; inspect per-output report"
+    if s["special"] == "constant_value":
+        # Zero logits and unit values give O=1 and LSE=log(number of keys) for every row.
+        out, lse = (tensor.cpu() for tensor in enabled)
+        torch.testing.assert_close(out, torch.ones_like(out), rtol=0, atol=0)
+        torch.testing.assert_close(lse, torch.full_like(lse, math.log(s["kv_seq_len"])), rtol=0, atol=1e-6)
     if s["special"] == "zero":
         # Independent analytical oracle; does not reuse the staged softmax implementation.
         lses = []
@@ -248,8 +270,9 @@ def test_reject_invalid_lse_flag(flag, device, request):
 
 
 @pytest.mark.parametrize("layout", ["BNSD", "TND"])
+@pytest.mark.parametrize("precision", ["int8", "mxfp8"])
 @pytest.mark.parametrize("flag", [-1, 0, 1, 2])
-def test_fake_lse_flag_contract(layout, flag, device):
+def test_fake_lse_flag_contract(layout, precision, flag, device):
     import torch
     from torch._subclasses.fake_tensor import FakeTensorMode
 
@@ -260,6 +283,7 @@ def test_fake_lse_flag_contract(layout, flag, device):
         query_seq_len=128,
         kv_seq_len=256,
         layout=layout,
+        precision=precision,
         output_dtype="bf16" if layout == "BNSD" else "fp16",
     )
     spec = preview(s)
@@ -271,7 +295,7 @@ def test_fake_lse_flag_contract(layout, flag, device):
         inputs = {
             key: torch.empty(
                 spec[key]["shape"],
-                dtype=torch.float32 if key.endswith("_scale") else torch.int8,
+                dtype=getattr(torch, spec[key]["dtype"].split()[0]),
                 device=f"npu:{device}",
             )
             for key in keys
@@ -284,3 +308,104 @@ def test_fake_lse_flag_contract(layout, flag, device):
             outputs = op(**inputs, **attrs)
             contract(outputs, s, finite=False)
             assert all(output.device == inputs["query"].device for output in outputs)
+
+
+@pytest.mark.parametrize("precision", ["int8", "mxfp8"])
+def test_default_inner_precise_matches_mode_4(precision, device):
+    import torch
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    from mindiesd.layers._custom_ops import eagle_quant_block_sparse_attention
+
+    s = scenario(
+        precision=precision,
+        batch_size=1,
+        num_query_heads=1,
+        num_kv_heads=1,
+        query_seq_len=128,
+        kv_seq_len=128,
+        softmax_lse_flag=1,
+    )
+    cpu, _ = make_inputs(s)
+    inputs = to_device(cpu, device)
+    attrs = attributes(s)
+    del attrs["inner_precise"]
+    op = torch.ops.mindiesd.eagle_quant_block_sparse_attention
+    expected = op(**inputs, **attrs, inner_precise=4)
+    for entry in (op, eagle_quant_block_sparse_attention):
+        actual = entry(**inputs, **attrs)
+        assert all(fingerprint(a) == fingerprint(b) for a, b in zip(actual, expected))
+    with FakeTensorMode() as mode:
+        fake = {key: mode.from_tensor(tensor) for key, tensor in inputs.items()}
+        contract(op(**fake, **attrs), s, finite=False)
+
+
+@pytest.mark.parametrize("layout", ["BNSD", "TND"])
+def test_mxfp8_reject_kv_length_mismatch(layout, device):
+    import torch
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    s = scenario(
+        precision="mxfp8",
+        layout=layout,
+        batch_size=1,
+        num_query_heads=1,
+        num_kv_heads=1,
+        query_seq_len=128,
+        kv_seq_len=127,
+    )
+    cpu, _ = make_inputs(s)
+    contract(dut(to_device(cpu, device), s), s)
+    # V has one extra token. Both 127 and 128 tokens require two scale groups.
+    axis = 2 if layout == "BNSD" else 0
+    value = cpu["value"]
+    cpu["value"] = torch.cat((value, value.narrow(axis, 0, 1)), dim=axis)
+    inputs = to_device(cpu, device)
+    with pytest.raises(RuntimeError, match="call aclnnEagleQuantBlockSparseAttention failed"):
+        dut(inputs, s)
+    with FakeTensorMode() as mode:
+        fake = {key: mode.from_tensor(tensor) for key, tensor in inputs.items()}
+        with pytest.raises(RuntimeError, match="K/V token counts"):
+            dut(fake, s)
+
+
+@pytest.mark.parametrize("layout", ["BNSD", "TND"])
+@pytest.mark.parametrize("extra_heads", [("key",), ("value",), ("key", "value")])
+def test_mxfp8_fake_reject_kv_heads(layout, extra_heads, device):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    s = scenario(
+        precision="mxfp8",
+        layout=layout,
+        batch_size=1,
+        num_query_heads=4,
+        num_kv_heads=1,
+        query_seq_len=128,
+        kv_seq_len=128,
+    )
+    cpu, _ = make_inputs(s)
+    with FakeTensorMode() as mode:
+        fake = {key: mode.from_tensor(tensor).to(f"npu:{device}") for key, tensor in cpu.items()}
+        for key in extra_heads:
+            for field in (key, key + "_scale"):
+                fake[field] = fake[field].repeat_interleave(2, dim=1)
+        with pytest.raises(RuntimeError, match="K/V head counts"):
+            dut(fake, s)
+
+
+@pytest.mark.parametrize("precise", [0, 1, 5, 6, 7])
+def test_mxfp8_reject_other_inner_precise(precise, device):
+    import torch
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    s = scenario(precision="mxfp8", batch_size=1, num_query_heads=1, num_kv_heads=1, query_seq_len=128, kv_seq_len=128)
+    cpu, _ = make_inputs(s)
+    inputs = to_device(cpu, device)
+    attrs = attributes(s)
+    attrs["inner_precise"] = precise
+    op = torch.ops.mindiesd.eagle_quant_block_sparse_attention
+    with pytest.raises(RuntimeError, match="inner_precise=4"):
+        op(**inputs, **attrs)
+    with FakeTensorMode() as mode:
+        fake = {key: mode.from_tensor(tensor) for key, tensor in inputs.items()}
+        with pytest.raises(RuntimeError, match="inner_precise=4"):
+            op(**fake, **attrs)

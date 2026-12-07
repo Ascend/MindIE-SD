@@ -61,9 +61,11 @@ struct MmadAtlasA5BsaQK : public MmadAtlasA5 {
     static constexpr uint32_t L0_STAGES = 2;
 };
 
-struct MmadAtlasA5BsaPV : public MmadAtlasA5 {
+template <bool MX> struct MmadAtlasA5BsaPVPolicy : public MmadAtlasA5 {
     static constexpr uint32_t L0_STAGES = 2;
 };
+
+using MmadAtlasA5BsaPV = MmadAtlasA5BsaPVPolicy<false>;
 
 struct MmadAtlasA5BsaQKQMode2 : public MmadAtlasA5 {
     static constexpr uint32_t L0A_STAGES = 2;

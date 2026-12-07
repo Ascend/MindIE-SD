@@ -909,6 +909,10 @@ def eagle_quant_block_sparse_attention(
     key_dtype: Optional[torch.dtype] = None,
     value_dtype: Optional[torch.dtype] = None,
     output_dtype: Optional[torch.dtype] = None,
+    *,
+    query_dtype_scale: Optional[torch.Tensor] = None,
+    key_dtype_scale: Optional[torch.Tensor] = None,
+    value_dtype_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if block_shape is None:
         block_shape = [128, 128]
@@ -924,15 +928,17 @@ def eagle_quant_block_sparse_attention(
         scale_value=scale_value,
         inner_precise=inner_precise,
         softmax_lse_flag=softmax_lse_flag,
+        query_scale=query_scale,
+        key_scale=key_scale,
+        value_scale=value_scale,
+        query_dtype_scale=query_dtype_scale,
+        key_dtype_scale=key_dtype_scale,
+        value_dtype_scale=value_dtype_scale,
     )
     if actual_seq_lengths is not None:
         kwargs["actual_seq_lengths"] = actual_seq_lengths
     if actual_seq_lengths_kv is not None:
         kwargs["actual_seq_lengths_kv"] = actual_seq_lengths_kv
-    if query_scale is not None:
-        kwargs["query_scale"] = query_scale
-        kwargs["key_scale"] = key_scale
-        kwargs["value_scale"] = value_scale
     if query_dtype is not None:
         kwargs["query_dtype"] = query_dtype
     if key_dtype is not None:
@@ -966,16 +972,55 @@ def eagle_quant_block_sparse_attention_fake(
     key_dtype: Optional[torch.dtype] = None,
     value_dtype: Optional[torch.dtype] = None,
     output_dtype: Optional[torch.dtype] = None,
+    query_dtype_scale: Optional[torch.Tensor] = None,
+    key_dtype_scale: Optional[torch.Tensor] = None,
+    value_dtype_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if softmax_lse_flag not in (0, 1):
         raise RuntimeError("eagle_quant_block_sparse_attention: softmax_lse_flag must be 0 or 1")
+    if query.dtype == torch.float8_e4m3fn:
+        if key.dtype != torch.float8_e4m3fn or value.dtype not in (torch.float8_e4m3fn, torch.int8):
+            raise RuntimeError("MXFP8 requires FP8 E4M3 Q/K and FP8 E4M3 V (or V bytes in int8)")
+        if q_input_layout not in ("BNSD", "TND") or kv_input_layout != q_input_layout:
+            raise RuntimeError("MXFP8 requires matching BNSD or TND layouts")
+        rank = 4 if q_input_layout == "BNSD" else 3
+        if query.ndim != rank or key.ndim != rank or value.ndim != rank:
+            raise RuntimeError("Q/K/V ranks must match input layout")
+        if key.shape[1] != num_key_value_heads or value.shape[1] != num_key_value_heads:
+            raise RuntimeError("MXFP8 K/V head counts must both match num_key_value_heads")
+        token_axis = 2 if rank == 4 else 0
+        if key.shape[token_axis] != value.shape[token_axis]:
+            raise RuntimeError("MXFP8 K/V token counts must match")
+        if query.shape[-1] not in (64, 128) or key.shape[-1] != query.shape[-1]:
+            raise RuntimeError("MXFP8 Q/K head dimension must be 64 or 128")
+        if value.shape[-1] != query.shape[-1]:
+            raise RuntimeError("MXFP8 V head dimension must match Q/K")
+        for tensor, scale in ((query, query_scale), (key, key_scale)):
+            expected = (*tensor.shape[:-1], tensor.shape[-1] // 64, 2)
+            if scale is None or scale.dtype != torch.uint8 or tuple(scale.shape) != expected:
+                raise RuntimeError("MXFP8 Q/K scale must be uint8 E8M0 bytes with shape input.shape[:-1]+[D/64,2]")
+        if rank == 3 and (actual_seq_lengths is None or actual_seq_lengths_kv is None):
+            raise RuntimeError("TND requires actual sequence lengths")
+        if rank == 4:
+            expected_v_scale = (value.shape[0], value.shape[1], (value.shape[2] + 63) // 64, value.shape[3], 2)
+        else:
+            groups = sum((length + 63) // 64 for length in actual_seq_lengths_kv)
+            expected_v_scale = (groups, value.shape[1], value.shape[2], 2)
+        if value_scale is None or value_scale.dtype != torch.uint8 or tuple(value_scale.shape) != expected_v_scale:
+            raise RuntimeError("MXFP8 V scale must use uint8 E8M0 pairs along the KV sequence")
+        if inner_precise != 4:
+            raise RuntimeError("MXFP8 fixed P scale requires inner_precise=4.")
+        if output_dtype not in (None, torch.float16, torch.bfloat16):
+            raise RuntimeError("MXFP8 output must be float16 or bfloat16")
+    is_mxfp4 = query_dtype is not None and query_dtype == getattr(torch_npu, "float4_e2m1fn_x2", None)
+    out_shape = (*query.shape[:-1], query.shape[-1] * 2) if is_mxfp4 else query.shape
     if output_dtype is not None:
         out_dtype = output_dtype
-    elif query_scale is not None:
+    elif (query_dtype_scale if is_mxfp4 else query_scale) is not None:
         out_dtype = torch.bfloat16
     else:
         out_dtype = query.dtype
-    attention_out = torch.empty(query.shape, device=query.device, dtype=out_dtype)
+    attention_out = torch.empty(out_shape, device=query.device, dtype=out_dtype)
     # softmax_lse shape: TND -> [T, N, 1], BNSD -> [B, N, S, 1]
     if q_input_layout == "TND":
         lse_shape = [query.shape[0], query.shape[1], 1]

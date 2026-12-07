@@ -108,7 +108,7 @@ TORCH_LIBRARY(mindiesd, m) {
     m.def("eagle_quant_block_sparse_attention(Tensor query, Tensor key, Tensor value, \
         Tensor? block_sparse_mask=None, int[] block_shape=[128,128], \
         str q_input_layout='BNSD', str kv_input_layout='BNSD', \
-        int num_key_value_heads=1, float scale_value=1.0, int inner_precise=0, \
+        int num_key_value_heads=1, float scale_value=1.0, int inner_precise=4, \
         int[]? actual_seq_lengths=None, int[]? actual_seq_lengths_kv=None, \
         int softmax_lse_flag=0, \
         Tensor? query_scale=None, Tensor? key_scale=None, \

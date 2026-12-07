@@ -62,12 +62,22 @@ struct Mm2L1TileHelper {
         : mm2L1TileM(m), mm2L1TileN(n), mm2L1TileKLeft(kl), mm2L1TileKRight(kr), pL1BufNum(pbn), vL1BufNum(vbn) {}
 };
 
-template <class L1TileShape_, class L0TileShape_, class ElementA_, class ElementB_, class ElementC_, class ElementBias_,
-    class TileCopy_, class TileMmad_>
-struct BlockMmadTla<MmadAtlasA5BsaPV, L1TileShape_, L0TileShape_, ElementA_, ElementB_, ElementC_, ElementBias_,
-    TileCopy_, TileMmad_> {
+template <bool MX> struct BsaPVMxState {};
+
+template <> struct BsaPVMxState<true> {
+    AscendC::LocalTensor<uint8_t> pScale;
+    AscendC::LocalTensor<uint8_t> vScale[3];
+    AscendC::GlobalTensor<uint8_t> gmVScale;
+    uint32_t scaleHeadStride;
+    uint32_t activeVScaleBuf;
+};
+
+template <bool MX, class L1TileShape_, class L0TileShape_, class ElementA_, class ElementB_, class ElementC_,
+    class ElementBias_, class TileCopy_, class TileMmad_>
+struct BlockMmadTla<MmadAtlasA5BsaPVPolicy<MX>, L1TileShape_, L0TileShape_, ElementA_, ElementB_, ElementC_,
+    ElementBias_, TileCopy_, TileMmad_> : private BsaPVMxState<MX> {
   public:
-    using DispatchPolicy = MmadAtlasA5BsaPV;
+    using DispatchPolicy = MmadAtlasA5BsaPVPolicy<MX>;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using TileCopy = TileCopy_;
     using ElementA = ElementA_;
@@ -127,6 +137,50 @@ struct BlockMmadTla<MmadAtlasA5BsaPV, L1TileShape_, L0TileShape_, ElementA_, Ele
         for (uint32_t i = 0; i < VSDB_BUF_NUM; i++) {
             l1VSDBTensor[i] = resource.l1Buf.template GetBufferByByte<uint64_t>(vsdbL1AddrStart + VSDB_BUF_SIZE * i);
         }
+        if constexpr (MX) {
+            uint32_t scaleStart = l1BufAddrStart + l1ATileM * l1ATileK * l1ABufNum + l1BTileK * l1BTileN * l1BBufNum;
+            this->pScale = resource.l1Buf.template GetBufferByByte<uint8_t>(scaleStart);
+            uint32_t pScaleBytes = l1ATileM * l1ATileK / 32;
+            for (uint32_t i = 0; i < l1BBufNum; ++i) {
+                this->vScale[i] = resource.l1Buf.template GetBufferByByte<uint8_t>(
+                    scaleStart + pScaleBytes + i * l1BTileK * l1BTileN / 32);
+            }
+            // E8M0 0x7f represents one. The final O denominator carries the P multiplier.
+            AscendC::InitConstValueParams<uint16_t> fill(1, pScaleBytes / 32, 0, 0x7f7f);
+            AscendC::Fill(this->pScale.template ReinterpretCast<uint16_t>(), fill);
+        }
+    }
+
+    __aicore__ inline void SetMxScales(AscendC::GlobalTensor<uint8_t> scales, uint32_t headStride) {
+        if constexpr (MX) {
+            this->gmVScale = scales;
+            this->scaleHeadStride = headStride;
+        }
+    }
+
+    // Both operands use transposed data loads; scales are already [D/16, K/64, 16, 2].
+    template <class TensorDst>
+    __aicore__ inline void LoadMx(TensorDst dst, AscendC::LocalTensor<ElementA> src,
+        AscendC::LocalTensor<uint8_t> scales, uint32_t outerOffset, uint32_t outerCount, uint32_t fullK,
+        uint32_t kOffset, uint32_t kCount, uint32_t scaleK) {
+        AscendC::LoadData2DParamsV2 data;
+        data.mStartPosition = kOffset / 16;
+        data.kStartPosition = outerOffset / 32;
+        data.mStep = ((kCount + 63) / 64) * 4;
+        data.kStep = (outerCount + 31) / 32;
+        data.srcStride = (fullK + 15) / 16;
+        data.dstStride = (outerCount + 15) / 16;
+        data.ifTranspose = true;
+        AscendC::LoadData2DMxParams mx;
+        mx.xStartPosition = outerOffset / 16;
+        mx.yStartPosition = kOffset / 64;
+        mx.xStep = (outerCount + 15) / 16;
+        mx.yStep = (kCount + 63) / 64;
+        mx.srcStride = scaleK / 64;
+        mx.dstStride = (kCount + 63) / 64;
+        AscendC::LoadData(dst.template ReinterpretCast<AscendC::mx_fp8_e4m3_t>(),
+            src.template ReinterpretCast<fp8_e4m3fn_t>(), scales.template ReinterpretCast<AscendC::fp8_e8m0_t>(), data,
+            mx);
     }
 
     /// Destructor
@@ -198,6 +252,22 @@ struct BlockMmadTla<MmadAtlasA5BsaPV, L1TileShape_, L0TileShape_, ElementA_, Ele
             auto gBTensorTlaTile =
                 GetTile(gBTensor, tla::MakeCoord(oriStartOffset, 0), tla::MakeShape(curDealtLen, embed));
             copyGmToL1B(l1BTensorTlaTile, gBTensorTlaTile);
+            if constexpr (MX) {
+                // One half carries the two adjacent E8M0 scales for 64 sequence elements.
+                auto pairs = this->gmVScale.template ReinterpretCast<half>();
+                AscendC::Nd2NzParams p;
+                p.ndNum = 1;
+                p.nValue = (curDealtLen + 63) / 64;
+                p.dValue = embed;
+                p.srcNdMatrixStride = 0;
+                p.srcDValue = this->scaleHeadStride * embed;
+                p.dstNzC0Stride = l1BTileK / 64;
+                p.dstNzNStride = 1;
+                p.dstNzMatrixStride = 0;
+                AscendC::DataCopy(
+                    this->vScale[this->activeVScaleBuf][dealtLenAccum / 64 * 32].template ReinterpretCast<half>(),
+                    pairs[(oriStartOffset / 64) * this->scaleHeadStride * embed], p);
+            }
             // 为下一次循环刷新循环变量
             dealtLenAccum += curDealtLen;
             gatheredStartOffset += curDealtLen;
@@ -241,12 +311,26 @@ struct BlockMmadTla<MmadAtlasA5BsaPV, L1TileShape_, L0TileShape_, ElementA_, Ele
         uint32_t l1BEventId = l1BBufId + 3;
         uint32_t l1ABufId = gatheredKvSTileIdx % l1ABufNum;
 
-        auto l1BLayoutTla = tla::MakeLayout<ElementB, LayoutTagL1B>(curBaseTileSize, embed);
+        uint32_t vStorageRows = curBaseTileSize;
+        if constexpr (MX) {
+            vStorageRows = Arch35MmadOpt::AlignUpPow2<64>(curBaseTileSize);
+        }
+        auto l1BLayoutTla = tla::MakeLayout<ElementB, LayoutTagL1B>(vStorageRows, embed);
         auto l1BTensorTla = tla::MakeTensor(l1BTensor[l1BBufId], l1BLayoutTla, Arch::PositionL1{});
         auto l1ALayoutTla = tla::MakeLayout<ElementA, LayoutTagL1A>(rowNum, curBaseTileSize);
         auto l1ATensorTla = tla::MakeTensor(l1ATensor[l1ABufId], l1ALayoutTla, Arch::PositionL1{});
         // load V full base tile to L1 before crossCoreSync
         AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventId);
+        if constexpr (MX) {
+            this->activeVScaleBuf = l1BBufId;
+            if (curBaseTileSize < vStorageRows) {
+                // ND2NZ copies only the valid V rows. MX loads consume a full 64-row group.
+                const uint32_t firstRow = curBaseTileSize / 16 * 16;
+                AscendC::InitConstValueParams<uint16_t> pad(embed / 32, vStorageRows - firstRow, firstRow, 0);
+                AscendC::Fill(l1BTensor[l1BBufId][firstRow * 32].template ReinterpretCast<uint16_t>(), pad);
+                AscendC::PipeBarrier<PIPE_MTE2>();
+            }
+        }
         SparseVBaseTileL1FullLoad(gBTensor, l1BTensorTla, gSparseBlockIdx, gatheredKvSTileIdx, kvSeqlen, kvSBaseTile,
             blockShapeY, yBlockNumAval, yBlockNumRsvd, curBaseTileSize, embed);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventId);
@@ -296,7 +380,12 @@ struct BlockMmadTla<MmadAtlasA5BsaPV, L1TileShape_, L0TileShape_, ElementA_, Ele
                     auto l0BTensorTla = tla::MakeTensor(l0BTensor[curL0BBufId], l0BLayoutTla, Arch::PositionL0B{});
 
                     AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0BEventId);
-                    copyL1ToL0B(l0BTensorTla, l1BTensorTlaTile);
+                    if constexpr (MX) {
+                        LoadMx(l0BTensor[curL0BBufId], l1BTensor[l1BBufId], this->vScale[l1BBufId], nOffset, l0TileNAct,
+                            vStorageRows, kOffset, l0TileKAct, l1BTileK);
+                    } else {
+                        copyL1ToL0B(l0BTensorTla, l1BTensorTlaTile);
+                    }
                     AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(l0BEventId);
 
                     if ((mL0Itr == mL0LoopNum - 1) && (nL0Itr == nL0LoopNum - 1) && (kL0Itr == kL0LoopNum - 1)) {
@@ -309,7 +398,12 @@ struct BlockMmadTla<MmadAtlasA5BsaPV, L1TileShape_, L0TileShape_, ElementA_, Ele
                     auto l0ATensorTla = tla::MakeTensor(l0ATensor[curL0ABufId], l0ALayoutTla, Arch::PositionL0A{});
 
                     AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0AEventId);
-                    copyL1ToL0A(l0ATensorTla, l1ATensorTlaTile);
+                    if constexpr (MX) {
+                        LoadMx(l0ATensor[curL0ABufId], l1ATensor[l1ABufId], this->pScale, mOffset, l0TileMAct,
+                            Arch35MmadOpt::AlignUpPow2<64>(curBaseTileSize), kOffset, l0TileKAct, l1ATileK);
+                    } else {
+                        copyL1ToL0A(l0ATensorTla, l1ATensorTlaTile);
+                    }
                     AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(l0AEventId);
                     // reverse crossCoreSync for P
                     if ((mL0Itr == mL0LoopNum - 1) && (nL0Itr == nL0LoopNum - 1) && (kL0Itr == kL0LoopNum - 1)) {
@@ -326,8 +420,23 @@ struct BlockMmadTla<MmadAtlasA5BsaPV, L1TileShape_, L0TileShape_, ElementA_, Ele
                         AscendC::WaitFlag<AscendC::HardEvent::FIX_M>(l0CEventId);
                     }
 
-                    tileMmad(
-                        l0CTensorTlaTile, l0ATensorTla, l0BTensorTla, l0TileMAligned, l0TileNAct, l0TileKAct, initMmad);
+                    if constexpr (MX) {
+                        AscendC::MmadParams p;
+                        p.m = l0TileMAligned;
+                        p.n = l0TileNAct;
+                        p.k = Arch35MmadOpt::AlignUpPow2<64>(l0TileKAct);
+                        p.cmatrixInitVal = initMmad;
+                        p.disableGemv = true;
+                        AscendC::Mmad(l0CTensorTlaTile.data(),
+                            l0ATensor[curL0ABufId].template ReinterpretCast<AscendC::mx_fp8_e4m3_t>(),
+                            l0BTensor[curL0BBufId].template ReinterpretCast<AscendC::mx_fp8_e4m3_t>(), p);
+                        if ((l0TileMAligned / 16) * (l0TileNAct / 16) < 10) {
+                            AscendC::PipeBarrier<PIPE_M>();
+                        }
+                    } else {
+                        tileMmad(l0CTensorTlaTile, l0ATensorTla, l0BTensorTla, l0TileMAligned, l0TileNAct, l0TileKAct,
+                            initMmad);
+                    }
                     AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0AEventId);
                     AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0BEventId);
                     l0ABufId ^= 1U;

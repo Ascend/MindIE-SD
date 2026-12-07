@@ -15,8 +15,13 @@ from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_atten
     validate,
 )
 from tests.ops.eagle_quant_block_sparse_attention.eqbsa_state import read
+from tests.ops.eagle_quant_block_sparse_attention.performance_config import attention_warmup
 
-KERNELS = {"cann_fp8_bsa": "BlockSparseAttention", "eqbsa": "EagleQuantBlockSparseAttention"}
+KERNELS = {
+    "cann_fp8_bsa": "BlockSparseAttention",
+    "eqbsa": "EagleQuantBlockSparseAttention",
+    "mxfp8": "EagleQuantBlockSparseAttention",
+}
 CANN_BLOCK_Q, CANN_BLOCK_KV = 128, 256
 DEFAULT_TEST_COUNT = 3  # Independent captures per scenario on Ascend 950.
 
@@ -28,7 +33,7 @@ def cann_supported(plan):
 def impl_list(value):
     impls = [v.strip() for v in value.split(",")]
     if len(set(impls)) != len(impls) or any(impl not in KERNELS for impl in impls):
-        raise argparse.ArgumentTypeError("expected a comma-separated list of distinct cann_fp8_bsa and/or eqbsa")
+        raise argparse.ArgumentTypeError("expected distinct implementations from cann_fp8_bsa, eqbsa, mxfp8")
     return impls
 
 
@@ -59,12 +64,18 @@ def selections(plan, perf=False):
     if perf:
         eq_flags = [0, 1] if plan["softmax_lse_flag"] is None else [plan["softmax_lse_flag"]]
         return [
-            scenario(**base, impl=impl, softmax_lse_flag=flag, distribution="normal")
+            scenario(
+                **base,
+                impl=impl,
+                precision="mxfp8" if impl == "mxfp8" else "int8",
+                softmax_lse_flag=flag,
+                distribution="normal",
+            )
             for impl in plan.get("impls", ["eqbsa"])  # Older saved plans only profiled EQBSA.
-            for flag in (eq_flags if impl == "eqbsa" else [0])
+            for flag in ([0] if impl == "cann_fp8_bsa" else eq_flags)
         ]
     return [
-        scenario(**base, softmax_lse_flag=flag, distribution=dist)
+        scenario(**base, precision=plan.get("precision", "int8"), softmax_lse_flag=flag, distribution=dist)
         for flag, dist in [(0, "uniform"), (1, "normal"), (0, "normal"), (1, "uniform")]
         if (plan.get("softmax_lse_flag") is None or flag == plan["softmax_lse_flag"])
         and (plan.get("distribution") is None or dist == plan["distribution"])
@@ -72,15 +83,14 @@ def selections(plan, perf=False):
 
 
 def warmup(s):
-    length = max(s["query_seq_len"], s["kv_seq_len"])
-    return 20 if length < 30000 else 2 if length < 50000 else 1
+    return attention_warmup(s["query_seq_len"], s["kv_seq_len"])
 
 
 def parser(kind):
     defaults = dict(PRODUCTION, softmax_lse_flag=None, distribution="normal" if kind != "accuracy" else None)
     p = argparse.ArgumentParser(
         allow_abbrev=False,
-        description=f"EQBSA {kind}: INT8 Q/K, FP8 E4M3 V, FP32 scales",
+        description=f"EQBSA {kind}: mode 4 (default) uses INT8 Q/K + FP8 V, or MXFP8 Q/K/V + P multiplier 448 and cube P scale 1",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     for key, default in PRODUCTION.items():
@@ -97,6 +107,8 @@ def parser(kind):
         help="EQBSA LSE mode; default: 0 for one forward, both 0 and 1 in a batch",
     )
     if kind == "accuracy":
+        p.add_argument("--precision", choices=("int8", "mxfp8"), help="EQBSA input precision; default: int8")
+        defaults.update(precision="int8")
         p.add_argument(
             "--distribution", choices=("normal", "uniform"), help="default: both distributions, four scenes total"
         )
@@ -107,10 +119,12 @@ def parser(kind):
     else:
         p.add_argument("--device-id", type=int, help="one physical card only")
         if kind == "perf":
-            p.add_argument(
+            selection = p.add_mutually_exclusive_group()
+            selection.add_argument("--precision", choices=("int8", "mxfp8"), help="select only this EQBSA precision")
+            selection.add_argument(
                 "--impls",
                 type=impl_list,
-                help="ordered CSV; default: cann_fp8_bsa,eqbsa for B1/BNSD/BF16, otherwise eqbsa",
+                help="ordered CSV; default: cann_fp8_bsa,eqbsa,mxfp8 for B1/BNSD/BF16, otherwise eqbsa,mxfp8",
             )
             p.add_argument(
                 "--test-count",
@@ -118,7 +132,7 @@ def parser(kind):
                 help=f"default: {DEFAULT_TEST_COUNT} independent captures per scene on Ascend 950",
             )
             p.add_argument(
-                "--warm-up", type=int, help="default by max(Q,KV): <30000:20, <50000:2, otherwise:1; permits 0"
+                "--warm-up", "--warmup", type=int, help="by sqrt(Q*KV): <20000:20, <30000:10, <50000:2, otherwise:1"
             )
             defaults.update(test_count=DEFAULT_TEST_COUNT, warm_up=None, impls=list(KERNELS))
         else:
@@ -127,15 +141,18 @@ def parser(kind):
             p.add_argument("--msprof-mode", action="store_true", help="one target call, also the default behavior")
     if kind != "profile":
         p.add_argument("--resume", help="restore immutable batch and committed results; omitted values use old plan")
-        p.add_argument("--output-dir", help="new, previously unused batch directory")
+        p.add_argument("--output-dir", "--output", help="new, previously unused batch directory")
     p.add_argument("--dry-run", "--list-cases", action="store_true", help="preview without NPU access or result files")
-    lines = ["Default complete scene tuples (all selected unless filtered):"]
-    for s in selections(defaults, perf=kind != "accuracy"):
+    lines = ["Available complete scene tuples:"]
+    examples = selections(defaults, perf=kind != "accuracy")
+    if kind == "accuracy":
+        examples += selections(dict(defaults, precision="mxfp8"))
+    for s in examples:
         detail = scene_preview(s)
         selector = " ".join(f"--{k.replace('_', '-')} {s[k]}" for k in PRODUCTION)
         selector += f" --softmax-lse-flag {s['softmax_lse_flag']}"
         if kind == "accuracy":
-            selector += f" --distribution {s['distribution']}"
+            selector += f" --precision {s['precision']} --distribution {s['distribution']}"
         else:
             selector += f" --{'impls' if kind == 'perf' else 'impl'} {s['impl']}"
         lines += [
@@ -164,6 +181,8 @@ def parse(kind, argv=None):
     resume = getattr(args, "resume", None)
     saved = read(Path(resume) / "plan.json")["parameters"] if resume else None
     plan = dict(saved or defaults)
+    if kind == "perf" and args.precision:
+        args.impls = ["mxfp8" if args.precision == "mxfp8" else "eqbsa"]
     for key in defaults:
         value = getattr(args, key, None)
         if value is not None:
@@ -184,7 +203,7 @@ def parse(kind, argv=None):
     if kind == "profile" and args.impl:
         plan["impls"] = [args.impl]
     if kind == "perf" and not resume and args.impls is None and not cann_supported(plan):
-        plan["impls"] = ["eqbsa"]
+        plan["impls"] = ["eqbsa", "mxfp8"]
     if "cann_fp8_bsa" in plan.get("impls", []):
         if not cann_supported(plan):
             p.error("cann_fp8_bsa requires batch-size 1, BNSD layout and bf16 output")

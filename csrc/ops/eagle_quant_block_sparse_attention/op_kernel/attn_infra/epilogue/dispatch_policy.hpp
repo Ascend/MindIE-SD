@@ -53,9 +53,11 @@ struct EpilogueBsaMask2Idx {
 // Legacy mask2idx implementation retained for comparison and fallback.
 struct EpilogueBsaMask2IdxV1 : EpilogueBsaMask2Idx {};
 
-struct EpilogueOnlineSoftmaxBsaQMode1 {
+template <bool QK_MX> struct EpilogueOnlineSoftmaxBsaQMode {
     using ArchTag = Arch::AtlasA5;
 };
+
+using EpilogueOnlineSoftmaxBsaQMode1 = EpilogueOnlineSoftmaxBsaQMode<false>;
 
 enum class QMode2SoftmaxAlgo { APPROX, EXP };
 
@@ -64,7 +66,8 @@ template <QMode2SoftmaxAlgo ALGO = QMode2SoftmaxAlgo::APPROX> struct EpilogueOnl
     using ArchTag = Arch::AtlasA5;
 };
 
-template <LseMode LSE_MODE_ = LseMode::NONE, LseFormat LSE_FORMAT_ = LseFormat::BNS1, bool Q_IS_TND_ = false>
+template <LseMode LSE_MODE_ = LseMode::NONE, LseFormat LSE_FORMAT_ = LseFormat::BNS1, bool Q_IS_TND_ = false,
+    bool MX = false>
 struct EpilogueAtlasA5BsaQMode1RescaleO {
     static constexpr LseMode LSE_MODE = LSE_MODE_;
     static constexpr LseFormat LSE_FORMAT = LSE_FORMAT_;
