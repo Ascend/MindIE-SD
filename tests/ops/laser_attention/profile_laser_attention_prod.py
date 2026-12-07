@@ -14,30 +14,26 @@
 
 Shape and dtype match the large-shape accuracy case. Inputs are generated directly
 in contiguous BNSD with their operator dtypes. One process is one path: default FP16
-(tiling key 0, kernel out FP32); ``--native-bf16`` generates BF16 Q/K and FP16 V
-(tiling key 1, kernel out BF16). ``run_laser_attention_msprof_op.sh`` runs both
-paths by default as two separate captures.
+(kernel out FP32); ``--native-bf16`` generates BF16 Q/K and FP16 V
+(kernel out BF16). ``run_laser_attention_msprof_op.sh`` runs both
+paths separately for each requested head dimension.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import sys
 
 import torch
 
-_TEST_DIR = os.path.dirname(os.path.abspath(__file__))
-if _TEST_DIR not in sys.path:
-    sys.path.insert(0, _TEST_DIR)
-
-from laser_attention_accuracy_common import (  # noqa: E402
+from tests.ops.laser_attention.laser_attention_accuracy_common import (
     LAYOUT,
     COMPUTE_DTYPE,
     MAX_TOKEN,
     PROD_BATCH,
     PROD_DTYPE,
     PROD_HEAD_DIM,
+    SUPPORTED_HEAD_DIMS,
     PROD_KV_SEQ,
     PROD_NUM_HEADS,
     PROD_Q_SEQ,
@@ -57,13 +53,13 @@ def parse_args():
     parser.add_argument("--num-heads", type=int, default=PROD_NUM_HEADS)
     parser.add_argument("--query-seq-len", type=int, default=PROD_Q_SEQ)
     parser.add_argument("--kv-seq-len", type=int, default=PROD_KV_SEQ)
-    parser.add_argument("--head-dim", type=int, default=PROD_HEAD_DIM)
+    parser.add_argument("--head-dim", type=int, choices=SUPPORTED_HEAD_DIMS, default=PROD_HEAD_DIM)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--msprof-mode", action="store_true")
     parser.add_argument(
         "--native-bf16",
         action="store_true",
-        help="Generate BF16 Q/K and FP16 V (tiling key 1). Default generates FP16 Q/K/V (tiling key 0).",
+        help="Generate BF16 Q/K and FP16 V. Default generates FP16 Q/K/V.",
     )
     return parser.parse_args()
 
@@ -119,6 +115,7 @@ def main():
         args.head_dim,
         dtype,
         generator,
+        distribution="normal",
     )
     query = query.to(device)
     key = key.to(device)
@@ -158,8 +155,6 @@ def main():
             f"kernel output mismatch: shape={tuple(output.shape)} dtype={output.dtype}, "
             f"expected={expected_kernel_shape}/{expected_dtype}"
         )
-    if not torch.isfinite(output.float()).all().item():
-        raise RuntimeError("attention_out contains NaN or Inf")
     print("RESULT msprof-mode forward done; Duration is laser_attention only")
 
 

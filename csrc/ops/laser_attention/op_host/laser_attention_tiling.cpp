@@ -162,6 +162,10 @@ ge::graphStatus LaserAttentionTiling::Tiling4LaserAttention(gert::TilingContext 
     int32_t headNum = *pHeadNum;
     int32_t seqSize = qkvShape.GetDim(2);
     int32_t headDim = qkvShape.GetDim(3);
+    if ((headDim != 128 && headDim != 256) || keyShape->GetStorageShape().GetDim(3) != headDim ||
+        valueShape->GetStorageShape().GetDim(3) != headDim) {
+        return ge::GRAPH_FAILED;
+    }
     int32_t qSeqLength = queryShape->GetStorageShape().GetDim(2);
     int32_t kSeqLength = keyShape->GetStorageShape().GetDim(2);
     int32_t vSeqLength = valueShape->GetStorageShape().GetDim(2);
@@ -215,7 +219,9 @@ static ge::graphStatus LaserAttentionTilingFunc(gert::TilingContext *context) {
         return ge::GRAPH_FAILED;
     }
     LaserAttentionTiling tiling;
-    tiling.Tiling4LaserAttention(context);
+    if (tiling.Tiling4LaserAttention(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     // set block_dim & workspace
     const auto platformInfo = context->GetPlatformInfo();
@@ -258,9 +264,9 @@ static ge::graphStatus LaserAttentionTilingFunc(gert::TilingContext *context) {
     if (dtype == ge::DT_BF16) {
         workspaces[0] += batchSize * headNum * static_cast<size_t>(tiling.tilingData.get_qSeqLength()) *
             static_cast<size_t>(tiling.tilingData.get_headDim()) * sizeof(float);
-        context->SetTilingKey(1);
+        context->SetTilingKey(tiling.tilingData.get_headDim() == 256 ? 3 : 1);
     } else {
-        context->SetTilingKey(0); // FP16
+        context->SetTilingKey(tiling.tilingData.get_headDim() == 256 ? 2 : 0); // FP16
     }
 
     return tiling.CheckTiling(context);

@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-# coding=utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -10,168 +8,356 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Large-shape Laser Attention accuracy: raw BNSD DUT vs NPU compose. Never CPU."""
+"""Run large-shape LaserAttention accuracy and fixed-input stability checks."""
 
-from __future__ import annotations
-
-import argparse
+import contextlib
+import hashlib
 import os
+from pathlib import Path
 import sys
-from itertools import product
+import time
 
-import torch
-
-_TEST_DIR = os.path.dirname(os.path.abspath(__file__))
-if _TEST_DIR not in sys.path:
-    sys.path.insert(0, _TEST_DIR)
-
-from laser_attention_accuracy_common import (  # noqa: E402
-    ACCURACY_DISTRIBUTIONS,
-    COMPUTE_DTYPE,
-    PROD_BATCH,
-    PROD_DTYPE,
-    PROD_HEAD_DIM,
-    PROD_KV_SEQ,
-    PROD_NUM_HEADS,
-    PROD_Q_SEQ,
-    SEED,
-    build_laser_attention_inputs,
-    call_laser_attention,
-    check_mixed_tolerance,
-    collect_gate_failures,
-    cosine_metrics,
-    kernel_output_dtype,
-    npu_laser_attention_golden,
-    print_operator_inputs,
-    print_accuracy_report,
-    softmax_scale,
-    validate_shape,
+from tests.ops.laser_attention.laser_attention_cases import (
+    assign_devices,
+    case_key,
+    describe,
+    make_parser,
+    production_cases,
+    resolve_options,
+)
+from tests.ops.laser_attention.laser_attention_test_runtime import (
+    Batch,
+    Tee,
+    choose_device,
+    install_signal_handlers,
+    read_json,
 )
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description="Compare raw BNSD LaserAttention output against NPU FP32 compose.")
-    parser.add_argument(
-        "--device-id",
-        type=int,
-        default=0,
-        help="Physical NPU ID from npu-smi info. Do not use ASCEND_RT_VISIBLE_DEVICES.",
+def tensor_digest(tensor):
+    import torch
+
+    data = tensor.detach().cpu().contiguous().view(torch.uint8).numpy()
+    return hashlib.sha256(data).hexdigest()
+
+
+def input_digests(tensors):
+    return [tensor_digest(tensor) for tensor in tensors]
+
+
+def check_output(output, query):
+    import torch
+    from tests.ops.laser_attention.laser_attention_accuracy_common import kernel_output_dtype
+
+    if output.shape != query.shape or output.dtype != kernel_output_dtype(query.dtype):
+        raise AssertionError(f"attention_out contract mismatch: {output.shape}/{output.dtype}")
+    if output.device != query.device or not output.is_contiguous():
+        raise AssertionError("attention_out device/contiguity mismatch")
+    if not torch.isfinite(output).all().item():
+        raise AssertionError("attention_out contains NaN or Inf")
+
+
+def prepare(options, case):
+    import torch
+    from tests.ops.laser_attention.laser_attention_accuracy_common import (
+        build_laser_attention_inputs,
+        print_operator_inputs,
+        softmax_scale,
     )
-    parser.add_argument("--batch-size", type=int, default=PROD_BATCH)
-    parser.add_argument("--num-heads", type=int, default=PROD_NUM_HEADS)
-    parser.add_argument("--query-seq-len", type=int, default=PROD_Q_SEQ)
-    parser.add_argument("--kv-seq-len", type=int, default=PROD_KV_SEQ)
-    parser.add_argument("--head-dim", type=int, default=PROD_HEAD_DIM)
-    parser.add_argument("--seed", type=int, default=SEED)
-    return parser.parse_args()
 
-
-def _validate_args(args):
-    if args.device_id < 0:
-        raise ValueError("--device-id must be greater than or equal to 0")
-    if args.batch_size <= 0:
-        raise ValueError("--batch-size must be greater than 0")
-    if args.num_heads <= 0:
-        raise ValueError("--num-heads must be greater than 0")
-    if args.query_seq_len <= 0 or args.kv_seq_len <= 0:
-        raise ValueError("sequence lengths must be greater than 0")
-    if args.head_dim <= 0:
-        raise ValueError("--head-dim must be greater than 0")
-    validate_shape(args.batch_size, args.num_heads, args.query_seq_len, args.kv_seq_len, args.head_dim)
-
-
-def _check_dut(dut_out, reference, expected_dtype, mixed_dtype, golden_name, dut_name, mixed_note):
-    if not torch.isfinite(dut_out.float()).all().item():
-        raise SystemExit(f"ERROR: {dut_name} output contains NaN or Inf")
-    if tuple(dut_out.shape) != tuple(reference.shape):
-        raise SystemExit(f"ERROR: shape mismatch {dut_name} DUT={tuple(dut_out.shape)} ref={tuple(reference.shape)}")
-    if dut_out.dtype != expected_dtype:
-        raise SystemExit(f"ERROR: dtype mismatch {dut_name} DUT={dut_out.dtype} expected={expected_dtype}")
-    metrics = cosine_metrics(reference, dut_out)
-    gate = check_mixed_tolerance(dut_out, reference, dtype=mixed_dtype)
-    print_accuracy_report(
-        golden_name=golden_name,
-        dut_name=dut_name,
-        metrics=metrics,
-        gate=gate,
+    dtype = torch.float16 if case["dtype"] == "fp16" else torch.bfloat16
+    inputs = build_laser_attention_inputs(
+        options["batch_size"],
+        options["num_heads"],
+        options["query_seq_len"],
+        options["kv_seq_len"],
+        case["head_dim"],
+        dtype,
+        torch.Generator().manual_seed(options["seed"]),
+        distribution=case["distribution"],
+        log_distribution=True,
     )
-    print(mixed_note)
-    return collect_gate_failures(metrics, gate, require_mixed=False)
+    hashes = input_digests(inputs)
+    inputs = tuple(tensor.to(f"npu:{options['device_id']}") for tensor in inputs)
+    print(describe(options, case), flush=True)
+    print_operator_inputs(*inputs, softmax_scale(case["head_dim"]))
+    return inputs, hashes
 
 
-def main():
-    args = parse_args()
-    _validate_args(args)
+def checked_call(batch, unit, inputs, scale):
+    from tests.ops.laser_attention.laser_attention_accuracy_common import call_laser_attention, OutputContractError
 
     try:
-        import torch_npu
-    except ImportError as exc:
-        raise SystemExit("ERROR: torch_npu missing — run inside CANN + torch_npu") from exc
+        return call_laser_attention(*inputs, scale)
+    except OutputContractError as exc:
+        batch.commit(unit, "FAIL", dict(error=str(exc)))
+        raise
 
-    if not torch_npu.npu.is_available():
-        raise SystemExit("ERROR: NPU is not available")
 
-    visible = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
-    if visible:
-        raise SystemExit(
-            "ERROR: ASCEND_RT_VISIBLE_DEVICES is set "
-            f"({visible!r}). Unset it and pass --device-id with the npu-smi NPU ID."
-        )
+def accuracy_unit(batch, case):
+    import torch
+    from tests.ops.laser_attention.laser_attention_accuracy_common import (
+        npu_laser_attention_golden,
+        cosine_metrics,
+        check_mixed_tolerance,
+        collect_gate_failures,
+        print_accuracy_report,
+        softmax_scale,
+    )
 
+    unit = case_key(case) + ":accuracy"
+    if unit in batch.records:
+        return
+    started = time.monotonic()
+    print(f"ACCURACY start {describe(batch.options, case)} stage=prepare", flush=True)
+    inputs, hashes = prepare(batch.options, case)
+    scale = softmax_scale(case["head_dim"])
+    with torch.inference_mode():
+        print(f"ACCURACY stage=DUT elapsed={time.monotonic() - started:.1f}s", flush=True)
+        actual = checked_call(batch, unit, inputs, scale)
+        torch.npu.synchronize()
+        print(f"ACCURACY stage=NPU_golden elapsed={time.monotonic() - started:.1f}s", flush=True)
+        reference = npu_laser_attention_golden(*inputs, scale)
+        torch.npu.synchronize()
+        print(f"ACCURACY stage=validation elapsed={time.monotonic() - started:.1f}s", flush=True)
+        details = dict(scenario=describe(batch.options, case), input_sha256=hashes)
+        try:
+            check_output(actual, inputs[0])
+            check_output(reference, inputs[0])
+            metrics = cosine_metrics(reference, actual)
+            gate = check_mixed_tolerance(actual, reference, inputs[0].dtype)
+            print_accuracy_report(
+                "NPU FP32 matmul/softmax/matmul", "torch.ops.mindiesd.la attention_out", metrics, gate
+            )
+            print("Large-shape mixed tolerance is SOFT; cosine and norm ratio are HARD.")
+            details.update(metrics=metrics, gate=gate)
+            failures = collect_gate_failures(metrics, gate, require_mixed=False)
+            if input_digests(inputs) != hashes:
+                failures.append("DUT modified an input")
+            if failures:
+                raise AssertionError("; ".join(failures))
+        except AssertionError as exc:
+            details["error"] = str(exc)
+            attempt = batch.attempt_dir(unit)
+            path = attempt / "failure.pt"
+            torch.save(dict(actual=actual.cpu(), reference=reference.cpu()), path)
+            batch.commit(unit, "FAIL", details, [path])
+            print(f"ACCURACY FAIL unit={unit} stage=validation error={exc}", flush=True)
+            return
+        batch.commit(unit, "PASS", details)
+        print(f"ACCURACY PASS elapsed={time.monotonic() - started:.1f}s", flush=True)
+
+
+def stress_case(batch, case):
+    import torch
+    from tests.ops.laser_attention.laser_attention_accuracy_common import softmax_scale
+
+    key = case_key(case)
+    units = [f"{key}:stress:{index:04d}" for index in range(1, batch.options["stress_runs"] + 1)]
+    if all(unit in batch.records for unit in units):
+        return
+    if any(batch.records[u]["status"] == "FAIL" for u in units if u in batch.records):
+        return
+    completed = sum(unit in batch.records for unit in units)
+    started = time.monotonic()
+    print(f"STRESS start {describe(batch.options, case)} progress={completed}/{len(units)} stage=prepare", flush=True)
+    inputs, hashes = prepare(batch.options, case)
+    scale = softmax_scale(case["head_dim"])
+    baseline_unit = key + ":baseline"
+    print(f"STRESS stage=baseline elapsed={time.monotonic() - started:.1f}s", flush=True)
+    if baseline_unit in batch.records:
+        saved = batch.records[baseline_unit]["details"]
+        path = batch.root / saved["file"]
+        if saved["inputs"] != hashes:
+            raise ValueError("stress inputs/baseline differ from the committed baseline")
+        baseline = torch.load(path, map_location="cpu", weights_only=True)
+    else:
+        if any(unit in batch.records for unit in units):
+            raise ValueError("committed stress units exist but baseline metadata is missing")
+        attempt = batch.attempt_dir(key + ":baseline")
+        try:
+            with torch.inference_mode():
+                first = checked_call(batch, baseline_unit, inputs, scale)
+                torch.npu.synchronize()
+                check_output(first, inputs[0])
+                baseline = first.cpu().clone()
+                del first
+            if input_digests(inputs) != hashes:
+                raise AssertionError("DUT modified an input during baseline generation")
+        except AssertionError as exc:
+            batch.commit(baseline_unit, "FAIL", dict(error=str(exc)))
+            raise
+        path = attempt / "baseline.pt"
+        torch.save(baseline, path)
+        with path.open("rb") as stream:
+            os.fsync(stream.fileno())
+        batch.commit(baseline_unit, "PASS", dict(file=str(path.relative_to(batch.root)), inputs=hashes), [path])
+    if baseline.shape != inputs[0].shape:
+        raise ValueError("invalid baseline shape")
+    baseline_bits = baseline.contiguous().view(torch.uint8)
+    print(
+        f"STRESS stage=repeat progress={completed}/{len(units)} elapsed={time.monotonic() - started:.1f}s", flush=True
+    )
+    timings = dict(dut_sync_s=0.0, validation_s=0.0, commit_s=0.0)
+    executed = 0
+    last_report = time.monotonic()
+    for unit in units:
+        if unit in batch.records:
+            continue
+        with torch.inference_mode():
+            stage_start = time.monotonic()
+            actual = checked_call(batch, unit, inputs, scale)
+            torch.npu.synchronize()
+            timings["dut_sync_s"] += time.monotonic() - stage_start
+            stage_start = time.monotonic()
+            try:
+                check_output(actual, inputs[0])
+                current = actual.cpu()
+                if current.dtype != baseline.dtype or not torch.equal(
+                    current.contiguous().view(torch.uint8), baseline_bits
+                ):
+                    different = (current.contiguous().view(torch.uint8) != baseline_bits).reshape(current.numel(), -1)
+                    count = different.any(dim=1).sum().item()
+                    delta = (current.double() - baseline.double()).abs()
+                    relative = delta / baseline.double().abs().clamp_min(torch.finfo(torch.float64).tiny)
+                    raise AssertionError(
+                        f"attention_out mismatches={count}/{current.numel()} "
+                        f"({count / current.numel():.6%}) max_abs={delta.max().item()} "
+                        f"at flat index {delta.argmax().item()}, max_rel={relative.max().item()} "
+                        f"at flat index {relative.argmax().item()}"
+                    )
+                if input_digests(inputs) != hashes:
+                    raise AssertionError("DUT modified an input")
+            except AssertionError as exc:
+                attempt = batch.attempt_dir(unit)
+                failure = attempt / "failure.pt"
+                torch.save(dict(baseline=baseline, actual=actual.cpu()), failure)
+                batch.commit(
+                    unit, "FAIL", dict(error=str(exc), inputs_unchanged=input_digests(inputs) == hashes), [failure]
+                )
+                print(f"STRESS FAIL progress={completed}/{len(units)} unit={unit} error={exc}", flush=True)
+                return
+            timings["validation_s"] += time.monotonic() - stage_start
+            stage_start = time.monotonic()
+            batch.commit(unit, "PASS", dict(input_sha256=hashes))
+            timings["commit_s"] += time.monotonic() - stage_start
+            completed += 1
+            executed += 1
+            now = time.monotonic()
+            if executed == 1 or completed % 10 == 0 or completed == len(units) or now - last_report >= 30:
+                phases = " ".join(f"{name}={seconds:.2f}" for name, seconds in timings.items())
+                print(
+                    f"STRESS PASS progress={completed}/{len(units)} elapsed={now - started:.1f}s "
+                    f"session_runs={executed} cumulative_host_wall_time {phases}",
+                    flush=True,
+                )
+                last_report = now
+            del actual, current
+
+
+def run_single_device(batch, cases, options):
+    import torch
+    import torch_npu  # noqa: F401
+
+    torch.npu.set_device(options["device_id"])
     from mindiesd.utils.get_platform import NPUDevice, get_npu_device
 
-    npu = get_npu_device()
-    if npu == NPUDevice.A5:
-        raise SystemExit(f"ERROR: ascend_laser_attention is not supported on A5, got {npu}")
+    if get_npu_device() == NPUDevice.A5:
+        raise RuntimeError("LaserAttention is not supported on A5")
+    if options["mode"] in ("all", "accuracy"):
+        for case in cases:
+            accuracy_unit(batch, case)
+            if any(r["status"] == "FAIL" for r in batch.records.values()):
+                break
+    if options["mode"] in ("all", "stress") and not any(r["status"] == "FAIL" for r in batch.records.values()):
+        for case in cases:
+            stress_case(batch, case)
+            if any(r["status"] == "FAIL" for r in batch.records.values()):
+                break
 
-    torch.npu.set_device(args.device_id)
-    device = torch.device(f"npu:{args.device_id}")
-    scale = softmax_scale(args.head_dim)
-    print(f"device_id={args.device_id}")
-    failures = []
-    for (path_name, dtype), distribution in product(
-        (("fp16", COMPUTE_DTYPE), ("native-bf16", PROD_DTYPE)), ACCURACY_DISTRIBUTIONS
-    ):
-        generator = torch.Generator(device="cpu").manual_seed(args.seed)
-        print(f"scenario=la_prod_bnsd path={path_name} distribution={distribution} seed={args.seed}")
-        query, key, value = build_laser_attention_inputs(
-            args.batch_size,
-            args.num_heads,
-            args.query_seq_len,
-            args.kv_seq_len,
-            args.head_dim,
-            dtype,
-            generator,
-            distribution=distribution,
-            log_distribution=True,
-        )
-        query, key, value = (tensor.to(device) for tensor in (query, key, value))
-        print_operator_inputs(query, key, value, scale)
-        with torch.inference_mode():
-            reference = npu_laser_attention_golden(query, key, value, scale)
-            torch.npu.synchronize()
-            dut_out = call_laser_attention(query, key, value, scale)
-            torch.npu.synchronize()
-        if not torch.isfinite(reference.float()).all().item():
-            raise SystemExit("ERROR: NPU compose golden contains NaN or Inf")
-        case_failures = _check_dut(
-            dut_out=dut_out,
-            reference=reference,
-            expected_dtype=kernel_output_dtype(dtype),
-            mixed_dtype=dtype,
-            golden_name="NPU FP32 matmul + softmax + matmul (same BNSD input values)",
-            dut_name=f"torch.ops.mindiesd.la ({path_name}, {distribution}, raw BNSD output)",
-            mixed_note=(
-                "mixed_tolerance matched_ratio and max_abs_error are informational for large shapes; "
-                "only cosine and norm_ratio are accuracy hard gates"
-            ),
-        )
-        failures.extend(f"{path_name}/{distribution}: {failure}" for failure in case_failures)
-        del query, key, value, reference, dut_out
-    if failures:
-        raise SystemExit("ERROR: " + "; ".join(failures))
-    print("RESULT accuracy check passed (fp16 + native-bf16, uniform + normal, BNSD)")
+
+def run(argv=None):
+    kind = "accuracy"
+    args = make_parser().parse_args(argv)
+    saved = read_json(Path(args.resume) / "plan.json") if args.resume else None
+    if not saved and args.device_id is None and os.environ.get("DEVICE_ID"):
+        args.device_id = int(os.environ["DEVICE_ID"])
+    options = resolve_options(args, saved["options"] if saved else None)
+    cases = production_cases(options)
+    if args.dry_run:
+        placement = assign_devices(cases, options["device_id"])
+        if saved:
+            if options["device_id"] == saved["options"]["device_id"]:
+                placement = saved.get("assignments", placement)
+            else:
+                completed = {read_json(path)["unit"] for path in (Path(args.resume) / "records").glob("*.json")}
+                pending = {u.split(":", 1)[0] for u in saved["units"] if u not in completed}
+                placement = assign_devices(cases, options["device_id"], pending)
+            print("Resume preview only; full record/artifact compatibility is checked before execution.")
+        for case in cases:
+            card = placement[case_key(case)]
+            print(f"device={card if card is not None else 'auto-single'} {describe(options, case)}")
+        print(f"configurations={len(cases)} mode={options['mode']} stress_runs={options['stress_runs']}")
+        return 0
+    if os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
+        raise ValueError("unset ASCEND_RT_VISIBLE_DEVICES; use --device-id with physical NPU ID")
+    if not saved:
+        options["device_id"] = choose_device(options["device_id"])
+    units = []
+    if options["mode"] in ("all", "accuracy"):
+        units += [case_key(c) + ":accuracy" for c in cases]
+    if options["mode"] in ("all", "stress"):
+        units += [case_key(c) + ":baseline" for c in cases]
+        units += [f"{case_key(c)}:stress:{i:04d}" for c in cases for i in range(1, options["stress_runs"] + 1)]
+    assignments = assign_devices(cases, options["device_id"]) if isinstance(options["device_id"], list) else None
+    batch = Batch(kind, options, units, args.output_dir, args.resume, assignments=assignments)
+    assignments = batch.plan.get("assignments")
+    install_signal_handlers()
+    log_name = "accuracy.log"
+    reason, status = "finished", 1
+    with (batch.root / log_name).open("a", encoding="utf-8") as log:
+        with contextlib.redirect_stdout(Tee(sys.stdout, log)), contextlib.redirect_stderr(Tee(sys.stderr, log)):
+            try:
+                print(
+                    f"batch={batch.root} logical_device={options['device_id']} mapping={batch.plan['device']}",
+                    flush=True,
+                )
+                print(
+                    f"configurations={len(cases)} mode={options['mode']} "
+                    f"stress_runs_per_configuration={options['stress_runs']}",
+                    flush=True,
+                )
+                if assignments is not None:
+                    for case in cases:
+                        pending = any(u.split(":", 1)[0] == case_key(case) and u not in batch.records for u in units)
+                        print(
+                            f"ASSIGN device={assignments[case_key(case)]} pending={pending} {describe(options, case)}",
+                            flush=True,
+                        )
+                if not batch.complete and not any(r["status"] == "FAIL" for r in batch.records.values()):
+                    batch.verify_device()
+                    if assignments is not None:
+                        from tests.ops.laser_attention.laser_attention_parallel import run_parallel_phase
+
+                        if options["mode"] in ("all", "accuracy"):
+                            run_parallel_phase(batch, cases, "accuracy")
+                        if options["mode"] in ("all", "stress"):
+                            run_parallel_phase(batch, cases, "stress")
+                    else:
+                        run_single_device(batch, cases, options)
+                status = 0 if batch.successful else 1
+            except BaseException as exc:
+                reason = str(exc) or type(exc).__name__
+                code = getattr(exc, "code", None)
+                status = code if isinstance(exc, SystemExit) and isinstance(code, int) else 1
+                print(f"ERROR: {reason}", file=sys.stderr)
+            finally:
+                try:
+                    batch.summary(reason)
+                finally:
+                    batch.close()
+    return status
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run())

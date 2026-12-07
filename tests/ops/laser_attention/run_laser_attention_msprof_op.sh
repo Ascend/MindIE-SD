@@ -10,10 +10,10 @@
 # See the Mulan PSL v2 for more details.
 
 # Generate operator-ready BNSD tensors; each msprof op capture sees one launch.
-# Default: both paths, twenty independent captures per path.
-#   fp16 — tiling key 0, kernel out FP32
-#   native-bf16 — tiling key 1, kernel out BF16
-# Default case: BNSD Q [1, 24, 5376, 128], K/V [1, 24, 8960, 128].
+# Default: twenty independent captures per head dimension and dtype path.
+#   fp16 — tiling keys 0/2, kernel out FP32
+#   native-bf16 — tiling keys 1/3, kernel out BF16
+# Default cases: BNSD Q [1, 24, 5376, D], K/V [1, 24, 8960, D], D=128 and 256.
 # Q/K are FP16 or BF16; V is FP16.
 #
 # Must run inside CANN + torch_npu + NPU.
@@ -38,6 +38,8 @@ MSPROF_WARMUP="${MSPROF_WARMUP:-100}"
 MSPROF_LAUNCH_COUNT="${MSPROF_LAUNCH_COUNT:-1}"
 TEST_COUNT=20
 PROFILE_PATH="${PROFILE_PATH:-both}"
+HEAD_DIMS=(128 256)
+export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 usage() {
     cat <<EOF
@@ -45,10 +47,11 @@ Usage: $0 [options] [-- extra python args]
 
 Options:
   --output-dir <dir>     Parent output directory (absolute path recommended).
-                         Default run writes <dir>/fp16 and <dir>/native_bf16.
+                         Each invocation creates a batch directory with its own summary.
   --device-id <id>       Physical NPU ID from npu-smi info. Default: auto-pick idle card.
   --path <name>          both (default) | fp16 | native-bf16; cast-fp16 is an alias for fp16.
-  --native-bf16          Same as --path native-bf16 (twenty captures).
+  --head-dim <128|256>   BNSD Q [1,24,5376,D] K/V [1,24,8960,D]. Default: both dimensions.
+  --native-bf16          Same as --path native-bf16 (twenty captures per head dimension).
   -h, --help             Show this help.
 
 Environment:
@@ -57,7 +60,7 @@ Environment:
   DEVICE_ID              Same as --device-id if the flag is omitted.
   OUTPUT_DIR / KERNEL_NAME / MSPROF_WARMUP / MSPROF_LAUNCH_COUNT
 
-Each path runs 20 independent captures on the selected device (warm-up default: 100).
+Each head dimension and path runs 20 independent captures on the selected device (warm-up default: 100).
 Each run_NN directory keeps msprof.log; task_duration_summary.txt lists all results.
 
 KERNEL_NAME default is LaserAttention (OpDef / aclnn prefix). If msprof reports
@@ -90,10 +93,21 @@ while [[ $# -gt 0 ]]; do
             usage
             exit 0
             ;;
+        --head-dim|--head-dim=*)
+            if [[ "$1" == --head-dim ]]; then
+                shift
+                dim="${1:-}"
+            else
+                dim="${1#*=}"
+            fi
+            case "${dim}" in
+                128|256) HEAD_DIMS=("${dim}") ;;
+                *) echo "ERROR: --head-dim requires 128 or 256" >&2; exit 2 ;;
+            esac
+            shift
+            ;;
         --)
             shift
-            EXTRA_PY_ARGS+=("$@")
-            break
             ;;
         *)
             EXTRA_PY_ARGS+=("$1")
@@ -150,6 +164,7 @@ PY
 
 mkdir -p "${OUTPUT_DIR}" "${REPO_ROOT}/logs"
 OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
+OUTPUT_DIR="$(mktemp -d "${OUTPUT_DIR}/batch_XXXXXXXX")"
 
 if [[ -n "${ASCEND_RT_VISIBLE_DEVICES:-}" ]]; then
     echo "warning: unsetting ASCEND_RT_VISIBLE_DEVICES=${ASCEND_RT_VISIBLE_DEVICES} (unsupported with msprof / msprof op)"
@@ -217,6 +232,7 @@ run_one_capture() {
         python3 "${BENCH_SCRIPT}"
         --device-id "${DEVICE_ID}"
         --msprof-mode
+        --head-dim "${head_dim}"
     )
     if [[ "${path_name}" == "native-bf16" ]]; then
         py_cmd+=(--native-bf16)
@@ -257,7 +273,8 @@ read_task_duration() {
 
 CAPTURED_DIRS=()
 DURATION_ROWS=()
-for path_name in "${PATHS[@]}"; do
+capture_path() {
+    local head_dim="$1" path_name="$2" out_dir sub_dir duration duration_row run_dir run_index
     case "${path_name}" in
         fp16) sub_dir="fp16" ;;
         native-bf16) sub_dir="native_bf16" ;;
@@ -266,11 +283,7 @@ for path_name in "${PATHS[@]}"; do
             exit 1
             ;;
     esac
-    if [[ ${#PATHS[@]} -eq 1 ]]; then
-        out_dir="${OUTPUT_DIR}"
-    else
-        out_dir="${OUTPUT_DIR}/${sub_dir}"
-    fi
+    out_dir="${OUTPUT_DIR}/d${head_dim}/${sub_dir}"
     for ((run_index = 1; run_index <= TEST_COUNT; run_index++)); do
         printf -v run_dir '%s/run_%02d' "${out_dir}" "${run_index}"
         echo "=== ${path_name}: test ${run_index}/${TEST_COUNT} ==="
@@ -279,9 +292,15 @@ for path_name in "${PATHS[@]}"; do
             echo "ERROR: expected one numeric Task Duration(us); check ${run_dir}/msprof.log" >&2
             exit 1
         fi
-        printf -v duration_row '%-14s %4d %20s' "${path_name}" "${run_index}" "${duration}"
+        printf -v duration_row '%-16s %4d %20s' "d${head_dim}/${path_name}" "${run_index}" "${duration}"
         DURATION_ROWS+=("${duration_row}")
         CAPTURED_DIRS+=("${run_dir}")
+    done
+}
+
+for head_dim in "${HEAD_DIMS[@]}"; do
+    for path_name in "${PATHS[@]}"; do
+        capture_path "${head_dim}" "${path_name}"
     done
 done
 

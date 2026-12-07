@@ -10,22 +10,16 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Small-shape Laser Attention accuracy vs CPU kernel-stage golden. Device is fixed to npu:0."""
+"""Small-shape Laser Attention accuracy vs CPU kernel-stage golden."""
 
 from __future__ import annotations
 
-import importlib.util
-import os
-import sys
+import math
 
 import pytest
 import torch
 
-_TEST_DIR = os.path.dirname(os.path.abspath(__file__))
-if _TEST_DIR not in sys.path:
-    sys.path.insert(0, _TEST_DIR)
-
-from laser_attention_accuracy_common import (  # noqa: E402
+from tests.ops.laser_attention.laser_attention_accuracy_common import (
     ACCURACY_DISTRIBUTIONS,
     COMPUTE_DTYPE,
     MAX_TOKEN,
@@ -34,7 +28,7 @@ from laser_attention_accuracy_common import (  # noqa: E402
     SMALL_ALIGNED_KV_SEQ,
     SMALL_ALIGNED_Q_SEQ,
     SMALL_BATCH,
-    SMALL_HEAD_DIM,
+    SUPPORTED_HEAD_DIMS,
     SMALL_NUM_HEADS,
     SMALL_MASKED_KV_SEQ,
     SMALL_MASKED_Q_SEQ,
@@ -83,37 +77,32 @@ SMALL_CASES = (
 )
 
 
-def _skip_a5():
-    from tests.ops.device_support import require_support
+@pytest.fixture(name="npu_device")
+def laser_npu_device():
+    from tests.ops.device_support import init_test_device, require_support
 
+    device = init_test_device()
     require_support("laser_attention")
+    return device
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("torch_npu") is None,
-    reason="torch_npu is required for NPU laser_attention.",
-)
 @pytest.mark.parametrize("case", SMALL_CASES, ids=[case["name"] for case in SMALL_CASES])
 @pytest.mark.parametrize("distribution", ACCURACY_DISTRIBUTIONS)
-def test_laser_attention_small_vs_cpu_golden(case, distribution):
+@pytest.mark.parametrize("head_dim", SUPPORTED_HEAD_DIMS, ids=lambda dim: f"d{dim}")
+def test_laser_attention_small_vs_cpu_golden(case, distribution, head_dim, npu_device):
     import torch_npu
 
-    if not torch_npu.npu.is_available():
-        pytest.skip("NPU is not available.")
-    _skip_a5()
-
-    torch_npu.npu.set_device(0)
-    device = "npu:0"
+    device = npu_device
     dtype = case["dtype"]
     generator = torch.Generator(device="cpu").manual_seed(SEED)
-    scale = softmax_scale(SMALL_HEAD_DIM)
+    scale = softmax_scale(head_dim)
     print(f"scenario={case['name']} distribution={distribution} seed={SEED}")
     query, key, value = build_laser_attention_inputs(
         SMALL_BATCH,
         SMALL_NUM_HEADS,
         case["q_seq"],
         case["kv_seq"],
-        SMALL_HEAD_DIM,
+        head_dim,
         dtype,
         generator,
         distribution=distribution,
@@ -146,3 +135,27 @@ def test_laser_attention_small_vs_cpu_golden(case, distribution):
     )
     failures = collect_gate_failures(metrics, gate)
     assert not failures, "; ".join(failures)
+
+
+@pytest.mark.parametrize("dtype", (COMPUTE_DTYPE, PROD_DTYPE), ids=("fp16", "native_bf16"))
+def test_d256_rescales_both_output_halves_across_kv_sections(dtype, npu_device):
+    query = torch.zeros((1, 1, 256, 256), dtype=dtype)
+    key = torch.zeros((1, 1, 4352, 256), dtype=dtype)
+    value = torch.zeros(key.shape, dtype=torch.float16)
+    # Opposite logits for the two query tiles. Each QK half contributes one
+    # to the magnitude of the scaled logit in the final 256-token section.
+    query[:, :, :128, (0, 128)] = 1
+    query[:, :, 128:, (0, 128)] = -1
+    key[:, :, 4096:, (0, 128)] = 16
+    value[:, :, :4096, :128] = 1
+    value[:, :, 4096:, 128:] = 1
+
+    scale = softmax_scale(256)
+    with torch.inference_mode():
+        output = call_laser_attention(query.to(npu_device), key.to(npu_device), value.to(npu_device), scale).cpu()
+    for row, logit in ((0, 2.0), (128, -2.0)):
+        weights = torch.tensor([4096.0, 256.0 * math.exp(logit)])
+        weights /= weights.sum()
+        for col, expected in zip((0, 128), weights):
+            tile = output[:, :, row : row + 128, col : col + 128].float()
+            torch.testing.assert_close(tile, expected.expand_as(tile), rtol=0.005, atol=0.0001)

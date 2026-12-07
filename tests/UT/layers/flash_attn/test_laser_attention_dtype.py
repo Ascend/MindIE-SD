@@ -6,10 +6,17 @@ import unittest
 import torch
 
 from mindiesd.layers.flash_attn.ascend_laser_attention import AscendLaserAttention
+from mindiesd.layers.flash_attn.common import AttentionParam
 from mindiesd.layers._custom_ops import attention_fake
 
 
 class TestLaserAttentionDtype(unittest.TestCase):
+    def test_head_dim_routing(self):
+        for head_dim, supported in ((128, True), (129, False), (255, False), (256, True), (257, False)):
+            with self.subTest(head_dim=head_dim):
+                param = AttentionParam(1, 2, head_dim, 4096, 4096, torch.float16, True)
+                self.assertEqual(AscendLaserAttention.is_supported_shape(param), supported)
+
     def test_fake_output_matches_kernel_dtype(self):
         for dtype in (torch.float16, torch.bfloat16):
             with self.subTest(dtype=dtype):

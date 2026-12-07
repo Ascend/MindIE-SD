@@ -22,15 +22,14 @@ SEED = 20260921
 ACCURACY_DISTRIBUTIONS = ("uniform", "normal")
 LAYOUT = "BNSD"
 SEQ_ALIGN = 256
-DIM_ALIGN = 128
+SUPPORTED_HEAD_DIMS = (128, 256)
 MAX_TOKEN = 2147483647
 
-# FP16 inputs select tiling key 0; BF16 Q/K with FP16 V select tiling key 1.
+# For D=128/256 the FP16 path selects keys 0/2 and BF16 Q/K selects keys 1/3.
 COMPUTE_DTYPE = torch.float16
 
 SMALL_BATCH = 1
 SMALL_NUM_HEADS = 2
-SMALL_HEAD_DIM = 128
 SMALL_ALIGNED_Q_SEQ = 256
 SMALL_ALIGNED_KV_SEQ = 512
 SMALL_MASKED_Q_SEQ = 512
@@ -100,8 +99,8 @@ def validate_shape(batch, num_heads, query_seq_len, kv_seq_len, head_dim):
         raise ValueError("batch, heads, sequence lengths and head dimension must be positive")
     if query_seq_len % SEQ_ALIGN or kv_seq_len % SEQ_ALIGN:
         raise ValueError(f"operator sequence lengths must be multiples of {SEQ_ALIGN}; no automatic padding")
-    if head_dim % DIM_ALIGN:
-        raise ValueError(f"operator head dimension must be a multiple of {DIM_ALIGN}; no automatic padding")
+    if head_dim not in SUPPORTED_HEAD_DIMS:
+        raise ValueError(f"operator head dimension must be one of {SUPPORTED_HEAD_DIMS}, got {head_dim}")
 
 
 def build_laser_attention_inputs(
@@ -188,14 +187,16 @@ def _cpu_laser_rowsum(exp_scores):
         folded = (fold(blocks[..., :16, :]).float() + fold(blocks[..., 16:, :]).float()).half()
     else:
         folded = fold(blocks)
-    # Approximate vcadd's internal reduction with FP32 accumulation, then its FP16 output.
-    return folded.float().sum(dim=-1, keepdim=True).half().float()
+    # vcadd reduces each 128-lane repeat by adding adjacent pairs in a binary tree.
+    while folded.shape[-1] > 1:
+        folded = folded[..., 0::2] + folded[..., 1::2]
+    return folded.float()
 
 
 def cpu_laser_attention_golden(query, key, value, scale, pre_tokens=MAX_TOKEN):
     """CPU stage simulation for dense, single-KV-section small shapes (KV <= 4096).
 
-    Cube MMA and vector exp/vcadd internals are approximated on CPU, not bit-exact.
+    Cube MMA and vector exp internals are approximated on CPU, not bit-exact.
     Explicit FP16 stage boundaries follow CubeForward.h and VectorForward.h.
     """
     validate_shape(*query.shape[:2], query.shape[2], key.shape[2], query.shape[3])
@@ -233,6 +234,10 @@ def npu_laser_attention_golden(query, key, value, scale, pre_tokens=MAX_TOKEN):
     return _compose_attention_golden(query, key, value, scale, pre_tokens, 128)
 
 
+class OutputContractError(RuntimeError):
+    """A completed operator call returned output metadata outside its contract."""
+
+
 def call_laser_attention(query, key, value, scale=None, pre_tokens=MAX_TOKEN):
     """Call the operator with unchanged BNSD inputs and return its raw attention output."""
     import mindiesd  # noqa: F401 - register torch.ops.mindiesd.la
@@ -249,7 +254,7 @@ def call_laser_attention(query, key, value, scale=None, pre_tokens=MAX_TOKEN):
         raise ValueError("pre_tokens must be MAX_TOKEN or a masked KV suffix length in [0, 255]")
     if scale is None:
         scale = softmax_scale(head_dim)
-    _, attention_out = torch.ops.mindiesd.la(
+    outputs = torch.ops.mindiesd.la(
         query,
         key,
         value,
@@ -264,9 +269,23 @@ def call_laser_attention(query, key, value, scale=None, pre_tokens=MAX_TOKEN):
         1,
         True,
     )
+    if (
+        not isinstance(outputs, (list, tuple))
+        or len(outputs) != 2
+        or not all(isinstance(tensor, torch.Tensor) for tensor in outputs)
+    ):
+        raise OutputContractError("expected (softmax_log_max_sum, attention_out) tensors")
+    stats, attention_out = outputs
     expected_dtype = kernel_output_dtype(query.dtype)
+    if (
+        stats.shape != query.shape[:-1]
+        or stats.dtype != torch.float32
+        or stats.device != query.device
+        or not stats.is_contiguous()
+    ):
+        raise OutputContractError("unexpected softmax_log_max_sum metadata")
     if attention_out.shape != query.shape or attention_out.dtype != expected_dtype:
-        raise RuntimeError(
+        raise OutputContractError(
             f"kernel output mismatch: shape={tuple(attention_out.shape)} dtype={attention_out.dtype}, "
             f"expected={tuple(query.shape)}/{expected_dtype}"
         )

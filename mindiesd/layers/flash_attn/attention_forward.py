@@ -78,6 +78,7 @@ def attention_forward(query, key, value, attn_mask=None, scale=None, fused=True,
         attn_param = AttentionParam(
             query.shape[0], query.shape[1], query.shape[-1], query.shape[2], key.shape[2], query.dtype, head_first
         )
+    attn_param.has_mask = attn_mask is not None
     if scale is None:
         scale = attn_param.head_dim**-0.5
     if not fused:

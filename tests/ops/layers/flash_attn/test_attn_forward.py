@@ -21,7 +21,7 @@ from device import DEVICE_ID
 from mindiesd.layers.flash_attn.common import AttentionParam
 from mindiesd.layers.flash_attn.attention_forward import attention_forward, get_manual_attention_op_type
 from mindiesd.utils.exception import ParametersInvalid
-from tests.ops.device_support import native_test
+from tests.ops.device_support import init_test_device, native_test, require_support
 from utils.utils.precision_compare import data_compare
 
 
@@ -32,6 +32,29 @@ _ATTENTION_FORWARD_MODULE = import_module("mindiesd.layers.flash_attn.attention_
     os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
 )
 class TestAttentionFunc(unittest.TestCase):
+    def test_d256_masked_and_unmasked_self_attention(self):
+        device = init_test_device()
+        require_support("laser_attention")
+        q = torch.zeros((1, 1, 4096, 256), dtype=torch.float16, device=device)
+        v = torch.zeros_like(q)
+        v[:, :, :2048, :] = 1
+        mask = torch.zeros((4096, 4096), dtype=torch.bool, device=device)
+        mask[:, :2048] = True
+        for mode in ("manual", "runtime"):
+            for selected_mask, expected in ((None, 0.5), (mask, 1.0), (None, 0.5)):
+                with self.subTest(mode=mode, masked=selected_mask is not None):
+                    output = attention_forward(
+                        q,
+                        q,
+                        v,
+                        attn_mask=selected_mask,
+                        head_first=True,
+                        opt_mode=mode,
+                        op_type="ascend_laser_attention",
+                        use_env_override=False,
+                    )
+                    torch.testing.assert_close(output, torch.full_like(q, expected), atol=1e-3, rtol=1e-3)
+
     def test_attn_forward_no_fused_bsnd(self):
         attention_shape = [2, 32, 16, 64]
         device = "npu"

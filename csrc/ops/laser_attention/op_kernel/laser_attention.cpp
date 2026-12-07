@@ -16,14 +16,10 @@
 
 using namespace AscendC;
 
-extern "C" __global__ __aicore__ void laser_attention(__gm__ uint8_t *__restrict__ q_gm,
-    __gm__ uint8_t *__restrict__ k_gm, __gm__ uint8_t *__restrict__ v_gm, __gm__ uint8_t *__restrict__ atten_mask_gm,
-    __gm__ uint8_t *__restrict__ alibi_mask_gm, // ???
-    __gm__ uint8_t *__restrict__ drop_mask_gm, // ？？？
-    __gm__ uint8_t *__restrict__ softmax_log_max_sum_gm, __gm__ uint8_t *__restrict__ attention_out_gm,
-    __gm__ uint8_t *__restrict__ workspace, __gm__ uint8_t *__restrict__ tiling_para_gm) {
-    GET_TILING_DATA(tiling_data_in, tiling_para_gm);
-    const LaserAttentionTilingData *__restrict tiling_data = &tiling_data_in;
+template <int HeadDim>
+__aicore__ inline void run_attention(__gm__ uint8_t *q_gm, __gm__ uint8_t *k_gm, __gm__ uint8_t *v_gm,
+    __gm__ uint8_t *atten_mask_gm, __gm__ uint8_t *softmax_log_max_sum_gm, __gm__ uint8_t *attention_out_gm,
+    __gm__ uint8_t *workspace, const LaserAttentionTilingData *tiling_data) {
     SetSysWorkspace(workspace);
     __gm__ uint8_t *user = GetUserWorkspace(workspace);
 
@@ -56,19 +52,16 @@ extern "C" __global__ __aicore__ void laser_attention(__gm__ uint8_t *__restrict
         (__gm__ uint8_t *__restrict__)(gm_rowsum_diag + 256 * 128 * 2 * MAX_SWITCH_TIME * aicNum);
 
 #if ORIG_DTYPE_QUERY == DT_BF16
-    TILING_KEY_IS(1);
     // Keep online PV accumulation in FP32; only the normalized output is BF16.
     gm_attention_out =
         reinterpret_cast<__gm__ float *>(score_gm + static_cast<int64_t>(aicNum) * 128 * 128 * 32 * 2 * sizeof(float));
-#else
-    TILING_KEY_IS(0);
 #endif
 
 #ifdef __DAV_C220_CUBE__
 #if ORIG_DTYPE_QUERY == DT_BF16
-    CUBE_FORWARD_ONLINE::CubeForward<bfloat16_t, true, half> op;
+    CUBE_FORWARD_ONLINE::CubeForward<bfloat16_t, true, half, HeadDim> op;
 #else
-    CUBE_FORWARD_ONLINE::CubeForward<half, false, half> op;
+    CUBE_FORWARD_ONLINE::CubeForward<half, false, half, HeadDim> op;
 #endif
     op.Init(q_gm, k_gm, v_gm, score_gm, gm_attention_out, gm_rowsum_diag, gm_rowmax_diag, softmax_log_max_sum, y, f, b,
         n, s1, s2, d, g, qkTriangle, sparseMode, windowLen, attention_out_gm);
@@ -80,4 +73,29 @@ extern "C" __global__ __aicore__ void laser_attention(__gm__ uint8_t *__restrict
     op.SetHighPrecision(true);
     op.Run();
 #endif
+}
+
+extern "C" __global__ __aicore__ void laser_attention(__gm__ uint8_t *__restrict__ q_gm,
+    __gm__ uint8_t *__restrict__ k_gm, __gm__ uint8_t *__restrict__ v_gm, __gm__ uint8_t *__restrict__ atten_mask_gm,
+    __gm__ uint8_t *__restrict__ alibi_mask_gm, // ???
+    __gm__ uint8_t *__restrict__ drop_mask_gm, // ？？？
+    __gm__ uint8_t *__restrict__ softmax_log_max_sum_gm, __gm__ uint8_t *__restrict__ attention_out_gm,
+    __gm__ uint8_t *__restrict__ workspace, __gm__ uint8_t *__restrict__ tiling_para_gm) {
+    GET_TILING_DATA(tiling_data_in, tiling_para_gm);
+    const LaserAttentionTilingData *__restrict tiling_data = &tiling_data_in;
+#if ORIG_DTYPE_QUERY == DT_BF16
+    if (TILING_KEY_IS(1)) {
+#else
+    if (TILING_KEY_IS(0)) {
+#endif
+        run_attention<128>(
+            q_gm, k_gm, v_gm, atten_mask_gm, softmax_log_max_sum_gm, attention_out_gm, workspace, tiling_data);
+#if ORIG_DTYPE_QUERY == DT_BF16
+    } else if (TILING_KEY_IS(3)) {
+#else
+    } else if (TILING_KEY_IS(2)) {
+#endif
+        run_attention<256>(
+            q_gm, k_gm, v_gm, atten_mask_gm, softmax_log_max_sum_gm, attention_out_gm, workspace, tiling_data);
+    }
 }

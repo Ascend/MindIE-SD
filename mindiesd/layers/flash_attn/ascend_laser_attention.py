@@ -18,6 +18,7 @@ from ...utils.exception import ParametersInvalid
 from ...utils.get_platform import is_a5_device
 from .. import _custom_ops as ops
 from .common import AttentionParam
+from .fused_attn_score import FlashAttentionScore
 
 SEQ_LEN_PAD_BASE = 256
 MAX_TOKEN = 2**31 - 1
@@ -78,7 +79,9 @@ class AscendLaserAttention(AttentionOperateBase):
 
     @classmethod
     def is_supported_shape(cls, attn_param: AttentionParam) -> bool:
-        if attn_param.head_dim > MAX_DIM:
+        if attn_param.has_mask:
+            return False
+        if attn_param.head_dim > MAX_DIM and attn_param.head_dim != 256:
             return False
         if attn_param.q_seqlen == attn_param.kv_seqlen:
             return attn_param.q_seqlen >= MIN_SEQLEN_SELF
@@ -99,15 +102,15 @@ class AscendLaserAttention(AttentionOperateBase):
     ) -> torch.Tensor:
         if is_a5_device():
             raise ParametersInvalid(_A5_LA_UNSUPPORTED_MSG)
+        if mask is not None:
+            # LA supports padding the KV suffix only. Static and manual dispatch can still select it.
+            return FlashAttentionScore.forward_attn_bnsd(attn_param, query, key, value, mask, scale)
         head_first = attn_param.head_first
         if not head_first:
             # input layout is bsnd
             query = query.transpose(1, 2)
             key = key.transpose(1, 2)
             value = value.transpose(1, 2)
-        if mask is not None:
-            mask = ~mask.to(torch.bool)
-
         new_query, new_key, new_value = AscendLaserAttention.la_preprocess_input(query, key, value)
         pre_tokens = MAX_TOKEN
         if attn_param.kv_seqlen % SEQ_LEN_PAD_BASE != 0:

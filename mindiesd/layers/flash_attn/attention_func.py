@@ -152,12 +152,12 @@ def get_attention_function_runtime(attn_param, query, key, value, attn_mask=None
     func_lists = get_test_func_lists(attn_param, all_op)
     if len(func_lists) == 0:
         logger.debug("The runtime function list is None.")
-        return attention_math
+        return partial(attention_math, head_first=attn_param.head_first)
 
     cost_time_lists = get_all_func_forward_time(func_lists, query, key, value, attn_param, attn_mask, scale)
     if len(cost_time_lists) == 0:
         logger.debug("The cost time list is None.")
-        return attention_math
+        return partial(attention_math, head_first=attn_param.head_first)
 
     func_list = min(cost_time_lists, key=lambda x: x[3])  # 3: cost time is in place 3
     logger.debug(
