@@ -99,6 +99,7 @@ inline aclDataType ConvertToAclDataType(at::ScalarType scalarType) {
 typedef struct {
     const at::Tensor &tensor;
     aclDataType dtype;
+    c10::optional<aclFormat> format = c10::nullopt;
 } TensorWrapper;
 
 typedef struct {
@@ -443,7 +444,7 @@ inline AclTensor *ConvertType(const TensorWrapper &tensorWrapper) {
     }
 
     return aclCreateTensor(wrapperShape.data(), wrapperShape.size(), tensorWrapper.dtype, wrapperStride.data(),
-        atTensor.storage_offset(), format, storageDims.data(), storageDims.size(),
+        atTensor.storage_offset(), tensorWrapper.format.value_or(format), storageDims.data(), storageDims.size(),
         const_cast<void *>(atTensor.storage().data()));
 }
 

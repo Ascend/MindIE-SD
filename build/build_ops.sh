@@ -37,7 +37,7 @@ if [ ! -f ${msopgen} ]; then
     exit 1
 fi
 
-ascendc_ops=${ASCEND_OP_NAME:-'laser_attention;la_preprocess;ada_block_sparse_attention;sparse_block_estimate;ada_relu2_block_estimate;norm_rope_concat;eagle_split_norm_rope_concat;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_quant_block_sparse_attention;eagle_block_sparse_attention;mul_add;eagle_indexed_gate_norm_modulate;eagle_rms_norm_indexed_scale_shift;eagle_ffn;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;eagle_quant_batch_matmul_swiglu;indexed_ada_layer_norm'}
+ascendc_ops=${ASCEND_OP_NAME:-'laser_attention;la_preprocess;ada_block_sparse_attention;sparse_block_estimate;ada_relu2_block_estimate;norm_rope_concat;eagle_split_norm_rope_concat;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_quant_block_sparse_attention;eagle_block_sparse_attention;mul_add;eagle_indexed_gate_norm_modulate;eagle_rms_norm_indexed_scale_shift;eagle_ffn;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;eagle_quant_batch_matmul_swiglu;indexed_ada_layer_norm;mindie_sol_attn'}
 
 function remove_ops_from_semicolon_list() {
     local op_list="$1"
@@ -78,7 +78,7 @@ ascend950_only_ops='eagle_rms_norm_indexed_scale_shift;quant_flash_attn;quant_fl
 # eagle_block_sparse_attention pulls in the MXFP4 type fp4x2_e2m1_t (arch35 only, not
 # declared by any 8.5.0 header). AddConfig cannot express this, so such ops must leave
 # the op list entirely on older toolkits.
-cann_9_required_ops='eagle_block_sparse_attention;eagle_quant_batch_matmul_swiglu'
+cann_9_required_ops='eagle_block_sparse_attention;eagle_quant_batch_matmul_swiglu;mindie_sol_attn'
 # eagle_quant_block_sparse_attention adds 4bit (MXFP4) input support and therefore
 # uses AscendC APIs introduced in CANN 9.1.x, e.g. asc_copy_l12l0b_mx. Those APIs
 # are absent from CANN 9.0.x headers, so the op cannot be built on 9.0.x and is

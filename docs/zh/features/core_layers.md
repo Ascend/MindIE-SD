@@ -12,6 +12,7 @@ FA（Flash Attention）系列接口提供昇腾亲和的注意力计算能力，
 | block_causal_attention | 函数 | 在因果序列中对指定区间计算双向自注意力 |
 | attention_forward_varlen | 函数 | 变长序列注意力前向计算 |
 | sparse_attention | 函数 | 稀疏注意力前向计算，支持 rf_v2 / ada_bsa 稀疏策略 |
+| sol_attn | 函数 | 在 KV 块上结合精确与近似计算的非因果 BF16 自注意力 |
 
 ### attention_forward
 
@@ -245,6 +246,22 @@ out = sparse_attention(
     sparse_type="ada_bsa",
     sparsity=0.5
 )
+```
+
+### sol_attn
+
+在使用 CANN 9 或更高版本的 Ascend 910B 和 950 上，Sol-Attn 接收同一张 NPU 上的连续 BF16 张量 `q`、`k`、`v`，三者均为 BSND 布局，形状为 `[B, T, H, 128]`。算子对选中的 64 token KV 块执行精确注意力，对其余块使用块摘要。
+
+准备和注意力计算在一次 kernel 下发内完成，路由数据存放在内部 workspace。
+
+`scale` 默认为 `128**-0.5`。`tau` 默认为 `1.0`，控制基于对角统计量的路由阈值。`sink_tokens` 默认为零，取正值时，与指定 token 区间相交的 KV 块均参与精确计算。`sink_start` 指定该区间的起点，默认为 `T - sink_tokens`。
+
+输出的形状和数据类型与 `q` 一致。设置 `return_lse=True` 时，同时返回形状为 `[B, H, T]` 的 FP32 以 2 为底的 log-sum-exp。
+
+```python
+from mindiesd import sol_attn
+
+out, lse = sol_attn(q, k, v, return_lse=True)
 ```
 
 ## 融合算子

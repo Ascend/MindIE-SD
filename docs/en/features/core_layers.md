@@ -13,6 +13,7 @@ The FA (Flash Attention) series interfaces provide Ascend-optimized attention co
 | block_causal_attention | Function | Self-attention with bidirectional spans in a causal sequence |
 | attention_forward_varlen | Function | Variable-length sequence attention forward computation |
 | sparse_attention | Function | Sparse attention forward computation, supports rf_v2 / ada_bsa sparse strategies |
+| sol_attn | Function | Noncausal BF16 self-attention with exact and approximate KV blocks |
 
 ### attention_forward
 
@@ -248,6 +249,22 @@ out = sparse_attention(
     sparse_type="ada_bsa",
     sparsity=0.5
 )
+```
+
+### sol_attn
+
+On Ascend 910B and 950 with CANN 9 or later, Sol-Attn takes contiguous BF16 `q`, `k`, and `v` on the same NPU, each with BSND shape `[B, T, H, 128]`. It computes exact attention for selected 64-token KV blocks and uses block summaries for the other blocks.
+
+Prepare and attention run in a single kernel launch, with routing metadata in internal workspace.
+
+`scale` defaults to `128**-0.5`. `tau` defaults to `1.0` and controls the diagonal-statistics routing threshold. `sink_tokens` defaults to zero. When positive, it marks the KV blocks intersecting the specified token range for exact attention. `sink_start` is the start of that range and defaults to `T - sink_tokens`.
+
+The output has the same shape and dtype as `q`. With `return_lse=True`, the function returns the output and FP32 base-2 log-sum-exp with shape `[B, H, T]`.
+
+```python
+from mindiesd import sol_attn
+
+out, lse = sol_attn(q, k, v, return_lse=True)
 ```
 
 ## Fused Operators

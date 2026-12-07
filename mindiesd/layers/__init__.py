@@ -15,6 +15,7 @@ from .flash_attn._block_causal import block_causal_attention
 from .flash_attn.quant_flash_attn import quant_attention
 from .flash_attn.attention_forward_varlen import attention_forward_varlen
 from .flash_attn.sparse_flash_attn import sparse_attention
+from .flash_attn.sol_attn import sol_attn
 from ._custom_ops import apply_rotary_pos_emb, frequency_regulator
 from .activation import get_activation_layer
 from .fir_resample1d import fir_resample1d, is_fir_resample1d_supported
@@ -71,6 +72,7 @@ __all__ = [
     "rms_norm_indexed_scale_shift_dynamic_mx_quant",
     "rotary_position_embedding",
     "sparse_attention",
+    "sol_attn",
     "split_qkv_norm_rope_concat",
     "SparseLinearAttention",
     "triton_split_qkv_norm_rope_concat",
