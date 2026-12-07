@@ -1,6 +1,6 @@
 # MiniMax-H3 4 步推理（FlashGen 在线 LoRA / SLA 与 QAT）
 
-本文档介绍 MiniMax-H3 的 4 步加速推理方案，包括 FlashGen 4 步在线 LoRA 推理以及面向 Ascend 950（A5）的 SLA 与 QAT（原生 C7 W4A4）组合推理。
+本文档介绍 MiniMax-H3 的 4 步加速推理方案，包括 FlashGen 4 步在线 LoRA 推理以及面向 Ascend 950（A5）的 SLA（Sparse Linear Attention，稀疏线性注意力）与 QAT（Quantization-Aware Training，量化感知训练；原生 C7 W4A4）组合推理。
 
 基础环境准备、模型权重下载及 50 步基座推理请参考 [infer.md](./infer.md)。
 
@@ -122,7 +122,7 @@ vllm serve "${MODEL}" \
 
 以 [Ascend 950PR 推荐无损（BF16）优化配置](./infer.md#311-推荐无损bf16优化配置) 为基础。先按场景设置以下变量，再将原启动命令中的 `--task-type fl2va` 替换为 `--task-type "${TASK_TYPE}"`，并在命令末尾追加 `--lora-backend peft --lora-path "${FLASHGEN_LORA}"`。
 
-下方 768p、5 秒预检使用 `MINDIE_SD_FA_TYPE=fused_attn_score`，并可按需省略 `--enable-diffusion-pipeline-profiler`；8 卡推荐配置已通过 `--diffusion-offload-config` 仅对 `text_encoder` 开启逐层卸载（不使用 DLO）。
+执行 768p、5 秒预检时使用 `MINDIE_SD_FA_TYPE=fused_attn_score`，并可按需省略 `--enable-diffusion-pipeline-profiler`；8 卡推荐配置已通过 `--diffusion-offload-config` 仅对 `text_encoder` 开启逐层卸载（不使用 DLO）。
 
 ```bash
 export MODEL_ROOT=/path/to/MiniMax-H3
@@ -215,7 +215,7 @@ curl --fail-with-body -sS "${API_URL}" \
 
 ### T2VA RTF<1
 
-在 8 卡 Ascend 950PR 上验证 FlashGen 4 步 T2VA 的 `RTF < 1`。使用原始浮点 `FL2VA/` 权重、提供 `mindiesd.quant_attention` 的 MindIE-SD。
+在 8 卡 Ascend 950PR 上验证 FlashGen 4 步 T2VA 的 RTF<1。使用原始浮点 `FL2VA/` 权重、提供 `mindiesd.quant_attention` 的 MindIE SD。
 
 #### 启动低时延 T2VA 服务
 
@@ -242,7 +242,7 @@ vllm serve "${MODEL_ROOT}/FL2VA" --omni --host 0.0.0.0 --port "${PORT}" \
 
 #### 发送 4 步 T2VA 请求并测量 RTF
 
-LoRA 已在服务启动时固定，请求省略 `lora` 字段。新增流式掩盖配置`preencode_mp4`。服务就绪后先发送一次预热，再用相同请求测量。端到端 RTF 为 HTTP 请求总耗时除以生成的 MP4 实际时长。
+LoRA 已在服务启动时固定，请求省略 `lora` 字段。新增流式掩盖配置 `preencode_mp4`。服务就绪后先发送一次预热，再用相同请求测量。端到端 RTF 为 HTTP 请求总耗时除以生成的 MP4 实际时长。
 
 ```bash
 export API_URL="http://127.0.0.1:${PORT}/v1/videos/sync"
@@ -269,7 +269,7 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
 
 - vLLM-Omni 需包含 [SLA 接入 #11089](https://github.com/vllm-project/vllm-omni/pull/11089) 与 [QAT/C7 接入 #11137](https://github.com/vllm-project/vllm-omni/pull/11137)。仅设置量化参数或安装 MindIE SD 不会自动补齐框架侧接入。
 - MindIE SD 需提供 `mindiesd.layers.SparseLinearAttention`；使用 FP8 SLA 时，还需支持 FP8 `BlockSparseAttention` 及其反量化 scale 参数，并安装配套 triton-ascend。
-- 原生 C7 使用支持 FP4 `npu_quant_matmul` 的 torch-npu/CANN。每个量化线性层的本地 K 维必须能被 64 整除。
+- 原生 C7 使用支持 FP4 `npu_quant_matmul` 的 TorchNPU/CANN。每个量化线性层的本地 K 维必须能被 64 整除。
 - 示例使用八卡、USP8、Ring1、文本编码器 TP8 和 VAE tile 并行8，不开启 DLO、CPU offload 或普通逐层 offload。
 
 固定版本的 Ascend 950PR&950DT系列产品基础镜像可从 Quay 拉取：
@@ -279,7 +279,7 @@ docker pull --platform linux/arm64 \
   quay.io/ascend/vllm-omni:nightly-20261125-574fb73-a5
 ```
 
-该固定版本基础镜像尚不包含上述 SLA 与 QAT/C7 PR。使用前需引入 [vLLM-Omni #11089](https://github.com/vllm-project/vllm-omni/pull/11089) 和 [#11137](https://github.com/vllm-project/vllm-omni/pull/11137)，并安装配套 MindIE SD。
+该固定版本基础镜像尚不包含上述 SLA 与 QAT/C7 PR。使用前需引入 [SLA 接入 #11089](https://github.com/vllm-project/vllm-omni/pull/11089) 和 [QAT/C7 接入 #11137](https://github.com/vllm-project/vllm-omni/pull/11137)，并安装配套 MindIE SD。
 
 ### 准备离线合并的 transformer
 
