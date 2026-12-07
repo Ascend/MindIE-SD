@@ -297,3 +297,39 @@ FA has no offline weight constraint, so any algorithm can be selected at differe
 - Q/K/V input layout supports both `BNSD` and `BSND`.
 - K/V may have fewer heads than Q (GQA, Grouped Query Attention). `FP8RotateQuantFA` passes `num_key_value_heads` from the K head count.
 - Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msmodelslim model compression tool; see the msmodelslim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.
+
+## Automatic Path Selection in `quant_four_over_six_a5`
+
+`quant_four_over_six_a5` merges the former fused and D4NORM sparse implementations into a single operator on Ascend 950 / arch35. The quantization algorithm is fixed at `scale_alg=2`; host tiling selects the tilingKey automatically from the total element count `elements = rows × cols`. The Python/aclnn layer no longer exposes `impl_mode` or `path_mode`, and callers cannot force a path.
+
+| Condition | Implementation | tilingKey |
+| --- | --- | --- |
+| `elements < 1,310,720` | fused | 12 |
+| `elements ≥ 1,310,720` | D4NORM sparse | 13 |
+
+Measured applicability: the sparse path is consistently faster than fused when `0.3 ≤ p ≤ 0.7` (p is the fraction of blocks with decision=1 in the adaptive selection) and `1,310,720 ≤ elements < 4,294,967,296`. At `p = 1.0` the sparse path is no longer advantageous. Note that automatic selection only considers the element threshold, so a large shape with `p = 1.0` may still be routed to the sparse path; this is the trade-off of threshold-based selection and should be evaluated against the actual input distribution.
+
+Direct Python calls neither need nor allow a path argument:
+
+```python
+from mindiesd.layers._custom_ops import quant_four_over_six_a5
+
+y, mxscale = quant_four_over_six_a5(
+    x,
+    axis=-1,
+    round_mode="rint",
+    dst_type=40,
+    blocksize=32,
+    scale_alg=2,
+    dst_type_max=4.0,
+)
+```
+
+The interface requires:
+
+- BF16 input, quantization along the tail axis, and a tail-axis length that is a multiple of 32.
+- `scale_alg=2`, `dst_type=40` (FLOAT4_E2M1), `blocksize=32`, and `dst_type_max=4.0`.
+- `round_mode` set to `rint`, `round`, or `floor`.
+- Packed FP4 `y` and E8M0 `mxscale` outputs, both represented as `uint8` at the Torch layer.
+
+`scale_alg` is the quantization-algorithm parameter and should not be confused with `QuantConfig.mxfp4_scale_alg`, which configures MXFP4 weight quantization. FourOverSix model quantization uses `scale_alg=2`; the concrete path is selected internally from the shape.

@@ -295,3 +295,39 @@ FA 没有离线权重约束，因此可以在不同时间步选择任意算法�
 - Q/K/V 输入布局支持 `BNSD` 和 `BSND`。
 - K/V 头数可以少于 Q（GQA, Grouped Query Attention, 分组查询注意力）。`FP8RotateQuantFA` 按 K 的头数向 FIA 传入 `num_key_value_heads`。
 - 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msmodelslim 预先导出，详情请参见 msmodelslim 工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。
+
+## `quant_four_over_six_a5` 的自动选路
+
+`quant_four_over_six_a5` 在 Ascend 950 / arch35 上将原 fused 与 D4NORM 稀疏实现合并为单一算子。量化算法参数固定为 `scale_alg=2`；host tiling 依据输入元素总数 `elements = rows × cols` 自动选择 tilingKey，Python/aclnn 层不再暴露 `impl_mode` 或 `path_mode`，调用方也无法强制指定路径。
+
+| 条件 | 实现 | tilingKey |
+| --- | --- | --- |
+| `elements < 1,310,720` | fused | 12 |
+| `elements ≥ 1,310,720` | D4NORM 稀疏 | 13 |
+
+实测适用区间：当 `0.3 ≤ p ≤ 0.7`（p 为自适应判定中 decision=1 的块比例）且 `1,310,720 ≤ elements < 4,294,967,296` 时，稀疏路径相对 fused 稳定更快；`p = 1.0` 时稀疏路径不再占优。需要注意，自动选路只按元素阈值判定，`p = 1.0` 的大 shape 仍可能被选到稀疏路径，这是阈值选路的取舍，应按实际输入分布评估。
+
+直接调用 Python 接口时无需、也无法指定路径：
+
+```python
+from mindiesd.layers._custom_ops import quant_four_over_six_a5
+
+y, mxscale = quant_four_over_six_a5(
+    x,
+    axis=-1,
+    round_mode="rint",
+    dst_type=40,
+    blocksize=32,
+    scale_alg=2,
+    dst_type_max=4.0,
+)
+```
+
+接口要求：
+
+- 输入为 bf16，量化轴为尾轴，且尾轴长度为 32 的倍数。
+- `scale_alg=2`、`dst_type=40`（FLOAT4_E2M1）、`blocksize=32`、`dst_type_max=4.0`。
+- `round_mode` 为 `rint`、`round` 或 `floor`。
+- 输出为 packed FP4 `y` 和 E8M0 `mxscale`，Torch 层均以 `uint8` 表示。
+
+`scale_alg` 是量化算法参数，不要与 `QuantConfig` 中用于 MXFP4 权重量化的 `mxfp4_scale_alg` 混淆。模型侧 FourOverSix 量化默认使用 `scale_alg=2`，具体路径由算子内部根据 shape 自动选择。

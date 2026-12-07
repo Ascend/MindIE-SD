@@ -260,7 +260,7 @@ static ge::graphStatus CheckShape(
 }
 
 static ge::graphStatus SetCalcMode(const gert::TilingContext *context, QuantFourOverSixA5TilingParam &tilingParam) {
-    // T9b: 仅 46 自适应（scale_alg=2 且 dst_type_max=4.0）→ MODE_THREE。
+    // 46 自适应（scale_alg=2 且 dst_type_max=4.0）→ MODE_THREE；实现变体由 tilingKey 决定。
     // 非自适应 MODE_TWO（dst_type_max 0/6/7）与 MODE_ZERO/ONE 已随清理删除。
     if (tilingParam.scaleAlg == NUM_TWO) {
         tilingParam.calcMode = MODE_THREE;

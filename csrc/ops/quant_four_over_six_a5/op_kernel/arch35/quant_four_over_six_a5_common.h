@@ -83,6 +83,13 @@ constexpr int64_t OUT_ELE_NUM_TWO_BLK_X2 = 2 * OUT_ELE_NUM_TWO_BLK; // 256: DINT
 constexpr int64_t OUT_ELE_NUM_ONE_BLK_FP8 = 32;
 constexpr uint16_t elementAfterReduceDouble_ =
     elementAfterReduce_ * 2; // 16: INTLV_B16 half/suint stride (2×elementAfterReduce_)
+// seTmp_ INTLV_B16 store ignores the mask and writes 2*VL bytes; the iteration stride
+// is only elementAfterReduceDouble_ halves, so the final store can overrun the nominal
+// 2*maxUbBlockNum_*sizeof(half) region by exactly (2*VL - stride) bytes (480B on A5).
+constexpr int64_t SETMP_INTLV_STORE_BYTES_ = 2 * static_cast<int64_t>(platform::GetVRegSize());
+constexpr int64_t SETMP_ITER_STRIDE_BYTES_ =
+    static_cast<int64_t>(elementAfterReduceDouble_) * static_cast<int64_t>(sizeof(half));
+constexpr int64_t SETMP_OVERFLOW_PAD_BYTES_ = SETMP_INTLV_STORE_BYTES_ - SETMP_ITER_STRIDE_BYTES_;
 constexpr uint16_t NAN_CUSTOMIZATION = 0x7f81;
 constexpr uint32_t NAN_CUSTOMIZATION_FP32 = 0x7f810000;
 constexpr uint16_t MAX_EXP_FOR_BF16 = 0x7f80;

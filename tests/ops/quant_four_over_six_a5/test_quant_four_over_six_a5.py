@@ -19,6 +19,10 @@ Dynamic MX quantization (46 adaptive, the only remaining path):
 
 T9b: only the 4/6 adaptive combination remains — dst_type=40 (FLOAT4_E2M1),
 scale_alg=2, dst_type_max=4.0, blocksize=32, tail axis, bf16 input.
+fused and D4NORM sparse are merged into one implementation: host tiling selects
+tilingKey 12 (fused) when elements = rows * cols < 1,310,720 and 13 (sparse)
+otherwise. There is no Python/aclnn path selector, so the tests cover automatic
+selection by running shapes on both sides of the threshold.
 T9c: host-side 46 guards — blocksize==32 (B1), round_mode in {rint, round, floor}
 (B2), 46 attribute combination enforced on plugin/infershape/tiling (B3), axis range
 (B4); negative cases assert clear error messages, floor is a positive round_mode case.
@@ -61,7 +65,7 @@ def _has_mindiesd_op():
         if not is_a5_device():
             return False
 
-        return hasattr(torch.ops, 'mindiesd') and hasattr(torch.ops.mindiesd, 'quant_four_over_six_a5')
+        return hasattr(torch.ops, "mindiesd") and hasattr(torch.ops.mindiesd, "quant_four_over_six_a5")
     except Exception:
         return False
 
@@ -98,7 +102,15 @@ def _expected_scale_shape(shape, axis, blocksize):
     return scale_shape
 
 
-def _run_adaptive(x, axis=-1, dst_type=40, blocksize=32, scale_alg=2, dst_type_max=4.0, round_mode="rint"):
+def _run_adaptive(
+    x,
+    axis=-1,
+    dst_type=40,
+    blocksize=32,
+    scale_alg=2,
+    dst_type_max=4.0,
+    round_mode="rint",
+):
     """Run the operator through the mindiesd python wrapper (46 adaptive path)."""
     from mindiesd.layers._custom_ops import quant_four_over_six_a5
 
@@ -162,7 +174,8 @@ def _assert_bytes_equal(testcase, tensor, raw, label):
 
 @unittest.skipUnless(NPU_AVAILABLE, "Requires an A5 NPU and the mindiesd operator")
 @unittest.skipIf(
-    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
+    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU",
+    "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU.",
 )
 class TestQuantFourOverSixA5NPU(unittest.TestCase):
     """NPU tests: run operator on real hardware."""
@@ -197,7 +210,7 @@ class TestQuantFourOverSixA5NPU(unittest.TestCase):
         self.assertEqual(y.dtype, _dst_type_dtype(40))
 
     def test_default_attrs(self):
-        """T9b: 默认值即 46 组合（scale_alg=2, dst_type_max=4.0, blocksize=32）——不再显式传参。"""
+        """T9b: 默认值即 46 组合（scale_alg=2, dst_type_max=4.0, blocksize=32）。"""
         x = torch.randn(8, 256, dtype=torch.bfloat16).abs() + 0.5
         y, mxscale = _run_adaptive(_to_npu(x))
 
@@ -221,10 +234,40 @@ class TestQuantFourOverSixA5NPU(unittest.TestCase):
         self.assertIn("blocksize", str(ctx.exception).lower())
 
     def test_t9c_scale_alg_1_rejected(self):
-        """T9c/B3: scale_alg=1 必须被拒绝（46 仅 scale_alg=2）。"""
+        """T9c/B3: scale_alg=1 必须被拒绝（46 仅支持 scale_alg=2）。"""
         x = torch.randn(8, 256, dtype=torch.bfloat16).abs() + 0.5
-        with self.assertRaises(RuntimeError) as ctx:
+        with self.assertRaises(ValueError) as ctx:
             _run_adaptive(_to_npu(x), scale_alg=1)
+        self.assertIn("scale_alg", str(ctx.exception).lower())
+
+    def test_t9c_scale_alg_4_rejected(self):
+        """T9c/B3: scale_alg=4 必须被拒绝（46 仅支持 scale_alg=2）。"""
+        x = torch.randn(8, 256, dtype=torch.bfloat16).abs() + 0.5
+        with self.assertRaises(ValueError) as ctx:
+            _run_adaptive(_to_npu(x), scale_alg=4)
+        self.assertIn("scale_alg", str(ctx.exception).lower())
+
+    def test_t9c_scale_alg_3_rejected(self):
+        """公开接口不再接受 scale_alg=3（46 仅保留 scale_alg=2）。"""
+        x = torch.randn(8, 256, dtype=torch.bfloat16).abs() + 0.5
+        with self.assertRaises(ValueError) as ctx:
+            _run_adaptive(_to_npu(x), scale_alg=3)
+        self.assertIn("scale_alg", str(ctx.exception).lower())
+
+    def test_plugin_scale_alg_3_rejected(self):
+        """直接 torch.ops 调用也必须由 Plugin 拒绝旧 scale_alg=3。"""
+        x = _to_npu(torch.randn(8, 256, dtype=torch.bfloat16).abs() + 0.5)
+        op = torch.ops.mindiesd.quant_four_over_six_a5
+        with self.assertRaises(RuntimeError) as ctx:
+            op(
+                x=x,
+                axis=-1,
+                round_mode="rint",
+                dst_type=40,
+                blocksize=32,
+                scale_alg=3,
+                dst_type_max=4.0,
+            )
         self.assertIn("scale_alg", str(ctx.exception).lower())
 
     def test_t9c_round_mode_ceil_rejected(self):
@@ -364,7 +407,14 @@ class TestQuantFourOverSixA5NPU(unittest.TestCase):
         from mindiesd.layers._custom_ops import quant_four_over_six_a5_fake
 
         x = torch.empty(64, 1024, dtype=torch.bfloat16)
-        y, mxscale = quant_four_over_six_a5_fake(x, axis=1, dst_type=40, blocksize=32, scale_alg=2, dst_type_max=4.0)
+        y, mxscale = quant_four_over_six_a5_fake(
+            x,
+            axis=1,
+            dst_type=40,
+            blocksize=32,
+            scale_alg=2,
+            dst_type_max=4.0,
+        )
         self.assertEqual(tuple(y.shape), (64, 512))
         self.assertEqual(y.dtype, _dst_type_dtype(40))
         self.assertEqual(tuple(mxscale.shape), (64, 16, 2))
@@ -408,6 +458,23 @@ class TestQuantFourOverSixA5NPU(unittest.TestCase):
         self.assertEqual(tuple(y.shape), (4, 512))
         self.assertEqual(tuple(mxscale.shape), (4, 8, 2))
 
+    def test_fake_scale_alg_rejected(self):
+        """fake 与真实路径一致，仅接受 scale_alg=2。"""
+        from mindiesd.layers._custom_ops import quant_four_over_six_a5_fake
+
+        x = torch.empty(4, 128, dtype=torch.bfloat16)
+        for scale_alg in (1, 3, 4):
+            with self.subTest(scale_alg=scale_alg), self.assertRaises(ValueError):
+                quant_four_over_six_a5_fake(x, scale_alg=scale_alg)
+
+    def test_fake_impl_mode_not_accepted(self):
+        """fake 与真实路径一致：签名不再包含 impl_mode，传入即 TypeError。"""
+        from mindiesd.layers._custom_ops import quant_four_over_six_a5_fake
+
+        x = torch.empty(4, 128, dtype=torch.bfloat16)
+        with self.assertRaises(TypeError):
+            quant_four_over_six_a5_fake(x, impl_mode=1)
+
 
 # ============================================================================
 # Main
@@ -439,7 +506,10 @@ class TestQuantFourOverSixA5Precision(unittest.TestCase):
         ref_lohi = ref46.ref_46_y(xf64, pack="lohi", round_mode=round_mode)
         ref_hilo = ref46.ref_46_y(xf64, pack="hilo", round_mode=round_mode)
         # mxscale: E8M0 逐字节
-        self.assertTrue(_np.array_equal(mx_npu, ref_mx), "mxscale mismatch: npu=%s ref=%s" % (mx_npu[:8], ref_mx[:8]))
+        self.assertTrue(
+            _np.array_equal(mx_npu, ref_mx),
+            "mxscale mismatch: npu=%s ref=%s" % (mx_npu[:8], ref_mx[:8]),
+        )
         # y: fp4 打包（lohi/hilo 任一 100% 一致即可）
         self.assertTrue(_anypack_match(y_npu, ref_lohi, ref_hilo), "y mismatch (lohi/hilo)")
         return True
@@ -527,15 +597,97 @@ class TestQuantFourOverSixA5Precision(unittest.TestCase):
                 y, mx = _run_adaptive(_to_npu(xt), round_mode=rm)
                 self._run_ref_compare(xf, y.cpu().view(torch.uint8).numpy(), mx.cpu().numpy(), round_mode=rm)
 
-    def test_boundary_precision_512x5120(self):
-        """最大边界 shape（源报告 512×5120）全量 mx+y vs oracle——T10 写回/判据修复的回归守护。
-        oracle 全量（81920 块）python 参考，本用例预计 ~1-2 分钟。
+    def test_auto_small_shape_fused(self):
+        """自动选路：64×1024（65,536 elements < 1,310,720）应走 fused，输出与 oracle 逐字节一致。
+
+        Python 侧无法读取 host tilingKey，故只断言数值正确性，不伪造路径断言。
+        """
+        rows, cols = 64, 1024
+        xb, xf, _ = ref46.build_input(rows, cols, "varied")
+        xt = _bits_to_bf16(xb)
+        y, mx = _run_adaptive(_to_npu(xt))
+        self.assertEqual(tuple(y.shape), (rows, cols // 2))
+        self._run_ref_compare(xf, y.cpu().view(torch.uint8).numpy(), mx.cpu().numpy())
+
+    def test_auto_large_shape_sparse(self):
+        """自动选路：512×5120（2,621,440 elements ≥ 1,310,720）应走 D4NORM sparse，
+        输出与 oracle 逐字节一致。oracle 全量（81920 块）python 参考，预计 ~1-2 分钟。
+
+        Python 侧无法读取 host tilingKey，故只断言数值正确性，不伪造路径断言。
         """
         rows, cols = 512, 5120
         xb, xf, _ = ref46.build_input(rows, cols, "varied")
         xt = _bits_to_bf16(xb)
         y, mx = _run_adaptive(_to_npu(xt))
+        self.assertEqual(tuple(y.shape), (rows, cols // 2))
         self._run_ref_compare(xf, y.cpu().view(torch.uint8).numpy(), mx.cpu().numpy())
+
+    def test_auto_tiling_threshold_boundaries(self):
+        """自动选路阈值边界：elements < 1,310,720 → fused；≥ → sparse。
+
+        255×5120 = 1,305,600（fused）、256×5120 = 1,310,720（sparse）、
+        257×5120 = 1,315,840（sparse）。Python 侧拿不到 tilingKey，仅用 oracle 校验
+        两侧输出均逐字节正确；路径归属由 host UT（test_auto_tiling_key.cpp）直接断言。
+        """
+        exps = [
+            ("fused", 255, 5120),
+            ("sparse", 256, 5120),
+            ("sparse", 257, 5120),
+        ]
+        for expected_path, rows, cols in exps:
+            with self.subTest(expected_path=expected_path, rows=rows, cols=cols):
+                elements = rows * cols
+                xb, xf, _ = ref46.build_input(rows, cols, "varied")
+                xt = _bits_to_bf16(xb)
+                y, mx = _run_adaptive(_to_npu(xt))
+                self.assertEqual(tuple(y.shape), (rows, cols // 2))
+                self._run_ref_compare(xf, y.cpu().view(torch.uint8).numpy(), mx.cpu().numpy())
+                # 记录阈值判定，避免被误读为对 tilingKey 的断言。
+                self.assertTrue(
+                    (expected_path == "fused") == (elements < 1310720),
+                    f"threshold bookkeeping mismatch for {rows}x{cols} = {elements}",
+                )
+
+    def test_repeat_determinism(self):
+        """同一输入重复 100 次，y+mxScale 均须逐字节一致。
+
+        用例覆盖 fused（64×1024、128×2048、8×256）与 sparse（512×5120）两侧，
+        以及三种 round mode。sparse 的 cnt 由 vector 写回、scalar 读取；全零输入
+        覆盖 cnt=0，多核大 shape 用于守住 V_S 同步及其后续稀疏写回路径。
+        """
+        repeat = 100
+        cases = [
+            ("varied", 64, 1024, "rint"),
+            ("uniform", 128, 2048, "round"),
+            ("varied", 512, 5120, "floor"),
+            ("zeros", 8, 256, "rint"),
+        ]
+        for input_mode, rows, cols, round_mode in cases:
+            with self.subTest(
+                input_mode=input_mode,
+                rows=rows,
+                cols=cols,
+                round_mode=round_mode,
+            ):
+                if input_mode == "zeros":
+                    xt = torch.zeros(rows, cols, dtype=torch.bfloat16)
+                else:
+                    xb, _, _ = ref46.build_input(rows, cols, input_mode)
+                    xt = _bits_to_bf16(xb)
+                x_npu = _to_npu(xt)
+                expected_y = None
+                expected_mx = None
+                for iteration in range(repeat):
+                    y, mx = _run_adaptive(x_npu, round_mode=round_mode)
+                    y_bytes = y.cpu().contiguous().view(torch.uint8).numpy().tobytes()
+                    mx_bytes = mx.cpu().contiguous().view(torch.uint8).numpy().tobytes()
+                    if iteration == 0:
+                        expected_y = y_bytes
+                        expected_mx = mx_bytes
+                        continue
+                    label = f"input={input_mode}, shape={rows}x{cols}, round_mode={round_mode}, iteration={iteration}"
+                    self.assertEqual(y_bytes, expected_y, f"non-deterministic y: {label}")
+                    self.assertEqual(mx_bytes, expected_mx, f"non-deterministic mxScale: {label}")
 
     def test_boundary_precision_value_extreme_mix(self):
         """值域极端混合（1e-4 与 1e4 量级同一行）——bf16 判据无溢出位的回归守护。"""
@@ -586,5 +738,5 @@ class TestQuantFourOverSixA5Precision(unittest.TestCase):
         self._run_ref_compare(raw, y.cpu().view(torch.uint8).numpy(), mx.cpu().numpy())
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

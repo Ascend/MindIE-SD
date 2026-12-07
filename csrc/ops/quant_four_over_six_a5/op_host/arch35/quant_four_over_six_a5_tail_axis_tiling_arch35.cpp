@@ -50,6 +50,13 @@ constexpr int64_t BYTES_OF_SCALE_TYPE = 1;
 constexpr int64_t BYTES_OF_INVERSE_SCALE_TYPE = 2;
 constexpr int64_t DB_BUFFER = 2;
 constexpr float LOAD_BALANCE_THRESHOLD = 0.75; // 负载均衡的阈值
+// seTmp_ pad required by the pad-only kernel: DIST_INTLV_B16 store writes 2*VL (2*256B)
+// while the iteration stride is only 32B, so the tail store overruns by 512-32 = 480B.
+constexpr int64_t SETMP_OVERFLOW_PAD_BYTES = 480;
+// fused/sparse 自动选路的元素总数阈值（rows × cols）与对应 tilingKey
+constexpr int64_t AUTO_SWITCH_ELEMENTS_46 = 1310720;
+constexpr int64_t TILING_KEY_TAIL_FUSED = 12;
+constexpr int64_t TILING_KEY_TAIL_SPARSE = 13;
 
 ge::graphStatus QuantFourOverSixA5TailAxisTiling::SetTilingDataForTailAxis() {
     tilingData_.tilingKey = tilingParam_.tilingKey;
@@ -175,9 +182,11 @@ ge::graphStatus QuantFourOverSixA5TailAxisTiling::AutoTiling() {
 }
 
 void QuantFourOverSixA5TailAxisTiling::CalcTilingKeyForTail() {
-    // blockSize == 32 的尾轴专用模板只区分 scaleAlg。
-    // 10/11/12 分别对应 scaleAlg 0/1/2，dtype 由 kernel binary 的模板参数决定。
-    tilingParam_.tilingKey = DIGIT_TEN + tilingParam_.scaleAlg;
+    // fused/sparse 已合并为单一实现：host 依据输入元素总数自动选路。
+    // elements = rows × cols；小于阈值走 fused（tilingKey=12），否则走 D4NORM sparse（13）。
+    // 阈值来自实测：elements < 1,310,720 时 sparse 固定开销占优，fused 更快。
+    const int64_t elements = tilingParam_.rowNum * tilingParam_.colNum;
+    tilingParam_.tilingKey = (elements < AUTO_SWITCH_ELEMENTS_46) ? TILING_KEY_TAIL_FUSED : TILING_KEY_TAIL_SPARSE;
 }
 
 void QuantFourOverSixA5TailAxisTiling::CalcAxisSize(const gert::Shape &xShape) {
@@ -235,6 +244,20 @@ ge::graphStatus QuantFourOverSixA5TailAxisTiling::DoTiling() {
         }
         tilingParam_.maxUbBlockNum = tilingParam_.ubSize / per256Overhead;
         if (isD4adp) {
+            // Fail-fast: the pad-only kernel pads seTmp_ by SETMP_OVERFLOW_PAD_BYTES without
+            // shaving maxUbBlockNum_, so the D4 path requires
+            //   ubSize - maxUbBlockNum*per256Overhead >= SETMP_OVERFLOW_PAD_BYTES.
+            // Tile parameters are not modified here; refuse tiling if the invariant breaks.
+            int64_t ubMargin = tilingParam_.ubSize - tilingParam_.maxUbBlockNum * per256Overhead;
+            if (ubMargin < SETMP_OVERFLOW_PAD_BYTES) {
+                OP_LOGE(context_->GetNodeName(),
+                    "[D4adp][UB-FAIL] seTmp pad=%ld B exceeds UB margin=%ld B | ubSize=%ld B | "
+                    "per256Overhead=%ld B | maxUbBlockNum_1x256=%ld | maxUbBlockNum_1x32=%ld. "
+                    "Refusing tiling; tile params unchanged.",
+                    SETMP_OVERFLOW_PAD_BYTES, ubMargin, tilingParam_.ubSize, per256Overhead, tilingParam_.maxUbBlockNum,
+                    tilingParam_.maxUbBlockNum * DIGIT_EIGHT);
+                return ge::GRAPH_FAILED;
+            }
             OP_LOGI(context_->GetNodeName(),
                 "[D4adp] dst_type_max=4.0 adaptive path ENABLED | ubSize=%ld B | per256Overhead=%ld B | "
                 "maxUbBlockNum_1x256=%ld | maxUbBlockNum_1x32=%ld | "

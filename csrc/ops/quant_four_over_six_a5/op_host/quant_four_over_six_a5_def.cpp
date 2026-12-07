@@ -31,7 +31,8 @@
 namespace ops {
 static constexpr int32_t DEFAULT_BLOCK_SIZE = 32;
 static constexpr int32_t DEFAULT_DST_TYPE = 40;
-// T9b: 仅保留 46 自适应路径——默认值按 46 语义（scale_alg=2, dst_type_max=4.0）
+// T9b: 46 自适应算法固定 scale_alg=2；fused/sparse 已合并为单一实现，由 host tiling
+// 按输入元素总数自动选路，不再暴露路径参数。
 static constexpr int32_t DEFAULT_SCALE_ALG = 2;
 static constexpr float DEFAULT_DST_TYPE_MAX = 4.0;
 static constexpr uint32_t ATTR_VERSION = 2;
@@ -62,7 +63,6 @@ class QuantFourOverSixA5 : public OpDef {
         this->Attr("blocksize").AttrType(OPTIONAL).Int(DEFAULT_BLOCK_SIZE);
         this->Attr("scale_alg").AttrType(OPTIONAL).Int(DEFAULT_SCALE_ALG);
         this->Attr("dst_type_max").AttrType(OPTIONAL).Version(ATTR_VERSION).Float(DEFAULT_DST_TYPE_MAX);
-
         OpAICoreConfig aicoreConfig;
         aicoreConfig.DynamicCompileStaticFlag(true)
             .DynamicFormatFlag(false)

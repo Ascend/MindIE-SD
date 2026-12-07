@@ -36,6 +36,12 @@
 namespace QuantFourOverSixA5 {
 using namespace AscendC;
 
+constexpr uint32_t SPARSE_MAXBLK = 1024;
+constexpr uint32_t ST_TAB_OFF = 0;
+constexpr uint32_t ST_TAB_LEN = SPARSE_MAXBLK + 128;
+constexpr uint32_t ST_FLAG_OFF = ST_TAB_LEN;
+constexpr uint32_t SPARSE_STATIC_TAB_LEN = ST_FLAG_OFF + 16;
+
 template <typename T, typename U, int64_t SCALE_ALG> class QuantFourOverSixA5TailAxis {
   public:
     __aicore__ inline QuantFourOverSixA5TailAxis() {}
@@ -104,6 +110,37 @@ template <typename T, typename U, int64_t SCALE_ALG> class QuantFourOverSixA5Tai
     __aicore__ inline void SelectY46(__ubuf__ uint16_t *maskAddr, __ubuf__ uint16_t *y46Addr,
         __ubuf__ uint16_t *yOutAddr, uint16_t LoopNum2VF, uint32_t totalScaleInUB);
 
+    // scale_alg=3: D4NORM sparse path, kept separate from the original fused path.
+    __aicore__ inline void ComputeAdaptive46Sparse(const LocalTensor<T> &xLocal,
+        const LocalTensor<uint16_t> &maxExpLocal, __ubuf__ uint16_t *mxScaleLocalAddr, __ubuf__ int8_t *yLocalAddr,
+        uint16_t LoopNum2VF, uint16_t LoopNum1VF, uint32_t totalScaleInUB);
+    __aicore__ inline void ComputeScaleDdr46Sparse(__ubuf__ uint16_t *maxExpAddr, __ubuf__ uint16_t *mxScaleOut,
+        __ubuf__ uint16_t *recip6Out, __ubuf__ uint16_t *recip4Out, uint16_t LoopNum1VF, uint32_t totalScaleInUB,
+        __ubuf__ uint32_t *cntSlotOut, __ubuf__ uint16_t *tabOut);
+    template <RoundMode roundMode>
+    __aicore__ inline void DenseDefaultY46(__ubuf__ bfloat16_t *xLocalAddr, __ubuf__ uint16_t *recip6Addr,
+        __ubuf__ int8_t *yLocalAddr, uint16_t LoopNum2VF);
+    template <RoundMode toBf16RoundMode, RoundMode roundMode>
+    __aicore__ inline void ComputeSparseRound46(Reg::RegTensor<uint16_t> &xA, Reg::RegTensor<uint16_t> &xB,
+        Reg::RegTensor<uint16_t> &recip6B, Reg::RegTensor<uint16_t> &recip4B, __ubuf__ uint16_t *y46Addr,
+        __ubuf__ half *seTmpAddr, uint16_t i, Reg::MaskReg pregAll16);
+    template <RoundMode toBf16RoundMode, RoundMode roundMode>
+    __aicore__ inline void FusedSparsePassV2(__ubuf__ T *xLocalAddr, __ubuf__ uint16_t *recip6Dense,
+        __ubuf__ uint16_t *recip4Dense, __ubuf__ uint16_t *tabAddr, uint32_t cnt, __ubuf__ uint16_t *y46Addr,
+        __ubuf__ half *seTmpAddr);
+    __aicore__ inline void ComputeScaleWriteback46(Reg::RegTensor<uint16_t> &recip6w, Reg::RegTensor<uint16_t> &recip4w,
+        Reg::RegTensor<half> &ss6h, Reg::RegTensor<half> &ss4h, Reg::RegTensor<uint16_t> &c7f00,
+        Reg::RegTensor<uint16_t> &oneReg, Reg::RegTensor<uint16_t> &zeroReg, Reg::RegTensor<uint16_t> &s4All,
+        __ubuf__ uint16_t *&winPtr, Reg::MaskReg &winM16, Reg::MaskReg mAll16);
+    __aicore__ inline void WritebackScaleSparse46(__ubuf__ uint8_t *mxScaleU8Addr, __ubuf__ uint16_t *tabAddr,
+        __ubuf__ uint16_t *winTabAddr, __ubuf__ uint16_t *recip6Dense, __ubuf__ uint16_t *recip4Dense,
+        __ubuf__ half *seTmpAddr, uint32_t cnt);
+    __aicore__ inline void ComputeSparseYAddress46(Reg::RegTensor<uint16_t> &tabW, Reg::RegTensor<uint16_t> &winW,
+        Reg::RegTensor<uint16_t> &slot8, Reg::RegTensor<uint16_t> &pos8, Reg::RegTensor<uint16_t> &isB,
+        Reg::RegTensor<uint16_t> &zeroReg, Reg::RegTensor<uint16_t> &yOff, Reg::MaskReg &winY, Reg::MaskReg mAll16);
+    __aicore__ inline void WritebackYSparse46(__ubuf__ int8_t *yLocalAddr, __ubuf__ uint16_t *tabAddr,
+        __ubuf__ uint16_t *winTabAddr, __ubuf__ uint16_t *y46Addr, uint32_t cnt);
+
   private:
     TPipe pipe_;
     TQue<QuePosition::VECIN, DB_BUFFER> inQueue_;
@@ -125,6 +162,8 @@ template <typename T, typename U, int64_t SCALE_ALG> class QuantFourOverSixA5Tai
     TBuf<QuePosition::VECCALC> scale46Buf_; // D4 only: scale6∥scale4 (INTLV_B16)
     TBuf<QuePosition::VECCALC> seTmp_; // D4 only: ss6∥ss4 half (INTLV_B16)
     TBuf<QuePosition::VECCALC> y46Buf_; // D4 only: y6|y4, 2FP4/uint16, 64B/block
+    TBuf<QuePosition::VECCALC> sparseTabBuf_; // sparse tab/cnt
+    TBuf<QuePosition::VECCALC> winScaleBuf_; // sparse winner table
     int64_t roundMode_ = 0;
     int64_t blockSize_ = 0;
     int64_t totalCoreNum_ = 0;
@@ -175,11 +214,26 @@ __aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::Init(
 #endif
     ParseTilingData(tilingData); // 获取TilingData数据
 
+    // Sparse uses the verified tile size and fixed-size lookup tables.
+    if constexpr (SCALE_ALG == 3) {
+        if (dstTypeMax_ == DIGIT_FOUR_FLOAT && maxUbBlockNum_ > SPARSE_MAXBLK) {
+            maxUbBlockNum_ = SPARSE_MAXBLK;
+        }
+    }
+
     GetGmParams(); // 计算核间GM地址偏移
 
     GetUbParams(); // 计算核内切分参数
 
     int64_t queueDepth = DB_BUFFER;
+    // Allocate sparse-only buffers before the shared queues to keep their UB addresses low.
+    if constexpr (SCALE_ALG == 3) {
+        if (dstTypeMax_ == DIGIT_FOUR_FLOAT) {
+            pipe_.InitBuffer(y46Buf_, 2 * maxUbBlockNum_ * blockSize_ * sizeof(uint8_t));
+            pipe_.InitBuffer(sparseTabBuf_, SPARSE_STATIC_TAB_LEN * sizeof(uint16_t) + 32);
+            pipe_.InitBuffer(winScaleBuf_, (SPARSE_MAXBLK + 128) * sizeof(uint16_t));
+        }
+    }
     pipe_.InitBuffer(inQueue_, queueDepth, maxUbBlockNum_ * blockSize_ * sizeof(T));
     pipe_.InitBuffer(outQueue_, queueDepth, maxUbBlockNum_ * blockSize_ * sizeof(uint8_t) / DIGIT_TWO);
     pipe_.InitBuffer(mxScaleQueue_, queueDepth, maxUbBlockNum_ * sizeof(uint8_t));
@@ -189,9 +243,15 @@ __aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::Init(
     // (其他入参 6/7 不启用这些 buffer; tiling 也仅 dstTypeMax==4 时计入 UB 开销)
     if (dstTypeMax_ == DIGIT_FOUR_FLOAT) {
         pipe_.InitBuffer(recip4Buf_, maxUbBlockNum_ * sizeof(uint16_t)); // recip4
-        pipe_.InitBuffer(scale46Buf_, 2 * maxUbBlockNum_ * sizeof(uint16_t)); // scale6∥scale4
-        pipe_.InitBuffer(seTmp_, 2 * maxUbBlockNum_ * sizeof(half)); // ss6∥ss4
-        pipe_.InitBuffer(y46Buf_, 2 * maxUbBlockNum_ * blockSize_ * sizeof(uint8_t)); // y6|y4, 64B/block
+        if constexpr (SCALE_ALG != 3) {
+            pipe_.InitBuffer(scale46Buf_, 2 * maxUbBlockNum_ * sizeof(uint16_t)); // scale6∥scale4
+        }
+        // +SETMP_OVERFLOW_PAD_BYTES_: DIST_INTLV_B16 ignores mask and writes 2*VL, the tail
+        // iteration overruns the nominal region by this fixed amount (UB budget reserved in Init).
+        pipe_.InitBuffer(seTmp_, 2 * maxUbBlockNum_ * sizeof(half) + SETMP_OVERFLOW_PAD_BYTES_); // ss6∥ss4 + pad
+        if constexpr (SCALE_ALG != 3) {
+            pipe_.InitBuffer(y46Buf_, 2 * maxUbBlockNum_ * blockSize_ * sizeof(uint8_t)); // y6|y4, 64B/block
+        }
     }
 
     xGm_.SetGlobalBuffer((__gm__ T *)x + xGmOffset_);
@@ -1339,12 +1399,18 @@ __aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::Compute(
             ComputeData<RoundMode::CAST_FLOOR, RoundMode::CAST_FLOOR>(
                 xLocalAddr, recipScaleLocalAddr, yLocalAddr, LoopNum2VF);
         }
-    } else if constexpr (ops::IsSame<U, fp4x2_e2m1_t>::value && SCALE_ALG == DIGIT_TWO) {
+    } else if constexpr (ops::IsSame<U, fp4x2_e2m1_t>::value && (SCALE_ALG == DIGIT_TWO || SCALE_ALG == 3)) {
         if (dstTypeMax_ == DIGIT_FOUR_FLOAT) {
             // dst_type_max=4 重载为 per-block 4/6 自适应：对每个 block 同时计算
             // D=6 (scale_6=2^floor(log2(M/6))) 与 D=4 (scale_4=2^floor(log2(M/4))) 两种量化，
             // 按 Σe²(x-dequant) 选误差小者输出(非方差)。详见 ComputeAdaptive46。
-            ComputeAdaptive46(xLocal, maxExpLocal, scaleLocalAddr, yLocalAddr, LoopNum2VF, LoopNum1VF, totalBlockNum);
+            if constexpr (SCALE_ALG == 3) {
+                ComputeAdaptive46Sparse(
+                    xLocal, maxExpLocal, scaleLocalAddr, yLocalAddr, LoopNum2VF, LoopNum1VF, totalBlockNum);
+            } else {
+                ComputeAdaptive46(
+                    xLocal, maxExpLocal, scaleLocalAddr, yLocalAddr, LoopNum2VF, LoopNum1VF, totalBlockNum);
+            }
             xLocalAddr = reinterpret_cast<__ubuf__ T *>(xLocal.GetPhyAddr());
             scaleLocalAddr = reinterpret_cast<__ubuf__ uint16_t *>(scaleLocal.GetPhyAddr());
             // fusion path: y already written by SelectY46 inside ComputeAdaptive46
@@ -1463,6 +1529,499 @@ __aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::ComputeFP4Fr
     Reg::MaskAnd(zeroMask, specialMask, zeroMask, pregAll32);
     Reg::MaskOr(zeroMask, negInfMask, zeroMask, pregAll32);
     Reg::Select<int32_t>((Reg::RegTensor<int32_t> &)Reg, negZero, (Reg::RegTensor<int32_t> &)Reg, zeroMask);
+}
+
+// ===== D4NORM sparse implementation =====
+
+template <typename T, typename U, int64_t SCALE_ALG>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::ComputeScaleDdr46Sparse(
+    __ubuf__ uint16_t *maxExpAddr, __ubuf__ uint16_t *mxScaleOut, __ubuf__ uint16_t *recip6Out,
+    __ubuf__ uint16_t *recip4Out, uint16_t LoopNum1VF, uint32_t totalScaleInUB, __ubuf__ uint32_t *cntSlotOut,
+    __ubuf__ uint16_t *tabOut) {
+    __VEC_SCOPE__ {
+        Reg::RegTensor<uint16_t> vdMaxExp, vdMaxExpOnly, vdMaxExpAdd, sharedExp, scaleValue, halfScale;
+        Reg::RegTensor<uint16_t> mantReg, decVal, shiftedDec, halfScale4;
+        Reg::RegTensor<uint16_t> expMask;
+        Reg::Duplicate(expMask, MAX_EXP_FOR_BF16);
+        Reg::RegTensor<uint16_t> addVal6;
+        Reg::Duplicate(addVal6, ADD_VALUE_FOR_BF16_D6_ROUND);
+        Reg::RegTensor<uint16_t> subOff6;
+        Reg::Duplicate(subOff6, SUB_OFFSET_FOR_D6_ROUND);
+        Reg::RegTensor<uint16_t> maxExpVal;
+        Reg::Duplicate(maxExpVal, FP4_E2M1_BF16_MAX_EXP);
+        Reg::RegTensor<uint16_t> scaleBias;
+        Reg::Duplicate(scaleBias, EXP_BF16_BIAS);
+        Reg::RegTensor<uint16_t> fp8NanReg;
+        Reg::Duplicate(fp8NanReg, MAX_EXP_FOR_FP8);
+        Reg::RegTensor<uint16_t> zeroReg;
+        Reg::Duplicate(zeroReg, 0);
+        Reg::RegTensor<uint16_t> oneReg;
+        Reg::Duplicate(oneReg, static_cast<uint16_t>(1));
+        Reg::RegTensor<uint16_t> nanReg;
+        Reg::Duplicate(nanReg, NAN_CUSTOMIZATION);
+        Reg::RegTensor<uint16_t> specialExp;
+        Reg::Duplicate(specialExp, SPECIAL_EXP_THRESHOLD);
+        Reg::RegTensor<uint16_t> mantMask;
+        Reg::Duplicate(mantMask, static_cast<uint16_t>(0x007f));
+        Reg::MaskReg cmpResult, zeroMask, invalidDataMask, specialDataMask, preMaskScale;
+        Reg::MaskReg decLt8, decGe54, decision;
+        // [sparse_port Step1] cnt 链: ReduceSum(decVal) 直接累计，循环末一次 Pack 回 u16
+        Reg::UnalignReg uregCnt;
+        Reg::UnalignReg uregTab; // [Step2] tab AR 追加链
+        Reg::RegTensor<uint16_t> cntReg16;
+        Reg::RegTensor<uint32_t> cntReg32;
+        Reg::RegTensor<uint16_t> arangeReg, srcBlk, srcOff, offSq; // [Step2] tab 写
+        Reg::MaskReg decisionReal;
+        Reg::MaskReg mAll16 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
+        Reg::Duplicate(cntReg16, static_cast<uint16_t>(0), mAll16); // Per-lane decision accumulation
+        Reg::ClearSpr<SpecialPurposeReg::AR>(); // StoreUnAlign AR 链清零
+        Reg::Arange((Reg::RegTensor<int16_t> &)arangeReg, static_cast<int16_t>(0)); // [Step2] arange[l]=l
+        Reg::ShiftLefts(srcBlk, arangeReg, static_cast<int16_t>(6), mAll16);
+
+        for (uint16_t i = 0; i < LoopNum1VF; i++) {
+            preMaskScale = Reg::UpdateMask<uint16_t>(totalScaleInUB);
+            // ---- 公共: maxExp + 指数掩码 + Inf/NaN + invalid + 尾数 ----
+            Reg::LoadAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE>(vdMaxExp, maxExpAddr, vfLen16);
+            Reg::And(vdMaxExpOnly, vdMaxExp, expMask, preMaskScale);
+            Reg::Compare<uint16_t, CMPMODE::NE>(cmpResult, vdMaxExpOnly, expMask, preMaskScale);
+            Reg::Compare<uint16_t, CMPMODE::LT>(invalidDataMask, vdMaxExpOnly, maxExpVal, preMaskScale);
+            Reg::And(mantReg, vdMaxExp, mantMask, preMaskScale); // m = BF16 尾数(bits 0-6)
+
+            // ---- D6 完整流水线(addValue 0x78 / subOffset 0x180) ----
+            Reg::Add(vdMaxExpAdd, vdMaxExp, addVal6, preMaskScale); // 尾数进位(round)
+            Reg::And(vdMaxExpAdd, vdMaxExpAdd, expMask, preMaskScale);
+            Reg::Select<uint16_t>(vdMaxExpAdd, subOff6, vdMaxExpAdd, invalidDataMask); // clamp
+            Reg::Sub(sharedExp, vdMaxExpAdd, subOff6, preMaskScale);
+            Reg::ShiftRights(scaleValue, sharedExp, SHR_NUM_FOR_BF16, preMaskScale);
+            Reg::Select<uint16_t>(scaleValue, scaleValue, fp8NanReg, cmpResult); // Inf/NaN → 0xff
+            Reg::Compare<uint16_t, CMPMODE::NE>(zeroMask, sharedExp, zeroReg, preMaskScale);
+            Reg::Compare<uint16_t, CMPMODE::EQ>(specialDataMask, sharedExp, scaleBias, preMaskScale);
+            Reg::Sub(halfScale, scaleBias, sharedExp, preMaskScale); // recip6 = 0x7f00 - sharedExp
+            Reg::Select<uint16_t>(halfScale, halfScale, nanReg, cmpResult);
+            Reg::Select<uint16_t>(halfScale, halfScale, zeroReg, zeroMask);
+            Reg::Select<uint16_t>(halfScale, specialExp, halfScale, specialDataMask);
+            Reg::StoreAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM>(
+                recip6Out, halfScale, vfLen16, preMaskScale);
+
+            // ---- 1-bit 决策: decision = (m<8) OR (m≥54); 边界(invalid/cmp)强制 0 ----
+            Reg::CompareScalar<uint16_t, CMPMODE::LT>(decLt8, mantReg, MANT_THR_D6_CARRY, preMaskScale); // m<8
+            Reg::CompareScalar<uint16_t, CMPMODE::GE>(decGe54, mantReg, MANT_THR_D4_CARRY, preMaskScale); // m≥54
+            Reg::MaskOr(decision, decLt8, decGe54, preMaskScale); // decision = m<8 OR m≥54
+            Reg::Select<uint16_t>(decVal, oneReg, zeroReg, decision); // 物化 0/1
+            Reg::Select<uint16_t>(decVal, zeroReg, decVal, invalidDataMask); // invalid → 0
+            Reg::Select<uint16_t>(decVal, decVal, zeroReg,
+                cmpResult); // cmpResult TRUE=normal→保留decVal, FALSE=Inf/NaN→0(原 zeroReg,decVal 参数反, 误清 normal decVal)
+            Reg::ShiftLefts(shiftedDec, decVal, SHR_NUM_FOR_BF16, preMaskScale); // = decision<<7 (0/0x80)
+
+            // [ReduceSum-cnt] 每 128 块直接求 decision==1 数量，u16 源归约到 u32
+            Reg::MaskAnd(decisionReal, decision, preMaskScale, mAll16);
+            Reg::Add(cntReg16, cntReg16, decVal, mAll16); // ISOLATED ROOT-CAUSE EXPERIMENT ONLY
+
+            // recip4 = recip6 − shiftedDec
+            Reg::StoreAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_PACK_B16>(
+                mxScaleOut, scaleValue, vfLen32, preMaskScale);
+            Reg::Sub(halfScale4, halfScale, shiftedDec, preMaskScale);
+            Reg::StoreAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM>(
+                recip4Out, halfScale4, vfLen16, preMaskScale);
+
+            // [sparse_port Step2] tab[s] = 第 s 个选中块的 x 字节偏移 (blk*64), Squeeze+AR 追加
+            Reg::Adds(srcOff, srcBlk, static_cast<uint16_t>(i * vfLen16 * 64), preMaskScale);
+            Reg::Squeeze<uint16_t, Reg::GatherMaskMode::STORE_REG>(offSq, srcOff, decisionReal);
+            Reg::StoreUnAlign<uint16_t>(tabOut, offSq, uregTab);
+        }
+        // [sparse_port Step2] tab AR 链收尾 (冲刷尾部残留)
+        Reg::StoreUnAlignPost(tabOut, uregTab);
+        // Reduce once after all per-lane accumulation; the flag slot stores one u32 count.
+        Reg::ReduceSum<uint32_t, uint16_t>(cntReg32, cntReg16, mAll16);
+        Reg::StoreUnAlign<uint32_t>(cntSlotOut, cntReg32, uregCnt, 1);
+        Reg::StoreUnAlignPost(cntSlotOut, uregCnt, 0);
+    }
+    return;
+}
+
+// [sparse_port Step3] DenseDefaultY46: 全块先按 D6 写 y
+
+template <typename T, typename U, int64_t SCALE_ALG>
+template <RoundMode roundMode>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::DenseDefaultY46(
+    __ubuf__ bfloat16_t *xLocalAddr, __ubuf__ uint16_t *recip6Addr, __ubuf__ int8_t *yLocalAddr, uint16_t LoopNum2VF) {
+    __VEC_SCOPE__ {
+        Reg::RegTensor<T> vx0, vx1, v0bf, v1bf;
+        Reg::RegTensor<uint16_t> recip6;
+        Reg::RegTensor<U> yFP4_0, yFP4_1;
+        Reg::MaskReg pregAll16 = Reg::CreateMask<T>();
+        static constexpr Reg::CastTrait castTraitU = {
+            Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN, Reg::MaskMergeMode::ZEROING, roundMode};
+        for (uint16_t i = 0; i < LoopNum2VF; i++) {
+            Reg::LoadAlign<T, Reg::PostLiteral::POST_MODE_UPDATE, Reg::LoadDist::DIST_DINTLV_B16>(
+                vx0, vx1, xLocalAddr, vfLen16Double);
+            Reg::LoadAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::LoadDist::DIST_E2B_B16>(
+                recip6, recip6Addr, elementAfterReduce_);
+            Reg::Mul(v0bf, vx0, (Reg::RegTensor<T> &)recip6, pregAll16);
+            Reg::Mul(v1bf, vx1, (Reg::RegTensor<T> &)recip6, pregAll16);
+            Reg::Interleave(v0bf, v1bf, v0bf, v1bf);
+            Reg::Cast<U, bfloat16_t, castTraitU>(yFP4_0, v0bf, pregAll16);
+            Reg::Cast<U, bfloat16_t, castTraitU>(yFP4_1, v1bf, pregAll16);
+            // 固定偏移 i*128B (每迭代 8 块 = 128B FP4); POST 横扫会踩邻 buffer
+            __ubuf__ int8_t *yCurD = yLocalAddr + static_cast<uint32_t>(i) * 128;
+            Reg::StoreAlign<int8_t, Reg::StoreDist::DIST_PACK4_B32>(yCurD, (Reg::RegTensor<int8_t> &)yFP4_0, pregAll16);
+            Reg::StoreAlign<int8_t, Reg::StoreDist::DIST_PACK4_B32>(
+                yCurD + 64, (Reg::RegTensor<int8_t> &)yFP4_1, pregAll16);
+        }
+    }
+    return;
+}
+
+// ================= FusedSparsePassV2: 寄存器融合稀疏 pass (纯计算段) =================
+template <typename T, typename U, int64_t SCALE_ALG>
+template <RoundMode toBf16RoundMode, RoundMode roundMode>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::ComputeSparseRound46(Reg::RegTensor<uint16_t> &xA,
+    Reg::RegTensor<uint16_t> &xB, Reg::RegTensor<uint16_t> &recip6B, Reg::RegTensor<uint16_t> &recip4B,
+    __ubuf__ uint16_t *y46Addr, __ubuf__ half *seTmpAddr, uint16_t i, Reg::MaskReg pregAll16) {
+    __VEC_SCOPE__ {
+        static constexpr Reg::CastTrait castTraitU = {
+            Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN, Reg::MaskMergeMode::ZEROING, roundMode};
+        static constexpr Reg::CastTrait castTraitbf162half = {
+            Reg::RegLayout::UNKNOWN, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
+        Reg::RegTensor<T> vA, vB, eA, eB, qgA, qgB;
+        Reg::RegTensor<U> qUA6, qUB6, qUA4, qUB4;
+        Reg::RegTensor<half> eAh, eBh, cH, ss6h, ss4h;
+        Reg::MaskReg preMaskHalf;
+        uint32_t elemAfterReduce = elementAfterReduce_;
+
+        // ④ 候选 D6
+        Reg::Mul(vA, (Reg::RegTensor<T> &)xA, (Reg::RegTensor<T> &)recip6B, pregAll16);
+        Reg::Mul(vB, (Reg::RegTensor<T> &)xB, (Reg::RegTensor<T> &)recip6B, pregAll16);
+        Reg::Cast<U, T, castTraitU>(qUA6, vA, pregAll16);
+        Reg::Cast<U, T, castTraitU>(qUB6, vB, pregAll16);
+        Reg::Cast<T, U, castTraitU>(qgA, qUA6, pregAll16);
+        Reg::Cast<T, U, castTraitU>(qgB, qUB6, pregAll16);
+        Reg::Sub(eA, vA, qgA, pregAll16);
+        Reg::Sub(eB, vB, qgB, pregAll16);
+        Reg::Cast<half, T, castTraitbf162half>(eAh, eA, pregAll16);
+        Reg::Cast<half, T, castTraitbf162half>(eBh, eB, pregAll16);
+        Reg::Mul(cH, eAh, eAh, pregAll16);
+        Reg::MulAddDst(cH, eBh, eBh, pregAll16);
+        Reg::ReduceSumWithDataBlock<half>(ss6h, cH, pregAll16);
+        // ⑤ 候选 D4 (同构)
+        Reg::Mul(vA, (Reg::RegTensor<T> &)xA, (Reg::RegTensor<T> &)recip4B, pregAll16);
+        Reg::Mul(vB, (Reg::RegTensor<T> &)xB, (Reg::RegTensor<T> &)recip4B, pregAll16);
+        Reg::Cast<U, T, castTraitU>(qUA4, vA, pregAll16);
+        Reg::Cast<U, T, castTraitU>(qUB4, vB, pregAll16);
+        Reg::Cast<T, U, castTraitU>(qgA, qUA4, pregAll16);
+        Reg::Cast<T, U, castTraitU>(qgB, qUB4, pregAll16);
+        Reg::Sub(eA, vA, qgA, pregAll16);
+        Reg::Sub(eB, vB, qgB, pregAll16);
+        Reg::Cast<half, T, castTraitbf162half>(eAh, eA, pregAll16);
+        Reg::Cast<half, T, castTraitbf162half>(eBh, eB, pregAll16);
+        Reg::Mul(cH, eAh, eAh, pregAll16);
+        Reg::MulAddDst(cH, eBh, eBh, pregAll16);
+        Reg::ReduceSumWithDataBlock<half>(ss4h, cH, pregAll16);
+        preMaskHalf = Reg::UpdateMask<uint16_t>(elemAfterReduce);
+        Reg::StoreAlign<half, Reg::StoreDist::DIST_INTLV_B16>(
+            seTmpAddr + static_cast<uint32_t>(i) * elementAfterReduceDouble_, ss6h, ss4h, preMaskHalf);
+        // D4 qU 按 u16 视图 DeInterleave: qUA4=[A0..A63,B0..B63]，qUB4 为奇 lane 输出。
+        Reg::DeInterleave((Reg::RegTensor<uint16_t> &)qUA4, (Reg::RegTensor<uint16_t> &)qUB4,
+            (Reg::RegTensor<uint16_t> &)qUA4, (Reg::RegTensor<uint16_t> &)qUB4);
+        Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(
+            y46Addr + static_cast<uint32_t>(i) * 128, (Reg::RegTensor<uint16_t> &)qUA4, pregAll16);
+    }
+}
+
+template <typename T, typename U, int64_t SCALE_ALG>
+template <RoundMode toBf16RoundMode, RoundMode roundMode>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::FusedSparsePassV2(__ubuf__ T *xLocalAddr,
+    __ubuf__ uint16_t *recip6Dense, __ubuf__ uint16_t *recip4Dense, __ubuf__ uint16_t *tabAddr, uint32_t cnt,
+    __ubuf__ uint16_t *y46Addr, __ubuf__ half *seTmpAddr) {
+    __ubuf__ uint16_t *xU16 = reinterpret_cast<__ubuf__ uint16_t *>(xLocalAddr);
+    __VEC_SCOPE__ {
+        Reg::MaskReg mAll16 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
+        Reg::MaskReg mAll32 = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+        Reg::MaskReg pregAll16 = Reg::CreateMask<T>();
+        Reg::RegTensor<uint32_t> cAlign32;
+        Reg::Duplicate(cAlign32, static_cast<uint32_t>(0xFFFFFFC0u)); // Tail-only GatherB index guard
+
+        // tab 流式读 setup
+        Reg::UnalignRegForLoad uregL;
+        Reg::LoadUnAlignPre<uint16_t>(uregL, tabAddr);
+        __ubuf__ uint16_t *tabPtr = tabAddr;
+        __ubuf__ uint16_t *tabPtr2 = tabAddr;
+
+        Reg::RegTensor<uint16_t> idx16, idxB16, blkIdxB, recip6B, recip4B;
+        Reg::RegTensor<uint32_t> idxE32;
+        Reg::RegTensor<uint16_t> xA, xB;
+        uint16_t full = static_cast<uint16_t>(cnt / 8);
+        for (uint16_t i = 0; i < full; i++) {
+            // 索引: LoadUnAlign 流式读 8 个 u16 tab 偏移
+            Reg::LoadUnAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE>(idx16, uregL, tabPtr, 8);
+            Reg::UnPack<uint32_t, uint16_t, Reg::HighLowPart::LOWEST>(idxE32, idx16);
+            // x: GatherB 直取前后 32B 两半到寄存器
+            Reg::GatherB<uint16_t>(xA, xU16, idxE32, mAll32);
+            Reg::GatherB<uint16_t>(xB, xU16 + 16, idxE32, mAll32);
+            Reg::LoadAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::LoadDist::DIST_E2B_B16>(
+                idxB16, tabPtr2, 8);
+            Reg::ShiftRights(blkIdxB, idxB16, static_cast<int16_t>(6), mAll16);
+            Reg::Gather<uint16_t>(recip6B, recip6Dense, blkIdxB, mAll16);
+            Reg::Gather<uint16_t>(recip4B, recip4Dense, blkIdxB, mAll16);
+            ComputeSparseRound46<toBf16RoundMode, roundMode>(
+                xA, xB, recip6B, recip4B, y46Addr, seTmpAddr, i, pregAll16);
+        }
+
+        uint16_t numRounds = static_cast<uint16_t>((cnt + 7) / 8);
+        for (uint16_t i = full; i < numRounds; i++) {
+            // 索引: LoadUnAlign 流式读 8 个 u16 tab 偏移
+            Reg::LoadUnAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE>(idx16, uregL, tabPtr, 8);
+            Reg::UnPack<uint32_t, uint16_t, Reg::HighLowPart::LOWEST>(idxE32, idx16);
+            Reg::And(idxE32, idxE32, cAlign32, mAll32); // 64B 对齐钳位 (垃圾槽防 trap)
+            // x: GatherB 直取前后 32B 两半到寄存器
+            Reg::GatherB<uint16_t>(xA, xU16, idxE32, mAll32);
+            Reg::GatherB<uint16_t>(xB, xU16 + 16, idxE32, mAll32);
+            Reg::LoadAlign<uint16_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::LoadDist::DIST_E2B_B16>(
+                idxB16, tabPtr2, 8);
+            Reg::ShiftRights(blkIdxB, idxB16, static_cast<int16_t>(6), mAll16);
+            Reg::Gather<uint16_t>(recip6B, recip6Dense, blkIdxB, mAll16);
+            Reg::Gather<uint16_t>(recip4B, recip4Dense, blkIdxB, mAll16);
+            ComputeSparseRound46<toBf16RoundMode, roundMode>(
+                xA, xB, recip6B, recip4B, y46Addr, seTmpAddr, i, pregAll16);
+        }
+    }
+    return;
+}
+
+template <typename T, typename U, int64_t SCALE_ALG>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::ComputeScaleWriteback46(
+    Reg::RegTensor<uint16_t> &recip6w, Reg::RegTensor<uint16_t> &recip4w, Reg::RegTensor<half> &ss6h,
+    Reg::RegTensor<half> &ss4h, Reg::RegTensor<uint16_t> &c7f00, Reg::RegTensor<uint16_t> &oneReg,
+    Reg::RegTensor<uint16_t> &zeroReg, Reg::RegTensor<uint16_t> &s4All, __ubuf__ uint16_t *&winPtr,
+    Reg::MaskReg &winM16, Reg::MaskReg mAll16) {
+    __VEC_SCOPE__ {
+        Reg::RegTensor<uint16_t> diff, diffL, maskBits;
+        Reg::Sub(s4All, c7f00, recip4w, mAll16);
+        Reg::ShiftRights(s4All, s4All, static_cast<int16_t>(7), mAll16);
+        // diff 法 ss4 归一 (与计算段旧 ⑥ 同式, 位级一致): (recip6−recip4)∈{0,128}<<4 = 指数+2 (×4)
+        Reg::Sub(diff, recip6w, recip4w, mAll16);
+        Reg::ShiftLefts(diffL, diff, static_cast<int16_t>(4), mAll16);
+        Reg::Add((Reg::RegTensor<uint16_t> &)ss4h, (Reg::RegTensor<uint16_t> &)ss4h, diffL, mAll16);
+        // winner: ss4_adj < ss6 (u16 位比较: half 非负 → 位序=值序)
+        Reg::Compare<uint16_t, CMPMODE::LT>(
+            winM16, (Reg::RegTensor<uint16_t> &)ss4h, (Reg::RegTensor<uint16_t> &)ss6h, mAll16);
+        // winner 位落 winTab (WritebackYSparse46 消费; 垃圾槽写垃圾位, 其对侧 winTailY 挡)
+        Reg::Select<uint16_t>(maskBits, oneReg, zeroReg, winM16);
+        Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(winPtr, maskBits, mAll16);
+        winPtr += 128;
+    }
+}
+
+// WritebackScaleSparse46: mxScale 批量收尾，将紧凑域选出来的D4 scale Scatter到 scale buffer
+
+template <typename T, typename U, int64_t SCALE_ALG>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::WritebackScaleSparse46(
+    __ubuf__ uint8_t *mxScaleU8Addr, __ubuf__ uint16_t *tabAddr, __ubuf__ uint16_t *winTabAddr,
+    __ubuf__ uint16_t *recip6Dense, __ubuf__ uint16_t *recip4Dense, __ubuf__ half *seTmpAddr, uint32_t cnt) {
+    __VEC_SCOPE__ {
+        Reg::MaskReg mAll16 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
+        Reg::RegTensor<uint16_t> arangeReg, oneReg, zeroReg, cntRegV, c7f00, cMaxBlk;
+        Reg::Arange((Reg::RegTensor<int16_t> &)arangeReg, static_cast<int16_t>(0));
+        Reg::Duplicate(oneReg, static_cast<uint16_t>(1));
+        Reg::Duplicate(zeroReg, static_cast<uint16_t>(0));
+        Reg::Duplicate(cntRegV, static_cast<uint16_t>(cnt), mAll16);
+        Reg::Duplicate(c7f00, static_cast<uint16_t>(0x7f00));
+        Reg::Duplicate(cMaxBlk, static_cast<uint16_t>(SPARSE_MAXBLK - 1)); // recip4 表项数 clamp
+        Reg::RegTensor<uint16_t> tabReg, blkIdx, recip6w, recip4w, s4All, winVal, cntRemV;
+        Reg::RegTensor<half> ss6h, ss4h;
+        Reg::MaskReg winM16, winTail, patchM, winU8;
+        __ubuf__ uint16_t *tabPtr = tabAddr;
+        __ubuf__ uint16_t *winPtr = winTabAddr;
+        __ubuf__ half *seTmpPtr = seTmpAddr;
+        uint16_t numChunks = static_cast<uint16_t>((cnt + 127) / 128);
+        uint16_t fullChunks = static_cast<uint16_t>(cnt / 128);
+        for (uint16_t c = 0; c < fullChunks; c++) {
+            Reg::LoadAlign<uint16_t, Reg::LoadDist::DIST_NORM>(tabReg, tabPtr);
+            tabPtr += 128;
+            // ss6∥ss4 DINTLV 镜像读 (FusedSparsePassV2 INTLV 落表; 垃圾槽 ss 由 winTail 挡)
+            Reg::LoadAlign<half, Reg::PostLiteral::POST_MODE_UPDATE, Reg::LoadDist::DIST_DINTLV_B16>(
+                ss6h, ss4h, seTmpPtr, vfLen16Double);
+            Reg::ShiftRights(blkIdx, tabReg, static_cast<int16_t>(6), mAll16); // 稠密块号
+            Reg::Min(blkIdx, blkIdx, cMaxBlk, mAll16); // 垃圾槽钳位
+            Reg::Gather<uint16_t>(recip6w, recip6Dense, blkIdx, mAll16); // diff 归一用
+            Reg::Gather<uint16_t>(recip4w, recip4Dense, blkIdx, mAll16); // 重算 s4
+            ComputeScaleWriteback46(
+                recip6w, recip4w, ss6h, ss4h, c7f00, oneReg, zeroReg, s4All, winPtr, winM16, mAll16);
+            Reg::Select<uint16_t>(winVal, oneReg, zeroReg, winM16);
+            Reg::Compare<uint8_t, CMPMODE::NE>(
+                winU8, (Reg::RegTensor<uint8_t> &)winVal, (Reg::RegTensor<uint8_t> &)zeroReg, mAll16);
+            Reg::Scatter<uint8_t>(mxScaleU8Addr, (Reg::RegTensor<uint8_t> &)s4All, blkIdx, winU8);
+        }
+        for (uint16_t c = fullChunks; c < numChunks; c++) {
+            Reg::LoadAlign<uint16_t, Reg::LoadDist::DIST_NORM>(tabReg, tabPtr);
+            tabPtr += 128;
+            // ss6∥ss4 DINTLV 镜像读 (FusedSparsePassV2 INTLV 落表; 垃圾槽 ss 由 winTail 挡)
+            Reg::LoadAlign<half, Reg::PostLiteral::POST_MODE_UPDATE, Reg::LoadDist::DIST_DINTLV_B16>(
+                ss6h, ss4h, seTmpPtr, vfLen16Double);
+            Reg::ShiftRights(blkIdx, tabReg, static_cast<int16_t>(6), mAll16); // 稠密块号
+            Reg::Min(blkIdx, blkIdx, cMaxBlk, mAll16); // 垃圾槽钳位
+            Reg::Gather<uint16_t>(recip6w, recip6Dense, blkIdx, mAll16); // diff 归一用
+            Reg::Gather<uint16_t>(recip4w, recip4Dense, blkIdx, mAll16); // 重算 s4
+            ComputeScaleWriteback46(
+                recip6w, recip4w, ss6h, ss4h, c7f00, oneReg, zeroReg, s4All, winPtr, winM16, mAll16);
+            Reg::Adds(cntRemV, cntRegV, static_cast<uint16_t>(0 - c * 128), mAll16);
+            Reg::Compare<uint16_t, CMPMODE::LT>(winTail, arangeReg, cntRemV, mAll16);
+            Reg::MaskAnd(patchM, winM16, winTail, mAll16);
+            Reg::Select<uint16_t>(winVal, oneReg, zeroReg, patchM);
+            Reg::Compare<uint8_t, CMPMODE::NE>(
+                winU8, (Reg::RegTensor<uint8_t> &)winVal, (Reg::RegTensor<uint8_t> &)zeroReg, mAll16);
+            Reg::Scatter<uint8_t>(mxScaleU8Addr, (Reg::RegTensor<uint8_t> &)s4All, blkIdx, winU8);
+        }
+    }
+    return;
+}
+
+template <typename T, typename U, int64_t SCALE_ALG>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::ComputeSparseYAddress46(
+    Reg::RegTensor<uint16_t> &tabW, Reg::RegTensor<uint16_t> &winW, Reg::RegTensor<uint16_t> &slot8,
+    Reg::RegTensor<uint16_t> &pos8, Reg::RegTensor<uint16_t> &isB, Reg::RegTensor<uint16_t> &zeroReg,
+    Reg::RegTensor<uint16_t> &yOff, Reg::MaskReg &winY, Reg::MaskReg mAll16) {
+    __VEC_SCOPE__ {
+        Reg::Compare<uint16_t, CMPMODE::NE>(winY, winW, zeroReg, mAll16);
+        Reg::ShiftRights(tabW, tabW, static_cast<int16_t>(2), mAll16); // block*16 (u8 单位)
+        Reg::ShiftLefts(yOff, isB, static_cast<int16_t>(3), mAll16);
+        Reg::Add(yOff, yOff, pos8, mAll16);
+        Reg::Add(yOff, yOff, tabW, mAll16);
+    }
+}
+
+// WritebackYSparse46: D4 对应的 y scatter到 y buffer
+
+template <typename T, typename U, int64_t SCALE_ALG>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::WritebackYSparse46(__ubuf__ int8_t *yLocalAddr,
+    __ubuf__ uint16_t *tabAddr, __ubuf__ uint16_t *winTabAddr, __ubuf__ uint16_t *y46Addr, uint32_t cnt) {
+    __ubuf__ uint8_t *yU8 = reinterpret_cast<__ubuf__ uint8_t *>(yLocalAddr);
+    __VEC_SCOPE__ {
+        Reg::MaskReg mAll16 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
+        Reg::MaskReg mAll8 = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+        Reg::RegTensor<uint16_t> arangeReg, zeroReg, oneReg, cntRegV, c63, c7;
+        Reg::Arange((Reg::RegTensor<int16_t> &)arangeReg, static_cast<int16_t>(0));
+        Reg::Duplicate(zeroReg, static_cast<uint16_t>(0));
+        Reg::Duplicate(oneReg, static_cast<uint16_t>(1));
+        Reg::Duplicate(cntRegV, static_cast<uint16_t>(cnt), mAll16);
+        Reg::Duplicate(c63, static_cast<uint16_t>(63));
+        Reg::Duplicate(c7, static_cast<uint16_t>(7));
+        Reg::RegTensor<uint16_t> slot8, pos8, isB;
+        Reg::And(slot8, arangeReg, c63, mAll16);
+        Reg::ShiftRights(slot8, slot8, static_cast<int16_t>(3), mAll16); // A/B 各重复 8 个槽号
+        Reg::And(pos8, arangeReg, c7, mAll16);
+        Reg::ShiftRights(isB, arangeReg, static_cast<int16_t>(6), mAll16);
+        Reg::RegTensor<uint16_t> yD4, tabW, winW, yOff, cntRemV, winVal;
+        Reg::MaskReg winY, winTail, patchM16, patchM8;
+        __ubuf__ uint16_t *tabPtr = tabAddr;
+        __ubuf__ uint16_t *winPtr = winTabAddr;
+        uint16_t numRounds = static_cast<uint16_t>((cnt + 7) / 8);
+        uint16_t full = static_cast<uint16_t>(cnt / 8);
+        for (uint16_t i = 0; i < full; i++) {
+            Reg::LoadAlign<uint16_t, Reg::LoadDist::DIST_NORM>(yD4, y46Addr + static_cast<uint32_t>(i) * 128);
+            Reg::Gather<uint16_t>(tabW, tabPtr + static_cast<uint32_t>(i) * 8, slot8, mAll16);
+            Reg::Gather<uint16_t>(winW, winPtr + static_cast<uint32_t>(i) * 8, slot8, mAll16);
+            ComputeSparseYAddress46(tabW, winW, slot8, pos8, isB, zeroReg, yOff, winY, mAll16);
+            Reg::Select<uint16_t>(winVal, oneReg, zeroReg, winY);
+            Reg::Compare<uint8_t, CMPMODE::NE>(
+                patchM8, (Reg::RegTensor<uint8_t> &)winVal, (Reg::RegTensor<uint8_t> &)zeroReg, mAll8);
+            Reg::Scatter<uint8_t>(yU8, (Reg::RegTensor<uint8_t> &)yD4, yOff, patchM8);
+        }
+        for (uint16_t i = full; i < numRounds; i++) {
+            Reg::LoadAlign<uint16_t, Reg::LoadDist::DIST_NORM>(yD4, y46Addr + static_cast<uint32_t>(i) * 128);
+            Reg::Gather<uint16_t>(tabW, tabPtr + static_cast<uint32_t>(i) * 8, slot8, mAll16);
+            Reg::Gather<uint16_t>(winW, winPtr + static_cast<uint32_t>(i) * 8, slot8, mAll16);
+            ComputeSparseYAddress46(tabW, winW, slot8, pos8, isB, zeroReg, yOff, winY, mAll16);
+            Reg::Adds(cntRemV, cntRegV, static_cast<uint16_t>(0 - i * 8), mAll16);
+            Reg::Compare<uint16_t, CMPMODE::LT>(winTail, slot8, cntRemV, mAll16);
+            Reg::Select<uint16_t>(yOff, yOff, zeroReg, winTail);
+            Reg::MaskAnd(patchM16, winY, winTail, mAll16);
+            Reg::Select<uint16_t>(winVal, oneReg, zeroReg, patchM16);
+            Reg::Compare<uint8_t, CMPMODE::NE>(
+                patchM8, (Reg::RegTensor<uint8_t> &)winVal, (Reg::RegTensor<uint8_t> &)zeroReg, mAll8);
+            Reg::Scatter<uint8_t>(yU8, (Reg::RegTensor<uint8_t> &)yD4, yOff, patchM8);
+        }
+    }
+    return;
+}
+
+template <typename T, typename U, int64_t SCALE_ALG>
+__aicore__ inline void QuantFourOverSixA5TailAxis<T, U, SCALE_ALG>::ComputeAdaptive46Sparse(
+    const LocalTensor<T> &xLocal, const LocalTensor<uint16_t> &maxExpLocal, __ubuf__ uint16_t *mxScaleLocalAddr,
+    __ubuf__ int8_t *yLocalAddr, uint16_t LoopNum2VF, uint16_t LoopNum1VF, uint32_t totalScaleInUB) {
+    auto xLocalAddr = reinterpret_cast<__ubuf__ T *>(xLocal.GetPhyAddr());
+    auto maxExpAddr = reinterpret_cast<__ubuf__ uint16_t *>(maxExpLocal.GetPhyAddr());
+    auto recipScaleAddr = reinterpret_cast<__ubuf__ uint16_t *>(recipScaleBuffer_.Get<uint16_t>().GetPhyAddr());
+    auto recip4Addr = reinterpret_cast<__ubuf__ uint16_t *>(recip4Buf_.Get<uint16_t>().GetPhyAddr());
+    // seTmp_: ss6∥ss4 half INTLV_B16
+    auto seTmpAddr = reinterpret_cast<__ubuf__ half *>(seTmp_.Get<half>().GetPhyAddr());
+    auto y46Addr = reinterpret_cast<__ubuf__ uint16_t *>(y46Buf_.Get<uint16_t>().GetPhyAddr());
+    // M = max|BF16(x)| (含尾数)。各 POST_UPDATE 调用后, 复用指针一律 re-get 基址(镜像 Compute():1168)
+    ComputeMaxExpDynamicDtypeRange(xLocalAddr, maxExpAddr, LoopNum2VF);
+    xLocalAddr = reinterpret_cast<__ubuf__ T *>(xLocal.GetPhyAddr());
+    maxExpAddr = reinterpret_cast<__ubuf__ uint16_t *>(maxExpLocal.GetPhyAddr());
+    // [sparse_port Step1] flag 槽指针 (稀疏表基址 + ST_FLAG_OFF)
+    auto sparseTabAddr = reinterpret_cast<__ubuf__ uint16_t *>(sparseTabBuf_.Get<uint16_t>().GetPhyAddr());
+    ComputeScaleDdr46Sparse(maxExpAddr, mxScaleLocalAddr, recipScaleAddr, recip4Addr, LoopNum1VF, totalScaleInUB,
+        reinterpret_cast<__ubuf__ uint32_t *>(sparseTabAddr + ST_FLAG_OFF), sparseTabAddr + ST_TAB_OFF);
+    event_t eventVS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
+    SetFlag<HardEvent::V_S>(eventVS);
+    recipScaleAddr = reinterpret_cast<__ubuf__ uint16_t *>(recipScaleBuffer_.Get<uint16_t>().GetPhyAddr());
+    recip4Addr = reinterpret_cast<__ubuf__ uint16_t *>(recip4Buf_.Get<uint16_t>().GetPhyAddr());
+    xLocalAddr = reinterpret_cast<__ubuf__ T *>(xLocal.GetPhyAddr());
+    // [sparse_port Step3] DenseDefault: 全块 D6 填充
+    if (roundMode_ == MODE_RINT) {
+        DenseDefaultY46<RoundMode::CAST_RINT>(
+            reinterpret_cast<__ubuf__ bfloat16_t *>(xLocalAddr), recipScaleAddr, yLocalAddr, LoopNum2VF);
+    } else if (roundMode_ == MODE_ROUND) {
+        DenseDefaultY46<RoundMode::CAST_ROUND>(
+            reinterpret_cast<__ubuf__ bfloat16_t *>(xLocalAddr), recipScaleAddr, yLocalAddr, LoopNum2VF);
+    } else if (roundMode_ == MODE_FLOOR) {
+        DenseDefaultY46<RoundMode::CAST_FLOOR>(
+            reinterpret_cast<__ubuf__ bfloat16_t *>(xLocalAddr), recipScaleAddr, yLocalAddr, LoopNum2VF);
+    }
+    xLocalAddr = reinterpret_cast<__ubuf__ T *>(xLocal.GetPhyAddr());
+    // 稀疏路径 (下方 FusedSparsePassV2 → WritebackScaleSparse46 → WritebackYSparse46) 接管最终输出;
+    {
+        WaitFlag<HardEvent::V_S>(eventVS);
+        auto flagPtr = reinterpret_cast<__ubuf__ uint32_t *>(sparseTabAddr + ST_FLAG_OFF);
+        uint32_t cnt = flagPtr[0];
+        // Complete the scalar UB read before subsequent vector work.
+        event_t eventSV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_V));
+        SetFlag<HardEvent::S_V>(eventSV);
+        WaitFlag<HardEvent::S_V>(eventSV);
+        if (cnt > totalScaleInUB) {
+            cnt = 0;
+        }
+        auto recip6Base = reinterpret_cast<__ubuf__ uint16_t *>(recipScaleBuffer_.Get<uint16_t>().GetPhyAddr());
+        auto recip4Base = reinterpret_cast<__ubuf__ uint16_t *>(recip4Buf_.Get<uint16_t>().GetPhyAddr());
+        auto xBase = reinterpret_cast<__ubuf__ bfloat16_t *>(xLocal.GetPhyAddr());
+        auto winScaleBase = reinterpret_cast<__ubuf__ uint16_t *>(winScaleBuf_.Get<uint16_t>().GetPhyAddr());
+        auto y46Base = reinterpret_cast<__ubuf__ uint16_t *>(y46Buf_.Get<uint16_t>().GetPhyAddr());
+        if (roundMode_ == MODE_RINT) {
+            FusedSparsePassV2<RoundMode::CAST_TRUNC, RoundMode::CAST_RINT>(
+                xBase, recip6Base, recip4Base, sparseTabAddr + ST_TAB_OFF, cnt, y46Base, seTmpAddr);
+        } else if (roundMode_ == MODE_ROUND) {
+            FusedSparsePassV2<RoundMode::CAST_TRUNC, RoundMode::CAST_ROUND>(
+                xBase, recip6Base, recip4Base, sparseTabAddr + ST_TAB_OFF, cnt, y46Base, seTmpAddr);
+        } else if (roundMode_ == MODE_FLOOR) {
+            FusedSparsePassV2<RoundMode::CAST_FLOOR, RoundMode::CAST_FLOOR>(
+                xBase, recip6Base, recip4Base, sparseTabAddr + ST_TAB_OFF, cnt, y46Base, seTmpAddr);
+        }
+        AscendC::PipeBarrier<PIPE_V>();
+        event_t evWB = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
+        SetFlag<HardEvent::V_MTE3>(evWB);
+        WaitFlag<HardEvent::V_MTE3>(evWB);
+        WritebackScaleSparse46(reinterpret_cast<__ubuf__ uint8_t *>(mxScaleLocalAddr), sparseTabAddr + ST_TAB_OFF,
+            winScaleBase, recip6Base, recip4Base, seTmpAddr, cnt);
+        if (cnt > 0) {
+            AscendC::PipeBarrier<PIPE_V>();
+            event_t evWY = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
+            SetFlag<HardEvent::V_MTE3>(evWY);
+            WaitFlag<HardEvent::V_MTE3>(evWY);
+        }
+        WritebackYSparse46(yLocalAddr, sparseTabAddr + ST_TAB_OFF, winScaleBase, y46Base, cnt);
+    }
 }
 
 } // namespace QuantFourOverSixA5

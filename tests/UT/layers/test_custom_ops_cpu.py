@@ -141,6 +141,50 @@ def test_four_over_six_packed_shape(shape, axis):
         ops.quant_four_over_six_a5_fake(x, dst_type=39)
 
 
+def test_four_over_six_wrapper_kwargs_contract():
+    """Fused/sparse selection is internal to host tiling; no path arg is forwarded."""
+    x = torch.ones((2, 64), dtype=torch.bfloat16)
+    sentinel = (
+        torch.zeros((2, 32), dtype=torch.uint8),
+        torch.zeros((2, 1, 2), dtype=torch.uint8),
+    )
+    with patch.object(torch.ops.mindiesd, "quant_four_over_six_a5", return_value=sentinel, create=True) as native:
+        assert ops.quant_four_over_six_a5(x) is sentinel
+    assert set(native.call_args.kwargs) == {
+        "x",
+        "axis",
+        "round_mode",
+        "dst_type",
+        "blocksize",
+        "scale_alg",
+        "dst_type_max",
+    }
+    native.assert_called_once_with(
+        x=x,
+        axis=-1,
+        round_mode="rint",
+        dst_type=40,
+        blocksize=32,
+        scale_alg=2,
+        dst_type_max=4.0,
+    )
+
+    packed, scales = ops.quant_four_over_six_a5_fake(x)
+    assert packed.shape == (2, 32)
+    assert scales.shape == (2, 1, 2)
+    assert packed.dtype == scales.dtype == torch.uint8
+
+
+def test_four_over_six_rejects_impl_mode_argument():
+    """The wrapper and fake no longer accept impl_mode (Python signature TypeError)."""
+    x = torch.ones((2, 64), dtype=torch.bfloat16)
+    with patch.object(torch.ops.mindiesd, "quant_four_over_six_a5", create=True) as native:
+        for quant in (ops.quant_four_over_six_a5, ops.quant_four_over_six_a5_fake):
+            with pytest.raises(TypeError):
+                quant(x, impl_mode=1)
+    native.assert_not_called()
+
+
 @pytest.mark.parametrize("shape", [(3, 2, 8), (2, 3, 2, 8)])
 def test_laser_preprocess_padding_contract(shape):
     q = torch.ones(shape)

@@ -178,7 +178,10 @@ def eagle_indexed_gate_norm_modulate_fake(
     if weight is None:
         raise ValueError("eagle_indexed_gate_norm_modulate: weight is required for norm_type=0 (weighted RMSNorm)")
     dtype = residual.dtype if output_dtype is None else output_dtype
-    if residual.dtype not in (torch.float16, torch.bfloat16) or dtype not in (torch.float16, torch.bfloat16):
+    if residual.dtype not in (torch.float16, torch.bfloat16) or dtype not in (
+        torch.float16,
+        torch.bfloat16,
+    ):
         raise ValueError("eagle_indexed_gate_norm_modulate: input/output dtype must be FP16 or BF16")
     try:
         eps_fp32 = struct.unpack("f", struct.pack("f", eps))[0]
@@ -1331,8 +1334,9 @@ def eagle_ffn_linear_fake(
 
 # ============================================================================
 # quant_four_over_six_a5（dynamic MX quant，46 自适应：bf16 -> FLOAT4_E2M1）
-# 注册名: quant_four_over_six_a5（仅 aclnn v2 直调路径，无 torch_npu 内置对应）
-# T9b: 仅保留 46 自适应路径（dst_type_max=4.0, scale_alg=2, blocksize=32, 尾轴, bf16）。
+# 注册名: quant_four_over_six_a5（aclnn 直调路径，无 torch_npu 内置对应）
+# T9b: 46 自适应算法固定 scale_alg=2；fused/D4NORM sparse 已合并为单一实现，
+# 由 host tiling 按输入元素总数自动选路，Python 侧不再暴露路径参数。
 # 非 46 组合（dst_type 41/36/35、scale_alg 0/1、dst_type_max 0/6/7、fp16 输入）已随
 # 清理删除——host tiling / plugin / fake 三层校验保持一致。
 # 注：float4 输出在 torch 层以 uint8 呈现（npu_dtype_cast 后 tensor.dtype == torch.uint8）。
@@ -1356,6 +1360,11 @@ def _quant_scale_dtype() -> torch.dtype:
     return torch.uint8
 
 
+def _validate_quant_scale_alg(scale_alg: int) -> None:
+    if scale_alg != 2:
+        raise ValueError(f"scale_alg must be 2, got {scale_alg}")
+
+
 def quant_four_over_six_a5(
     x: torch.Tensor,
     axis: int = -1,
@@ -1368,10 +1377,12 @@ def quant_four_over_six_a5(
     """dynamic MX 量化（46 自适应）：y = fp4 打包数据（float4 每字节 2 元素），mxscale 为 E8M0 缩放。
 
     仅支持 46 自适应组合：bf16 输入、dst_type=40、scale_alg=2、dst_type_max=4.0、
-    blocksize=32、量化轴为尾轴（其余组合已随清理删除，非法入参由 NPU 侧报错）。
+    blocksize=32、量化轴为尾轴。fused/D4NORM sparse 由 host 按输入元素总数自动选路。
+    其余组合已随清理删除，非法入参由 NPU 侧报错。
     返回 (y, mxscale)，y 形状 = x 形状最后一维减半（uint8 打包呈现），mxscale 形状
     为 x 在 axis 维按 ceil(ceil(dim/blocksize)/2) 压缩并 append 2（与 infershape 公式一致）。
     """
+    _validate_quant_scale_alg(scale_alg)
     return getattr(torch.ops.mindiesd, "quant_four_over_six_a5")(
         x=x,
         axis=axis,
@@ -1420,6 +1431,7 @@ def quant_four_over_six_a5_fake(
     形状 = x 形状最后一维减半（与 C++ 实现/CollectB4ShapeInfo 语义一致）。
     """
     dim = axis if axis >= 0 else axis + x.dim()
+    _validate_quant_scale_alg(scale_alg)
     # float4 打包：torch 层 uint8，形状最后一维减半
     y_shape = list(x.shape[:-1]) + [x.shape[-1] // 2]
     y = torch.empty(y_shape, dtype=_quant_dst_type_to_dtype(dst_type), device=x.device)

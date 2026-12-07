@@ -117,7 +117,6 @@ graphStatus InferShapeForQuantFourOverSixA5(gert::InferShapeContext *context) {
     OP_CHECK_NULL_WITH_CONTEXT(context, scaleAlg);
     const float *dstTypeMax = attrsPtr->GetAttrPointer<float>(INDEX_ATTR_DST_TYPE_MAX);
     OP_CHECK_NULL_WITH_CONTEXT(context, dstTypeMax);
-
     // B4: axis 范围（归一后须落在 [0, rank) 内，防越界访问）
     int64_t dim = (*axis >= 0) ? static_cast<int64_t>(*axis)
                                : static_cast<int64_t>(*axis) + static_cast<int64_t>(xShape->GetDimNum());
@@ -153,7 +152,7 @@ graphStatus InferShapeForQuantFourOverSixA5(gert::InferShapeContext *context) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "dst_type_max", std::to_string(*dstTypeMax),
             "dst_type_max must be 4.0 (4/6 adaptive is the only remaining path)"),
         return ge::GRAPH_FAILED);
-    // B2: round_mode 白名单 {rint, round, floor}（kernel tilingKey=12 支持三种）
+    // B2: round_mode 白名单 {rint, round, floor}（kernel tilingKey=12/13 支持三种）
     std::string roundModeStr = roundMode;
     OP_CHECK_IF(roundModeStr != "rint" && roundModeStr != "round" && roundModeStr != "floor",
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "round_mode", roundModeStr,
