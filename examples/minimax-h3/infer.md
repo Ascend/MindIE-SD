@@ -55,8 +55,10 @@ docker run -it -u root --name ${CONTAINER_NAME} \
   --device /dev/davinci6 \
   --device /dev/davinci7 \
   --device /dev/davinci_manager \
-  --device /dev/devmm_svm \
   --device /dev/hisi_hdc \
+  --device /dev/ummu \
+  --device /dev/uburma \
+  -v /dev/log:/dev/log \
   -v /home:/home \
   -v /usr/local/dcmi:/usr/local/dcmi \
   -v /usr/local/bin/npu-smi:/usr/local/bin/npu-smi \
@@ -71,7 +73,7 @@ docker run -it -u root --name ${CONTAINER_NAME} \
 
 >[!NOTE] 说明
 >
-> 启动容器时需添加 `--privileged=true` 参数以获取 NPU 访问权限。
+> Atlas 800I A2 / A3 系列请将 `--device /dev/ummu` 和 `--device /dev/uburma` 替换为 `--device /dev/devmm_svm`；若宿主机未配置 `ascend-docker-runtime` 导致容器内无法访问 NPU，启动容器时请添加 `--privileged=true` 参数。
 
 #### 2.2.2 安装 MindIE SD【可选】
 
