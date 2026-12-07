@@ -1,14 +1,15 @@
 name: test_Nightly-MindIE-SD-buildkit
 # Omni daily image chain (remote BuildKit via the shared build-and-push script):
-#   oidc/build-and-push.sh from pipelineascode/buildkit-dev@v1.1.0
+#   oidc/build-and-push.sh from pipelineascode/buildkit-dev@v2.1.1
 #   6 lanes = {a2, a3, a5} x {arm64, x86_64}, expanded from one matrix job.
-#   stamp finishes first; then six lanes run independently: build/push, export, and obs-upload.
+#   stamp allocates one shared build number; then x86/ARM wheel jobs build and upload cp312 ABI1 wheels.
+#   After both wheel jobs succeed, six lanes run independently: build/push, export, and obs-upload.
 #   All six lanes run concurrently without a per-device dependency chain. Each lane retries its
 #   BuildKit invocation up to three times because the shared remote service can disconnect transiently.
 # Each lane builds docker/omni/daily/Dockerfile.<device>.ubuntu with the repository root as build context.
-#   Wheel acquisition is controlled by the selected branch's Dockerfile; OBS_AK / OBS_SK are passed as
-#   build args from repo secrets for Dockerfiles that download the nightly package from OBS.
-# The dockerfile_url ref must be the branch that actually carries these files: dev.
+#   Wheel acquisition is controlled by the selected branch's Dockerfile; wheels are downloaded over
+#   anonymous HTTPS with wget, without passing OBS credentials to the image build.
+# The dockerfile_url ref must be the branch that actually carries these files: ljx_test.
 #   (master does not contain docker/omni/daily, so a master URL fails with
 #    "Dockerfile not found in cloned context"; the ref is derived from the blob URL.)
 # What the old CodeArts shell did and how it maps here:
@@ -20,13 +21,12 @@ name: test_Nightly-MindIE-SD-buildkit
 #                                                         repo.huaweicloud.com variant instead.
 #   docker build -t mindiesd:v<ver>-<device>-ubuntu22.04-py3.12-<arch>
 #                                                      => HARBOR_IMAGE/HARBOR_TAG below
-#   crane pull + gzip + OBS upload (tar.gz)             => after pushing to SWR, each lane exports with crane and then
-#                                                          uploads with the obs-upload action to obs://mindie/artifact/gitcode/
-#                                                          mindiesd_vllm_omni_test/<branch>/<Beijing timestamp +08:00>/.
-#                                                          No docker daemon or obsutil installation is needed for the upload.
-#                                                          OBS_AK / OBS_SK come from repo secrets.
-#   A2 extra push atlas-ci/mindie:latest                 => NOT expressible in one lane (the build script pushes a
-#                                                          single tag); still pending a decision.
+#   crane pull + gzip + OBS upload (tar.gz)             => BuildKit v2.1.1 OUTPUT_MODE=both pushes to SWR, exports a
+#                                                          docker-loadable tar.gz and uploads it with manifest.json to
+#                                                          obs://mindie/artifact/gitcode/mindiesd_vllm_omni_test/<branch>/<ts>/.
+#                                                          OBS_AK / OBS_SK come from repository variables.
+#   A2 extra push atlas-ci/mindie:latest_test           => after the A2/arm64 build, crane cp publishes the same image
+#                                                          digest under latest; other lanes skip it and no seventh build runs.
 # Version: MINDIESD_VERSION / package_name default to 3.3.0 (same as the Dockerfile ARG defaults).
 # Wheel selection: four inputs, all with defaults (branch=dev / release_type=daily /
 #   package_name=3.3.0 / mindiesd_version=3.3.0).
@@ -107,7 +107,10 @@ jobs:
     name: stamp
     runs-on: [ self-hosted, buildkitTest ]
     steps:
-      - name: record build start time
+      - name: record build start time and wheel build number
+        env:
+          OBS_AK: "${{ secrets.MINDIE_OBS_AK }}"
+          OBS_SK: "${{ secrets.MINDIE_OBS_SK }}"
         run: |
           set -euo pipefail
           # Beijing time (UTC+8) with an explicit offset, e.g. 20261126T171117+08:00.
@@ -116,8 +119,29 @@ jobs:
           echo "$TS" > stamp/latest.txt
           echo "build start ts=${TS}"
 
+          # Allocate one same-day monotonically increasing build number for both wheel architectures.
+          case "$(uname -m)" in
+            aarch64|arm64) obsutil_pkg=obsutil_linux_arm64 ;;
+            *) obsutil_pkg=obsutil_linux_amd64 ;;
+          esac
+          obsutil_dir="$(mktemp -d)"
+          curl -fsSL "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/${obsutil_pkg}.tar.gz" -o "${obsutil_dir}/obsutil.tar.gz"
+          tar -xzf "${obsutil_dir}/obsutil.tar.gz" -C "${obsutil_dir}"
+          install -m 755 "$(find "${obsutil_dir}" -maxdepth 2 -type f -name obsutil | head -n 1)" /usr/local/bin/obsutil
+          obsutil config -i="${OBS_AK}" -k="${OBS_SK}" -e="obs.cn-north-4.myhuaweicloud.com"
+          OBS_DAILY_PREFIX="obs://mindie/artifact/gitcode/MindIE-SD_test/dev/daily/"
+          BUILD_DATE="$(date -u -d '+8 hours' +%Y%m%d)"
+          LAST_BUILD="$(obsutil ls "${OBS_DAILY_PREFIX}" -s | sed -n "s#^${OBS_DAILY_PREFIX}\(${BUILD_DATE}\.[0-9][0-9]*\)/.*\$#\1#p" | sort -t . -k2,2n -u | tail -n 1)"
+          LAST_SEQUENCE=0
+          if [ -n "${LAST_BUILD}" ]; then
+            LAST_SEQUENCE="${LAST_BUILD##*.}"
+          fi
+          BUILDNUMBER="${BUILD_DATE}.$((LAST_SEQUENCE + 1))"
+          echo "${BUILDNUMBER}" > stamp/wheel-build-number.txt
+          echo "wheel build number=${BUILDNUMBER}"
+
       - name: publish build start time to OBS
-        # Never fail the pipeline here: export falls back to its own clock if the pointer is absent.
+        # Image export can fall back to its own clock if this optional pointer is absent.
         continue-on-error: true
         uses: obs-upload
         with:
@@ -125,15 +149,152 @@ jobs:
           bucket: "mindie"
           access-key: "${{ secrets.MINDIE_OBS_AK }}"
           secret-key: "${{ secrets.MINDIE_OBS_SK }}"
-          artifact-path: "stamp/*.txt"
+          artifact-path: "stamp/latest.txt"
           object-prefix: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp"
           if-no-files-found: error
 
-  # Six independent lanes start only after stamp completes and run concurrently.
+      - name: publish shared wheel build number to OBS
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          artifact-path: "stamp/wheel-build-number.txt"
+          object-prefix: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp"
+          if-no-files-found: error
+
+  # Build the two architecture-specific cp312 ABI1 wheels before any image lane starts.
+  # Both jobs consume the same build number allocated by stamp and upload into one OBS directory.
+  build_wheel_x86:
+    name: build_wheel_x86
+    needs: [ stamp ]
+    runs-on: [ self-hosted, default, x86, cpu=30 ]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73
+      options: --user root
+    steps:
+      - name: checkout wheel source
+        uses: checkout
+        with:
+          repository: https://gitcode.com/Ascend/MindIE-SD.git
+          ref: dev
+
+      - name: download shared wheel build number
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/wheel-build-number.txt"
+          path: "stamp/"
+
+      - name: build x86 wheel
+        id: build_wheel
+        run: |
+          set -euo pipefail
+          BUILDNUMBER="$(tr -d ' \r\n' < stamp/wheel-build-number.txt)"
+          PYTHON_BIN="$(command -v python3.12)"
+          mkdir -p /tmp/python312
+          ln -sf "${PYTHON_BIN}" /tmp/python312/python
+          ln -sf "${PYTHON_BIN}" /tmp/python312/python3
+          export PATH="/tmp/python312:${PATH}"
+          python --version
+          python -m pip install --no-cache-dir build wheel "setuptools>=65.5" "numpy>=1.26.4"
+          python -c "import sys, numpy; print(sys.executable); print(numpy.__version__)"
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+          export USER_ABI_VERSION=1
+          export MINDIE_SD_VERSION_OVERRIDE="3.3.0.dev${BUILDNUMBER//./}"
+          python -m build --wheel --no-isolation
+          mkdir -p wheel_artifacts
+          cp dist/mindiesd-*.whl wheel_artifacts/
+          wheel="$(find wheel_artifacts -type f -name "mindiesd-3.3.0*-cp312-cp312-*$(uname -m).whl" | head -n 1)"
+          if [ -z "${wheel}" ]; then
+            echo "no cp312 x86_64 wheel produced for ${BUILDNUMBER}" >&2
+            exit 1
+          fi
+          echo "Built ${wheel}"
+          echo "object_prefix=artifact/gitcode/MindIE-SD_test/dev/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
+
+      - name: upload x86 wheel to OBS
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          artifact-path: "wheel_artifacts/*.whl"
+          object-prefix: "${{ steps.build_wheel.outputs.object_prefix }}"
+          if-no-files-found: error
+
+  build_wheel_arm:
+    name: build_wheel_arm
+    needs: [ stamp ]
+    runs-on: [ self-hosted, arm, cpu=30 ]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73
+      options: --user root
+    steps:
+      - name: checkout wheel source
+        uses: checkout
+        with:
+          repository: https://gitcode.com/Ascend/MindIE-SD.git
+          ref: dev
+
+      - name: download shared wheel build number
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/wheel-build-number.txt"
+          path: "stamp/"
+
+      - name: build arm wheel
+        id: build_wheel
+        run: |
+          set -euo pipefail
+          BUILDNUMBER="$(tr -d ' \r\n' < stamp/wheel-build-number.txt)"
+          PYTHON_BIN="$(command -v python3.12)"
+          mkdir -p /tmp/python312
+          ln -sf "${PYTHON_BIN}" /tmp/python312/python
+          ln -sf "${PYTHON_BIN}" /tmp/python312/python3
+          export PATH="/tmp/python312:${PATH}"
+          python --version
+          python -m pip install --no-cache-dir build wheel "setuptools>=65.5" "numpy>=1.26.4"
+          python -c "import sys, numpy; print(sys.executable); print(numpy.__version__)"
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+          export USER_ABI_VERSION=1
+          export MINDIE_SD_VERSION_OVERRIDE="3.3.0.dev${BUILDNUMBER//./}"
+          python -m build --wheel --no-isolation
+          mkdir -p wheel_artifacts
+          cp dist/mindiesd-*.whl wheel_artifacts/
+          wheel="$(find wheel_artifacts -type f -name "mindiesd-3.3.0*-cp312-cp312-*$(uname -m).whl" | head -n 1)"
+          if [ -z "${wheel}" ]; then
+            echo "no cp312 aarch64 wheel produced for ${BUILDNUMBER}" >&2
+            exit 1
+          fi
+          echo "Built ${wheel}"
+          echo "object_prefix=artifact/gitcode/MindIE-SD_test/dev/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
+
+      - name: upload arm wheel to OBS
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          artifact-path: "wheel_artifacts/*.whl"
+          object-prefix: "${{ steps.build_wheel.outputs.object_prefix }}"
+          if-no-files-found: error
+
+  # Six independent lanes start only after stamp and both wheel builds complete.
   # Each lane retries a failed BuildKit build, then performs its own SWR push + export + OBS upload.
   build_push:
     name: build_push
-    needs: [ stamp ]
+    needs: [ stamp, build_wheel_x86, build_wheel_arm ]
     runs-on: [ self-hosted, buildkitTest ]
     strategy:
       fail-fast: false
@@ -155,7 +316,18 @@ jobs:
           agency_name: "pta_swr_nightly"
           duration_seconds: "3600"
 
-      - name: build and push image to SWR
+      - name: download build start time from OBS
+        continue-on-error: true
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/latest.txt"
+          path: "stamp/"
+
+      - name: build image, push SWR and upload OBS
         run: |
           set -euo pipefail
           DEVICE="${{ matrix.device }}"
@@ -171,7 +343,8 @@ jobs:
           git init -q "$source_repo"
           git -C "$source_repo" remote add origin https://gitcode.com/ascend/MindIE-SD.git
           git -C "$source_repo" fetch -q --depth 1 origin dev
-          SOURCE_BASE_IMAGE="$(git -C "$source_repo" show "FETCH_HEAD:docker/omni/daily/Dockerfile.${DEVICE}.ubuntu" | sed -n 's/^ARG[[:space:]]\+OMNI_BASE_IMAGE=//p' | head -n 1)"
+          git -C "$source_repo" ls-tree --name-only "FETCH_HEAD:docker/omni"
+          SOURCE_BASE_IMAGE="$(git -C "$source_repo" show "FETCH_HEAD:docker/omni/daily_test/Dockerfile.${DEVICE}.ubuntu" | sed -n 's/^ARG[[:space:]]\+OMNI_BASE_IMAGE=//p' | head -n 1)"
           case "$SOURCE_BASE_IMAGE" in
             quay.io/ascend/vllm-omni:*) ;;
             *) echo "unsupported or missing OMNI_BASE_IMAGE: ${SOURCE_BASE_IMAGE:-<empty>}" >&2; exit 1 ;;
@@ -182,11 +355,13 @@ jobs:
           buildkit_dir="$(mktemp -d)"
           git init "$buildkit_dir"
           git -C "$buildkit_dir" remote add origin https://gitcode.com/pipelineascode/buildkit-dev.git
-          git -C "$buildkit_dir" fetch --depth 1 origin v1.1.0
+          git -C "$buildkit_dir" fetch --depth 1 origin v2.1.1
           git -C "$buildkit_dir" checkout --detach FETCH_HEAD
           script="${buildkit_dir}/oidc/build-and-push.sh"
+          # Keep the actual obsutil upload error; v2.1.1 hides it by default.
+          sed -i 's#"$bin" cp "$file" "obs://${obs_bucket}/${key}" -f >/dev/null 2>&1#"$bin" cp "$file" "obs://${obs_bucket}/${key}" -f#' "$script"
 
-          export DOCKERFILE_URL="https://gitcode.com/ascend/MindIE-SD/blob/dev/docker/omni/daily/Dockerfile.${DEVICE}.ubuntu"
+          export DOCKERFILE_URL="https://gitcode.com/xqchen7/MindIE-SD/blob/dev/docker/omni/daily_test/Dockerfile.${DEVICE}.ubuntu"
           export BUILD_CONTEXT="."
           export TARGET_PLATFORMS
           export HARBOR_REGISTRY="swr.cn-north-4.myhuaweicloud.com"
@@ -194,11 +369,27 @@ jobs:
           export HARBOR_TAG="v3.2.0-${DEVICE}-ubuntu22.04-py3.12-${ARCH}"
           export REGISTRY_AUTH_FILE="${DOCKER_CONFIG}/config.json"
           export NO_CACHE="1"
+          TS=""
+          if [ -s stamp/latest.txt ]; then
+            TS="$(tr -d ' \r\n' < stamp/latest.txt)"
+          fi
+          case "$TS" in ''|*'{'*) TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)+08:00"; echo "WARNING: OBS stamp pointer unavailable, using this job's clock" ;; esac
+          BRANCH="${SD_BRANCH:-}"
+          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
+          BRANCH="${BRANCH//\//-}"
+          export OUTPUT_MODE="both"
+          export OBS_ENDPOINT="https://obs.cn-north-4.myhuaweicloud.com"
+          export OBS_BUCKET="mindie"
+          export OBS_PATH="artifact/gitcode/mindiesd_vllm_omni_test/${BRANCH}/${TS}"
+          export OBS_ARTIFACT_NAME="mindiesd-v3.2.0-${DEVICE}-ubuntu22.04-py3.12"
+          export OBS_COMPRESS="1"
           printf -v BUILD_ARGS '%s\n' \
             "OMNI_BASE_IMAGE=${OMNI_BASE_IMAGE}" \
             "MINDIESD_VERSION=3.3.0" \
             "RELEASE_TYPE=daily" \
             "PACKAGE_NAME=3.3.0" \
+            "OBS_ENDPOINT=obs.cn-north-4.myhuaweicloud.com" \
+            "OBS_BUCKET=mindie"
           export BUILD_ARGS
           echo "DEBUG: HARBOR=${HARBOR_REGISTRY}/${HARBOR_IMAGE}:${HARBOR_TAG}"
           echo "DEBUG: DOCKERFILE_URL=${DOCKERFILE_URL} PLATFORM=${TARGET_PLATFORMS}"
@@ -219,59 +410,24 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             exit "$rc"
           fi
-          echo "BuildKit build and push completed successfully"
+          echo "BuildKit build, SWR push and OBS upload completed successfully"
 
-      - name: download build start time from OBS
-        continue-on-error: true
-        uses: obs-download
-        with:
-          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
-          bucket: "mindie"
-          access-key: "${{ secrets.MINDIE_OBS_AK }}"
-          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
-          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/latest.txt"
-          path: "stamp/"
-
-      - name: export image
-        id: export_image
+      # Original behavior: A2/arm64 additionally publishes the same image as latest.
+      # Other matrix lanes skip this step; no seventh build is introduced.
+      - name: push A2 arm64 image as latest
         run: |
           set -euo pipefail
           DEVICE="${{ matrix.device }}"
           ARCH="${{ matrix.arch }}"
-          case "$ARCH" in
-            arm64) PLATFORM="linux/arm64" ;;
-            x86_64) PLATFORM="linux/amd64" ;;
-            *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
-          esac
-          IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindiesd:v3.2.0-${DEVICE}-ubuntu22.04-py3.12-${ARCH}"
-          mkdir -p image_artifacts
-          TAR="image_artifacts/mindiesd:v3.2.0-${DEVICE}-ubuntu22.04-py3.12-${ARCH}.tar.gz"
+          if [ "$DEVICE" != "a2" ] || [ "$ARCH" != "arm64" ]; then
+            echo "Skip latest tag for ${DEVICE}/${ARCH}"
+            exit 0
+          fi
           if ! command -v crane >/dev/null 2>&1; then
             curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.20.2/go-containerregistry_Linux_x86_64.tar.gz" -o /tmp/crane.tar.gz
             tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane
           fi
-          crane pull --platform "$PLATFORM" "$IMAGE" image.tar
-          if command -v pigz >/dev/null 2>&1; then pigz -p 8 image.tar; else gzip -1 image.tar; fi
-          mv image.tar.gz "$TAR"
-
-          TS=""
-          if [ -s stamp/latest.txt ]; then
-            TS=$(tr -d ' \r\n' < stamp/latest.txt)
-          fi
-          case "$TS" in ''|*'{'*) TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)+08:00"; echo "WARNING: OBS stamp pointer unavailable, using this job's clock" ;; esac
-          # Source branch as an extra path level; '/' is flattened so feature branches stay one level.
-          BRANCH="${SD_BRANCH:-}"
-          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
-          BRANCH="${BRANCH//\//-}"
-          echo "object_prefix=artifact/gitcode/mindiesd_vllm_omni_test/${BRANCH}/${TS}" >> "$ATOMGIT_OUTPUT"
-
-      - name: upload image to OBS
-        uses: obs-upload
-        with:
-          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
-          bucket: "mindie"
-          access-key: "${{ secrets.MINDIE_OBS_AK }}"
-          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
-          artifact-path: "image_artifacts/*.tar.gz"
-          object-prefix: "${{ steps.export_image.outputs.object_prefix }}"
-          if-no-files-found: error
+          SOURCE_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindiesd:v3.2.0-a2-ubuntu22.04-py3.12-arm64"
+          LATEST_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
+          crane cp "$SOURCE_IMAGE" "$LATEST_IMAGE"
+          echo "Published ${LATEST_IMAGE} from ${SOURCE_IMAGE}"

@@ -1,0 +1,167 @@
+# MindIE-SD daily Omni image on Ascend A2 (Linux ARM64).
+# The image builds the MindIE-SD wheel from the current source tree and
+# applies any patches still required by the selected Omni A2 nightly.
+#
+# Build from the repository root:
+#   docker build --pull --no-cache --platform linux/arm64 -t mindiesd:omni-a2 \
+#       -f docker/omni/daily/Dockerfile.a2.ubuntu .
+#
+
+# mindiesd wheel version; the source itself comes from the Docker build context.
+ARG MINDIESD_VERSION=3.2.0
+
+# --------------------------------------------------------------------------
+# Build stage: build the mindiesd wheel with Python 3.12 from the current
+# branch's source (the repository root is the build context)
+# --------------------------------------------------------------------------
+# Override at build time with --build-arg OMNI_BASE_IMAGE="$OMNI_BASE_IMAGE".
+ARG OMNI_BASE_IMAGE=quay.io/ascend/vllm-omni:nightly-20261204-4e007c8
+FROM ${OMNI_BASE_IMAGE} AS omni-base
+
+FROM omni-base AS mindiesd-builder
+
+ARG MINDIESD_VERSION
+ARG RELEASE_TYPE=daily
+ARG PACKAGE_NAME=3.3.0
+ARG OBS_ENDPOINT=obs.cn-north-4.myhuaweicloud.com
+ARG OBS_BUCKET=mindie
+
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        cmake build-essential wget && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY . /tmp/MindIE-SD
+
+# Some build farm nodes disable AVX via the Gather Data Sampling (GDS)
+# mitigation while GnuTLS still reports it as available, which makes
+# git-remote-https die of signal 4 (SIGILL) when the wheel build pulls
+# ops-tensor. The override is exported inside this RUN only, so it stays out
+# of the image config. See issue #513.
+RUN set -eu; \
+    RELEASE_TYPE="${RELEASE_TYPE:-daily}"; \
+    case "${RELEASE_TYPE}" in *'$'*|*'{'*|*'}'*) RELEASE_TYPE=daily ;; esac; \
+    PACKAGE_NAME="${PACKAGE_NAME:-3.3.0}"; \
+    case "${PACKAGE_NAME}" in *'$'*|*'{'*|*'}'*|'') PACKAGE_NAME=3.3.0 ;; esac; \
+    mkdir -p /tmp/wheelhouse; \
+        OBS_ROOT_URL="https://${OBS_BUCKET}.${OBS_ENDPOINT}/artifact/gitcode"; \
+        OBS_BUILD_NUMBER="$(wget -q -O - "${OBS_ROOT_URL}/mindiesd_vllm_omni_test/_stamp/wheel-build-number.txt" | tr -d '\r\n')"; \
+        if ! printf '%s\n' "${OBS_BUILD_NUMBER}" | grep -Eq '^[0-9]{8}\.[0-9]+$'; then echo "invalid wheel build number: ${OBS_BUILD_NUMBER}" >&2; exit 1; fi; \
+        wheel_timestamp="${OBS_BUILD_NUMBER//./}"; \
+        wheel_name="mindiesd-${PACKAGE_NAME}.dev${wheel_timestamp}-cp312-cp312-linux_$(uname -m).whl"; \
+        wheel_url="${OBS_ROOT_URL}/MindIE-SD_test/omni_1201/daily/${OBS_BUILD_NUMBER}/abi1/${wheel_name}"; \
+        echo "Selected OBS wheel: ${wheel_url}"; \
+        wget -q -O "/tmp/wheelhouse/${wheel_name}" "${wheel_url}"
+
+# --------------------------------------------------------------------------
+# Runtime stage
+# --------------------------------------------------------------------------
+FROM omni-base
+
+# --------------------------------------------------------------------------
+# Metadata labels (OCI image spec)
+# --------------------------------------------------------------------------
+LABEL maintainer="Ascend Container Team"
+LABEL description="MindIE-SD for Stable Diffusion inference on Ascend NPU"
+LABEL org.opencontainers.image.title="mindiesd"
+LABEL org.opencontainers.image.version="v3.2.0"
+LABEL org.opencontainers.image.description="MindIE-SD image with Ascend tuning/debugging tools"
+
+# --------------------------------------------------------------------------
+# Environment variables for banner
+# --------------------------------------------------------------------------
+ENV ASCEND_SOFTWARE_NAME="MindIE-SD"
+ENV ASCEND_SOFTWARE_VERSION="v3.2.0"
+
+# --------------------------------------------------------------------------
+# 1. Install MindIE-SD (wheel built from the current branch's source)
+# --------------------------------------------------------------------------
+COPY --from=mindiesd-builder /tmp/wheelhouse/mindiesd-*.whl /tmp/
+# The base image already ships the PyPI mindiesd of the same version, so pip
+# would treat this wheel as "already satisfied" and skip it. Uninstall first.
+RUN pip uninstall -y mindiesd && \
+    pip install --no-cache-dir --no-deps /tmp/mindiesd-*.whl && \
+    rm -f /tmp/mindiesd-*.whl
+
+# Fetch and apply all Git-tracked patches in the current Modelers revision.
+SHELL ["/bin/bash", "-c"]
+# Same override as the build stage, again scoped to this RUN: the patch clone
+# below also reaches a TLS endpoint through git-remote-https (issue #513).
+RUN set -eu; \
+    export GNUTLS_CPUID_OVERRIDE=0x1; \
+    patch_dir="$(mktemp -d)"; \
+    trap 'rm -rf -- "$patch_dir"' EXIT; \
+    GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -c credential.helper= clone \
+        --branch main --depth=1 --no-tags https://modelers.cn/MindIE/sd_patch.git "$patch_dir"; \
+    printf 'Omni patch revision: %s\n' "$(git -C "$patch_dir" rev-parse HEAD)"; \
+    git -C "$patch_dir" ls-files -z -- '*.patch' > "$patch_dir/.git/omni-patches"; \
+    if [ ! -s "$patch_dir/.git/omni-patches" ]; then \
+        printf 'No additional Omni patches required by this patch revision\n'; \
+    fi; \
+    cd /vllm-workspace/vllm-omni; \
+    printf 'Omni revision: %s\n' "$(git rev-parse HEAD)"; \
+    git update-index --refresh; \
+    while IFS= read -r -d '' patch; do \
+        git apply --index "$patch_dir/$patch"; \
+        printf 'Applied: %s\n' "$patch"; \
+    done < "$patch_dir/.git/omni-patches"; \
+    printf 'Patched Omni Git tree: %s\n' "$(git write-tree)"
+
+ENV VLLM_WORKER_MULTIPROC_METHOD=spawn
+
+# --------------------------------------------------------------------------
+# 2. Install msprobe (precision debugging tool)
+#    --no-deps: base image already provides click, lxml, requests, rich, etc.
+# --------------------------------------------------------------------------
+RUN pip install --no-cache-dir --no-deps msprobe==0.1.4
+
+# --------------------------------------------------------------------------
+# 3. Install msmodelslim (model compression / quantization tool)
+# --------------------------------------------------------------------------
+RUN export PIP_EXTRA_INDEX_URL=https://mirrors.huaweicloud.com/ascend/repos/pypi && \
+    pip install --no-cache-dir msmodelslim==26.1.0
+
+# --------------------------------------------------------------------------
+# 4. Install msprof-analyze (MindStudio Profiler analysis tool)
+#    --no-deps: base image already provides click, tabulate, networkx,
+#    jinja2, PyYaml, tqdm, prettytable, ijson, numpy, pandas, etc.
+# --------------------------------------------------------------------------
+RUN export PIP_EXTRA_INDEX_URL=https://mirrors.huaweicloud.com/ascend/repos/pypi && \
+    pip install --no-cache-dir --no-deps msprof-analyze==26.2.0
+
+# --------------------------------------------------------------------------
+# 5. Ensure ffmpeg and ffprobe are available (fallback if omitted by base image)
+# --------------------------------------------------------------------------
+RUN if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then \
+        apt-get update && \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg && \
+        rm -rf /var/cache/apt/* /var/lib/apt/lists/*; \
+    fi && \
+    ffmpeg -version >/dev/null && \
+    ffprobe -version >/dev/null
+
+# --------------------------------------------------------------------------
+# Copy banner script
+# --------------------------------------------------------------------------
+COPY docker/omni/scripts/banner.sh /usr/local/bin/banner.sh
+RUN chmod +x /usr/local/bin/banner.sh
+
+RUN PYTHON_BIN="$(command -v python3.12)" && \
+    ln -sf "${PYTHON_BIN}" /usr/local/bin/python3 && \
+    /usr/local/bin/python3 -m pip --version && \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server && \
+    rm -rf /var/lib/apt/lists/* && \
+    if ! id runner >/dev/null 2>&1; then useradd -m -s /bin/bash runner; fi && \
+    mkdir -p /run/sshd /home/runner/.ssh /etc/ssh/sshd_config.d && \
+    chmod 700 /home/runner/.ssh && \
+    chown -R runner:runner /home/runner/.ssh && \
+    printf '%s\n' 'PubkeyAuthentication yes' 'PasswordAuthentication yes' 'PermitRootLogin yes' \
+        > /etc/ssh/sshd_config.d/99-pytest-orch.conf
+# --------------------------------------------------------------------------
+# Entrypoint & CMD
+#   Start sshd for pytest-orch, then chain into the supplied command (CMD by
+#   default). The entrypoint is inline so no additional script file is needed.
+# --------------------------------------------------------------------------
+ENTRYPOINT ["/bin/bash", "-c", "ssh-keygen -A && /usr/sbin/sshd && exec \"$@\"", "bash"]
+CMD ["/bin/bash"]

@@ -1,8 +1,6 @@
 name: test_Nightly-MindIE-SD
 
 on:
-  schedule:
-    - cron: '0 8 * * *'
   workflow_dispatch:
     inputs:
       branch:
@@ -47,11 +45,13 @@ on:
         type: string
         required: false
         default: "3.3.0"
+  # schedule:
+  #   - cron: '0 8 * * *'
 env:
   # ========== Image SWR info (kept in sync with the buildkit build output) ==========
-  NIGHTLY_IMAGE: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/ascend_mindie_sd"
-  # Output tag consumed by the smoke test: the ubuntu / aarch64 / 910b lane in the buildkit workflow
-  NIGHTLY_IMAGE_TAG: "gitcode-action-test-latest"
+  NIGHTLY_IMAGE: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie"
+  # The A2/arm64 business image is additionally published under this smoke-test tag
+  NIGHTLY_IMAGE_TAG: "latest_test"
   SD_BRANCH: ${{ inputs.branch != '' && inputs.branch || atomgit.ref_name }}
   SD_RELEASE_TYPE: ${{ inputs.release_type }}
   SD_PACKAGE_NAME: ${{ inputs.package_name }}
@@ -83,4 +83,4 @@ stages:
         name: Test_nightly_smoke
         uses: .gitcode/workflows/.test_nightly_smoke.yml
         with:
-          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/ascend_mindie_sd:gitcode-action-test-latest"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
