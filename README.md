@@ -71,7 +71,7 @@ MindIE SD 架构和关键特性详见[架构介绍](docs/zh/architecture.md)。
 
 ## ⚡️ 快速入门
 
-[快速开始](docs/zh/quick_start.md)：以wan2.1为例，介绍使用MindIE SD后的整体加速效果。
+[快速开始](docs/zh/quick_start.md)：以 MiniMax-H3 为例，介绍在 Ascend 950PR / 950DT 上使用 MindIE SD + vLLM-Omni 生成音视频的完整流程。
 
 ## 📚 开发文档
 
