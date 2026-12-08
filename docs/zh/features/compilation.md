@@ -2,7 +2,7 @@
 
 MindIE SD 基于 PyTorch 的 `torch.compile` 编译器提供自定义后端 `MindieSDBackend()`，在昇腾芯片上提供两种互补的加速能力。
 
-- **Pattern 融合**：利用 Pattern Matcher 将常见算子组合自动替换为昇腾融合算子，减少 kernel 启动开销
+- **Pattern 融合**：利用 Pattern Matcher 将常见算子组合自动替换为昇腾融合算子，减少 Kernel 启动开销
 - **ACLGraph 加速**：通过 `torch.npu.NPUGraph` 将计算图捕获为静态执行图，replay 时跳过动态图调度
 
 两项能力通过 `CompilationConfig` 统一控制。
@@ -76,10 +76,10 @@ Pattern 融合的开关通过 `fusion_patterns` 控制：
 |fusion_patterns.enable_rms_norm| `True` | RMSNorm 融合 |
 |fusion_patterns.enable_rope| `True` | RoPE 融合 |
 |fusion_patterns.enable_adalayernorm| `True` | AdaLayerNorm 融合 |
-|fusion_patterns.enable_fast_gelu| `True` | fastGELU 融合 |
+|fusion_patterns.enable_fast_gelu| `True` | fastGelu 融合 |
 |fusion_patterns.enable_mul_add| `True` | Mul+Add 融合 |
 |fusion_patterns.enable_gelu_quant_fusion| `False` | gelu → 动态 MX 量化链融合为 `npu_gelu_quant`；默认关闭，需 NPU 数值回归后再开启 |
-|fusion_patterns.enable_rope_cast_fusion| `False` | 消除 `npu_rotary_mul` 两端的 fp32 cast；默认关闭，需质量回归后再开启 |
+|fusion_patterns.enable_rope_cast_fusion| `False` | 消除 `npu_rotary_mul` 两端的 FP32 cast；默认关闭，需质量回归后再开启 |
 |fusion_patterns.gelu_quant_approximate| `"tanh"` | gelu-quant 融合在链头为 `npu_fast_gelu`（无可透传的近似参数）时采用的近似模式；链头为 `aten.gelu` 时透传其自身设置 |
 
 ## 后端选择（backend_mode）
@@ -117,8 +117,8 @@ MindIE SD 在 `npugraph_ex_options` **未显式配置该项时默认置为 `Fals
 
 典型现象（偶发，同一配置时过时不过，单次运行不具备判别力）：
 
-- `RuntimeError: Dynamo failed to run FX node with fake tensors: call_method view(...)`，报错中的符号取值在 `1e12` 量级；
-- `RuntimeError: The size of tensor a (5736774568800) must match the size of tensor b (0) ...`；
+- `RuntimeError: Dynamo failed to run FX node with fake tensors: call_method view(...)`，报错中的符号取值在 `1e12` 量级。
+- `RuntimeError: The size of tensor a (5736774568800) must match the size of tensor b (0) ...`。
 - `RuntimeError: shape '[5833846557024, 34, 25, ...]' is invalid for input of size ...`。
 
 由于默认值已关闭跨图复用，通常无需额外配置；确实需要共享内存池时再显式打开：
@@ -146,7 +146,7 @@ noise_pred = noise_pred_uncond + scale * (noise_pred_cond - noise_pred_uncond)
 #          = noise_pred_uncond            # cond 已被覆盖，引导项恒为 0
 ```
 
-引导项归零，等效 `guide_scale=1`。**不会报错**，但生成结果的动态与文本响应明显变差：背景几乎静止、主体没有动作，而画面主体仍与参考图一致（图像条件始终在，所以看起来"功能正常"）。
+引导项归零，等效 `guide_scale=1`。**不会报错**，但生成结果的动态与文本响应明显变差：背景几乎静止、主体没有动作，而画面主体仍与参考图一致（图像条件始终在，所以看起来“功能正常”）。
 
 MindIE SD 在未显式配置该项时默认置为 `True`，首次生效时打印一条提示；显式置 `False` 会打印一次风险告警。代价是每次 replay 多一次输出拷贝，并额外占用一份输出大小的显存。`aclgraph_only` / `aclgraph_with_compile` 路径不受此问题影响，因为它们由 `safe_output_mode`（默认 `True`）在每次 replay 后克隆输出。
 
@@ -197,7 +197,7 @@ CompilationConfig.aclgraph_breakpoints = ["transformer_blocks_0", "transformer_b
 - 返回结构按原始 `output` 的容器类型与顺序组装；由非末段产生的图输出同样会被返回，不会丢失。
 - 当前仅在 `aclgraph_only` 下生效；`aclgraph_with_compile` 会告警并退回整图捕获。
 
-**限制**：分段捕获按首次捕获时的输入形状固定。运行时 shape/dtype 与捕获时不一致会显式抛出 `RuntimeError`（不会静默错算），请在模型侧保持一致（必要时要 padding 到固定长度）。捕获期被固化进 kernel 参数的标量输入（`int`/`bool`/`float`/`str`）同理：回放时按值校验，取值变化同样直接报错。
+**限制**：分段捕获按首次捕获时的输入形状固定。运行时 shape/dtype 与捕获时不一致会显式抛出 `RuntimeError`（不会静默错算），请在模型侧保持一致（必要时要 padding 到固定长度）。捕获期被固化进 Kernel 参数的标量输入（`int`/`bool`/`float`/`str`）同理：回放时按值校验，取值变化同样直接报错。
 
 ### 变长输入处理
 
@@ -231,20 +231,20 @@ for audio_chunk in chunks:
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
 |MINDIE_SD_ATTENTION_DYNAMO_DISABLE| `1` | 对 `attention_forward` 关闭 Dynamo 追踪。关闭追踪是为绕开旧环境 autocast 相关的 trace 崩溃，避免打断整图编译。设为 `0` 可让 attention 回到图内，用于在 NPU 上复验该崩溃是否已消失并做 A/B 对比 |
-|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | 进程级 Dynamo 兼容补丁：NPU 下的 triton/TMA 设备探测、`torch_npu` 对 `os.getenv` 的包装（会导致 trace 期碎图）。设为 `0` 整体关闭，用于与 torch_npu 官方补丁共存或排除本补丁影响 |
+|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | 进程级 Dynamo 兼容补丁：NPU 下的Ttriton/TMA 设备探测、`torch_npu` 对 `os.getenv` 的包装（会导致 trace 期碎图）。设为 `0` 整体关闭，用于与 torch_npu 官方补丁共存或排除本补丁影响 |
 |MINDIE_SD_ADALN_DTYPE_ALIGN| `1` | AdaLayerNorm 融合前把调制量对齐到 `x.dtype`。融合算子要求所有输入 dtype 一致，不能依赖 eager 的类型提升。设为 `0` 关闭对齐，此时需调用方自行保证 dtype 一致 |
 
 ### 问题定位技巧
 
-- 相关的定位手段与 PyTorch 的 compile 一致，[mindie_sd_backend.py](../../../mindiesd/compilation/mindie_sd_backend.py)中定义了日志模块，开启后，可以观察到pattern使能前后的图变化情况。配合torch.compile缩小范围，可以识别pattern失效的原因。
+- 相关的定位手段与 PyTorch 的 compile 一致，[mindie_sd_backend.py](../../../mindiesd/compilation/mindie_sd_backend.py)中定义了日志模块，开启后，可以观察到Pattern使能前后的图变化情况。配合`torch.compile`缩小范围，可以识别Pattern失效的原因。
 - 通过控制compile的范围，可以有效控制问题定位的范围。
 - 其他定位手段可以参考[PyTorch](https://docs.pytorch.org/docs/main/generated/torch.compile.html)官网。
 
 ## 参考示例
 
-- **[FLUX.1-dev 模型推理优化指南](../../../examples/cache-dit/FLUX.1-dev.md)**：在 FLUX.1-dev 上组合使用 `MindieSDBackend()` 编译优化与 Cache-DiT DBCache 的单卡端到端案例。可作为落地参考的完整示例，主要内容包括：
+- **[FLUX.1-dev模型推理优化指南](../../../examples/cache-dit/FLUX.1-dev.md)**：在 FLUX.1-dev 上组合使用 `MindieSDBackend()` 编译优化与 Cache-DiT DBCache 的单卡端到端案例。可作为落地参考的完整示例，主要内容包括：
 
-  - 优化前后对比：同一推理代码在未使能 / 使能编译优化两种运行下的耗时对比方法与预期效果
-  - 落地要点：`pip install cache-dit` 安装依赖；DB cache 依赖 `PYTORCH_NPU_ALLOC_CONF='expandable_segments:True'` 环境变量，否则可能内存溢出
-  - 效果验证：通过 `MINDIE_LOG_LEVEL=debug` 观察 `PatternMatchPass replace` 匹配数量，确认 RMSNorm、RoPE 等融合算子被替换后再统计耗时
-  - 完整可运行脚本：整合编译优化与 transformer 双流/单流 block 的缓存参数配置
+  - 优化前后对比：同一推理代码在未使能 / 使能编译优化两种运行下的耗时对比方法与预期效果。
+  - 落地要点：`pip install cache-dit` 安装依赖；DBCache 依赖`PYTORCH_NPU_ALLOC_CONF='expandable_segments:True'` 环境变量，否则可能内存溢出。
+  - 效果验证：通过 `MINDIE_LOG_LEVEL=debug` 观察 `PatternMatchPass replace` 匹配数量，确认 RMSNorm、RoPE 等融合算子被替换后再统计耗时。
+  - 完整可运行脚本：整合编译优化与 transformer 双流/单流 block 的缓存参数配置。

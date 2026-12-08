@@ -2,9 +2,9 @@
 
 本文档介绍 MindIE SD 的安装指导，涵盖 Python 包安装（安装依赖、快速安装、源码安装）与 vLLM-Omni 镜像安装两种方式，适用于需要安装 MindIE SD 的用户。
 
-## Python 包安装
+## Python包安装
 
-MindIE SD 是一个 Python 包，它基于 PyTorch 构建，可以轻松集成到 Python 应用程序中。
+MindIE SD 是一个 Python 包，它基于PyTorch构建，可以轻松集成到 Python 应用程序中。
 
 Python 包安装适用于大多数使用场景，但需要手动安装 CANN。如果希望免去手动安装 CANN 的步骤，也可以选择镜像安装：直接从昇腾社区拉取镜像并启动容器即可。
 
@@ -12,12 +12,12 @@ Python 包安装适用于大多数使用场景，但需要手动安装 CANN。�
 
 * OS: Linux
 * Python: >=3.10
-* Python 依赖：以仓库根目录 `requirements.txt` 为准
+* Python 依赖: 以仓库根目录 `requirements.txt` 为准
 * CANN: 9.0.0, 9.0.1, 9.1.0
 
 #### CANN 安装
 
-MindIE SD 依赖 CANN Toolkit 开发套件包和 CANN ops 算子包，请参考 <a href="https://gitcode.com/cann/ops-cv/blob/master/docs/zh/install/quick_install.md" target="_blank" rel="noopener noreferrer">CANN 软件安装指南</a>。
+MindIE SD 依赖 CANN Toolkit 开发套件包和 CANN ops 算子包，请参考 <a href="https://gitcode.com/cann/ops-cv/blob/master/docs/zh/install/quick_install.md" target="_blank" rel="noopener noreferrer">CANN软件安装指南</a>。
 
 安装完成后，执行以下命令设置环境变量（以默认安装路径为例）：
 
@@ -30,7 +30,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 1. MindIE SD主要依赖TorchNPU的版本，会尽力满足其对CANN以及Python版本的要求。
 2. CANN版本安装后，安装路径下提供进程级环境变量设置脚本`set_env.sh`，以自动完成环境变量设置，该脚本包含如[表1 环境变量](#table_environment0001)所示的LD_LIBRARY_PATH和ASCEND_CUSTOM_OPP_PATH，用户进程结束后自动失效。
 
-**表 1** 环境变量<a id="table_environment0001"></a>
+**表1** 环境变量<a id="table_environment0001"></a>
 
 |环境变量|说明|
 |--|--|
@@ -56,9 +56,9 @@ pip install mindiesd
 
 ### 源码安装
 
-在某些情况下，您可能需要从源代码安装 MindIE SD，以便尝试最新功能，或者根据您的特定需求自定义库。
+在某些情况下，可能需要从源代码安装 MindIE SD，以便尝试最新功能，或者根据特定需求自定义库。
 
-您可以按照以下步骤从源代码安装 MindIE SD：
+用户可以按照以下步骤从源代码安装 MindIE SD。
 
 1. 克隆仓库&进入项目：
 
@@ -105,30 +105,36 @@ pip install mindiesd
 * 本地构建：克隆仓库并切换到 `dev` 分支，进入 `docker/omni` 目录后，使用对应产品的 Dockerfile 构建。当前基础镜像仅提供 `linux/amd64`。
 
   <!-- npu="910b" id2 -->
+
   ```bash
   # Atlas 800I A2推理服务器
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
   docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-910b-ubuntu22.04-py3.12 -f Dockerfile.a2.ubuntu .
   ```
+
   <!-- end id2 -->
 
   <!-- npu="A3" id1 -->
+
   ```bash
   # Atlas 800I A3超节点服务器
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
   docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-a3-ubuntu22.04-py3.12 -f Dockerfile.a3.ubuntu .
   ```
+
   <!-- end id1 -->
 
   <!-- npu="950" id3 -->
+
   ```bash
   # Ascend 950PR&950DT系列产品
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
   docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-950-ubuntu22.04-py3.12 -f Dockerfile.a5.ubuntu .
   ```
+
   <!-- end id3 -->
 
-镜像的运行参数、硬件要求与二次开发等详细说明，请参考 [vLLM-Omni 镜像说明](../../docker/omni/OVERVIEW.zh.md)。完整镜像 Tag 清单见 [Supported Tags](../../docker/supported_tags.md)。
+镜像的运行参数、硬件要求与二次开发等详细说明，请参考 [vLLM-Omni镜像说明](../../docker/omni/OVERVIEW.zh.md)。完整镜像 Tag 清单见 [Supported Tags](../../docker/supported_tags.md)。

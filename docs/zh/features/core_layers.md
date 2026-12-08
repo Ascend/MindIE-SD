@@ -94,7 +94,7 @@ with torch.inference_mode():
     out = block_causal_attention(query, key, value, spans=spans, backend="flex")
 ```
 
-在 Ascend 950PR&950DT系列产品 eager 推理中，auto 在**序列长度至少 28,000 且分段调用至少 8 次**时尝试 Flex。每个 span 和每个非空因果间隔各算一次，包括首尾间隔。该阈值由 950PR 的 BF16 数据标定。Flex 支持头维 128 的 FP16 和 BF16，auto 在条件不满足或缺少匹配的包内执行器时走 piecewise。显式指定 flex 会跳过性能阈值，输入不支持或缺少执行器时报错。推理时只加载预编译内核，算子执行错误会传给调用方。
+在 Ascend 950PR&950DT系列产品上 eager 推理中，auto 在**序列长度至少 28,000 且分段调用至少 8 次**时尝试 Flex。每个 span 和每个非空因果间隔各算一次，包括首尾间隔。该阈值由 950PR 的 BF16 数据标定。Flex 支持头维 128 的 FP16 和 BF16，auto 在条件不满足或缺少匹配的包内执行器时走 piecewise。显式指定 flex 会跳过性能阈值，输入不支持或缺少执行器时报错。推理时只加载预编译内核，算子执行错误会传给调用方。
 
 ### attention_forward_varlen
 
@@ -390,7 +390,7 @@ apply_rotary_pos_emb(
 | Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器 | `BSND`、`TND` | `half` | 64 或 128 | `float16`、`bfloat16`、`float32` |
 | Ascend 950PR&950DT系列产品 | `BSND`、`SBND`、`BNSD`、`TND` | `half`、`interleave`、`quarter` | 不超过 1024，且满足模式和后端限制 | `float16`、`bfloat16`、`float32` |
 
-上表Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器范围不包含 Atlas 200I/500 A2 推理产品，引用的 CANN 接口不支持这些产品。其他产品及版本差异请查阅 [TorchNPU 接口文档](https://gitcode.com/Ascend/op-plugin/blob/master/docs/zh/custom_APIs/torch_npu/torch_npu-apply_rotary_pos_emb.md)与安装版本对应的 CANN 文档。通过 Python 包装层的布局/模式校验，不代表可以绕过上述限制。
+上表Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器范围不包含 Atlas 200I/500 A2 推理产品，引用的 CANN 接口不支持这些产品。其他产品及版本差异请查阅 [TorchNPU接口文档](https://gitcode.com/Ascend/op-plugin/blob/master/docs/zh/custom_APIs/torch_npu/torch_npu-apply_rotary_pos_emb.md)与安装版本对应的 CANN 文档。通过 Python 包装层的布局/模式校验，不代表可以绕过上述限制。
 
 当前 RoPE 回归用例已在 Ascend 950PR、`TorchNPU 2.9.0.post4`、CANN 9.1 上验证；这不代表已覆盖所有设备、版本、每头维度或布局/模式/数据类型组合。
 
