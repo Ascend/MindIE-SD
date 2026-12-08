@@ -23,7 +23,7 @@
 获取帮助：
 
 - [MindIE 镜像仓库](https://www.hiascend.com/developer/ascendhub/detail/af85b724a7e5469ebd7ea13c3439d48f)
-- [MindIE SD 文档](https://gitcode.com/Ascend/MindIE-SD/blob/master/docs/zh/index.md)
+- [MindIE SD 文档](https://gitcode.com/Ascend/MindIE-SD/blob/dev/docs/zh/index.md)
 - [昇腾开发者社区](https://www.hiascend.com/developer)
 - [问题反馈](https://gitcode.com/Ascend/MindIE-SD/issues)
 
@@ -306,18 +306,18 @@ Wan2.2 dummy weight verification PASSED
 - 基础镜像标签仅提供 `linux/amd64`（x86_64）架构。
 - 实测 Ascend 950PR 环境不存在 `/dev/devmm_svm` 设备（910B/A3 环境存在该设备）。上文运行命令已相应移除该设备映射；若自行编写启动命令，请勿挂载该设备，否则 `docker run` 会因设备缺失直接报错。
 - 运行命令中的 `/dev/davinciN` 设备映射需按实际卡数调整：实测单卡 950PR 环境仅存在 `/dev/davinci0`，直接照抄多卡示例中的 `davinci1`~`davinci3` 会因设备不存在而启动失败。
-- 基础镜像默认 `SOC_VERSION=Ascend950dt_9582`（对应 950DT），在 Ascend 950PR 实机上经运行时自动适配可正常使用。
+- 基础镜像默认 `SOC_VERSION=Ascend950DT_9582`（对应 950DT），在 Ascend 950PR 实机上经运行时自动适配可正常使用。
 - 宿主机需安装与 CANN 9.1.0 配套的 NPU 驱动（实测 25.7.rc1.10）及 Ascend Docker Runtime，并按上文挂载驱动库与设备文件。
 - 本仓正式 tag 命名（如 `v3.1.0-...-950-...-py3.12`）与昇腾镜像仓库实际发布 tag（`v3.1.0-A5-ubuntu22.04-py3.11`，镜像内 Python 实为 3.12.13）存在差异，镜像拉取请以[昇腾镜像仓库](https://www.hiascend.com/developer/ascendhub/detail/7c3b1b7c5151469a98ac08b868dab45f)页面为准，两者对应关系待维护者确认（见 [issue #267](https://gitcode.com/Ascend/MindIE-SD/issues/267)）。
 - 在无法运行容器 runtime 的受限环境（例如禁止创建 namespace 的开发容器）中，可通过 `skopeo copy` 拉取镜像、`umoci unpack` 解包并 `chroot` 进入 rootfs 的方式完成镜像内容与基础功能的等价验证，完整记录参见 [issue #267](https://gitcode.com/Ascend/MindIE-SD/issues/267)。
 
 ## 兼容性变更说明
 
-请参考 [MindIE SD 文档](https://gitcode.com/Ascend/MindIE-SD/blob/master/docs/zh/index.md) 获取最新的版本发布说明和兼容性信息。
+请参考 [MindIE SD 文档](https://gitcode.com/Ascend/MindIE-SD/blob/dev/docs/zh/index.md) 获取最新的版本发布说明和兼容性信息。
 
 ## 许可证/免责声明
 
-本镜像采用 **木兰宽松许可证 第2版（Mulan PSL v2）** 授权。完整许可文本请参见 [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/master/LICENSE.md) 文件。
+本镜像采用 **木兰宽松许可证 第2版（Mulan PSL v2）** 授权。完整许可文本请参见 [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/dev/LICENSE.md) 文件。
 
 拉取并使用本容器镜像即表示您接受华为容器许可协议的条款和条件。许可副本可通过以下地址获取：<https://www.hiascend.com/legal/ascendhub-download>
 

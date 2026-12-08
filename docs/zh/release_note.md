@@ -49,7 +49,7 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 ## 版本使用注意事项
 
-- 以下能力仅支持 Ascend 950PR&950DT系列产品：`quant_four_over_six_a5` 量化算子、rf_v3 块稀疏注意力 MXFP4 档位（`precision="mxfp4"`）、EQBSA qmode1 mix 路径、FFN 融合算子的融合路径（其他平台自动回退原生算子链）。
+- 以下能力仅支持Ascend 950PR&950DT系列产品：`quant_four_over_six_a5` 量化算子、rf_v3 块稀疏注意力 MXFP4 档位（`precision="mxfp4"`）、EQBSA qmode1 mix 路径、FFN 融合算子的融合路径（其他平台自动回退原生算子链）。
 - vLLM-Omni 联合镜像仅支持 linux/amd64 平台。
 
 ## 3.2.0更新说明
@@ -62,11 +62,11 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 | 2    | FP8 注意力模式枚举与 FIA 全量化路径扩展。新增 `FP8FAMode` 枚举（`HIGH_PRECISION`（默认）与 `C8V16_TILING512`），`QuantConfig`/`OnlineQuantConfig` 新增 `fp8_fa_mode` 配置项，一次性绑定量化块、`value_quant_mode` 与 `inner_precise`；FIA 算子新增 FP8 per-block V512 量化路径与 C8V16（inner_precise=4）全量化路径。 |
 | 3    | Eagle 块稀疏注意力算子族（EQBSA/EBSA）。新增 `eagle_quant_block_sparse_attention` 量化块稀疏注意力算子（Q/K INT8 + V FP8 混合精度，叠加量化与块稀疏降低长序列开销），并补齐 Ascend 950PR&950DT系列产品 qmode1 mix 路径；新增 `eagle_block_sparse_attention` 非量化块稀疏注意力算子，BlockK 支持放宽至 64（16 对齐）；MiniMax-H3 模型的 EQBSA 经 rf_v3 稀疏注意力路由接入。 |
 | 4    | BF16→FP4 自适应量化算子。新增 `quant_four_over_six_a5` 算子，支持 BF16 输入到 FP4（FLOAT4_E2M1）的 4/6 自适应动态 MX 量化（E8M0 缩放、blocksize=32），适配 Ascend 950PR&950DT系列产品。 |
-| 5    | FFN 融合算子。新增 FFN 前向融合算子，将 linear→act→linear 三次 kernel launch 融合为单 kernel，激活支持 gelu/silu/swiglu，适配 Ascend 950PR&950DT系列产品，其他平台自动回退原生算子链；提供 Python 接口 `mindiesd.layers.eagle_ffn_linear`。 |
+| 5    | FFN 融合算子。新增 FFN 前向融合算子，将 linear→act→linear 三次 kernel launch 融合为单 kernel，激活支持 gelu/silu/SwiGLU，适配 Ascend 950PR&950DT系列产品，其他平台自动回退原生算子链；提供 Python 接口 `mindiesd.layers.eagle_ffn_linear`。 |
 | 6    | USP 序列并行注意力。新增 `mindiesd.layers.usp.usp_attention` 接口，单次调用组合 Ulysses 序列并行、KV AllGather、通信量化（FP8 E4M3/MXFP8，量化 payload 与 scale 分离通信）与注意力计算，支持按 head 切分的双流 overlap 流水执行。 |
 | 7    | 稀疏注意力能力增强。`sparse_attention` 新增 `video_spans` 参数，单次 RainFusion 调用完成多视频 clip 的空间重排、全局 block 选择与原始 token 顺序恢复，非视频 token 保持 dense 计算；Ascend 950PR&950DT系列产品上 SparseLinearAttention 的 BLKK 对齐约束放宽至 16。 |
 | 8    | MXFP4 块稀疏注意力。rf_v3 稀疏注意力新增 `precision="mxfp4"` 档位，Q/K 经 Hadamard 旋转后量化为 FP4 E2M1 + E8M0 缩放，经 `aclnnBlockSparseAttentionV3` 执行，仅支持 Ascend 950PR&950DT系列产品。 |
-| 9    | 编译融合 pattern 扩展。Wan2.2 新增 5 类编译融合 pattern（qk_norm、adaLN 调制、RoPE、FastGelu、残差门控）并支持 bf16/fp32 双精度与模型级 bf16 精度统一；MiniMax-H3 新增 RMSNorm/RoPE 融合与 AdaLN/SwiGLU/残差门控 Triton 单 kernel 融合；Qwen-Image 新增 RoPE 与 norm_out AdaLN 融合 pattern；配套新增 13 个 `FusionPatterns` 开关。 |
+| 9    | 编译融合 pattern 扩展。Wan2.2 新增 5 类编译融合 pattern（qk_norm、AdaLN 调制、RoPE、FastGelu、残差门控）并支持 bf16/fp32 双精度与模型级 bf16 精度统一；MiniMax-H3 新增 RMSNorm/RoPE 融合与 AdaLN/SwiGLU/残差门控 Triton 单 kernel 融合；Qwen-Image 新增 RoPE 与 norm_out AdaLN 融合 pattern；配套新增 13 个 `FusionPatterns` 开关。 |
 | 10   | MoE MXFP8 的 GMMFR 融合支持。MXFP8 量化 MoE 场景下支持 GMMFR 融合，减少 MoE 前向计算的 kernel launch 与数据搬移。 |
 | 11   | 新融合算子 `mul_add` 与 `norm_rope_concat`。`mul_add` 实现 y = a + b*c 门控广播融合；`norm_rope_concat` 实现 LayerNorm/RMSNorm + RoPE + KV Concat 三合一融合，支持训练模式输出 mean/rstd。 |
 | 12   | mindie_bench 算子性能基准工具。新增 `benchmarks/scripts/mindie_bench.py` 命令行工具（run/report/compare 子命令），内置 NPU 后端与 FA/BSA/GMM/MM 算子定义，支持序列长度扫描、基线快照、HTML/CSV 报告与 CI 阈值门禁。 |
@@ -158,10 +158,10 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 ### 升级后对现行系统的影响
 
-- MoE 接口参数已重命名：以关键字方式调用 `fused_moe(..., tokens_full=..., reduce_results=...)` 的既有代码需迁移为 `inputs_sharded=` / `reduce_routed_out=`；直接调用 `resolve_dispatcher_class` 的代码需显式传入 `top_k`。参数默认值语义保持不变（原 `tokens_full=True` 等价于现 `inputs_sharded=False`）。
-- 新版 CANN toolkit（不再交付 TBE/TIK 工程模板）环境下 TIK 算子自动跳过构建，依赖 TIK 算子产物的构建流程需关注。
-- dummy run 示例命令行参数调整：`--compute-precision` 与布尔 `--quant` 参数已移除，统一改用 `--quant {fp32,bf16,w8a8}`；`examples/dummy_run` 依赖 diffusers 升级至 0.40.0。
-- vLLM-Omni 联合镜像基础镜像升级至 v0.32.0（Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品），镜像 tag 命名同步更新。
+- MoE接口参数已重命名：以关键字方式调用 `fused_moe(..., tokens_full=..., reduce_results=...)` 的既有代码需迁移为 `inputs_sharded=` / `reduce_routed_out=`；直接调用 `resolve_dispatcher_class` 的代码需显式传入 `top_k`。参数默认值语义保持不变（原 `tokens_full=True` 等价于现 `inputs_sharded=False`）。
+- 新版CANN toolkit（不再交付 TBE/TIK 工程模板）环境下 TIK 算子自动跳过构建，依赖 TIK 算子产物的构建流程需关注。
+- dummy run示例命令行参数调整：`--compute-precision` 与布尔 `--quant` 参数已移除，统一改用 `--quant {fp32,bf16,w8a8}`；`examples/dummy_run` 依赖 diffusers 升级至 0.40.0。
+- vLLM-Omni联合镜像基础镜像升级至 v0.32.0（Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品），镜像 tag 命名同步更新。
 
 ## 病毒扫描结果及漏洞修补列表
 

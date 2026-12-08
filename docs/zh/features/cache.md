@@ -63,7 +63,7 @@ apply(function: callable, *args, **kwargs) -> Any
 > 标准 PyTorch 调用链的可缓存模块，命中时仍会触发 `function` 上的 forward
 > pre-hook / forward hook（模块级 hook 支持 `with_kwargs`；全局 forward hook 也可
 > 触发，但全局 pre-hook 不支持 `with_kwargs`），且每个 hook 在每次
-> 逻辑前向中恰好触发一次；
+> 逻辑前向中恰好触发一次。
 > hook 收到的输出为缓存模拟输出（即未经 forward hook 处理的原始输出），且交付的
 > 是该输出的副本，原地修改型 hook（如 `out.mul_(2)`）不会改写缓存。命中时
 > pre-hook 对输入的修改不影响缓存输出（输出为缓存模拟结果）。当 `function` 为
@@ -87,7 +87,7 @@ apply(function: callable, *args, **kwargs) -> Any
 
   DiT模型在推理过程中会循环迭代T个步骤，每个步骤t都会完整地计算所有的block，而每个block都包含大量的计算操作（如下图所示）。但相邻步骤之间的latent很相似，导致推理过程中反复计算几乎相同的中间结果，造成计算冗余，推理速度慢。
 
-  ![](../../figures/dit_cache_image_1.png)
+  ![DiT推理多时间步下重复计算全部block的示意图，相邻步latent相似导致冗余计算](../../figures/dit_cache_image_1.png)
 
 <br>
 
@@ -101,7 +101,7 @@ apply(function: callable, *args, **kwargs) -> Any
 
   通过搜索脚本，根据加速比计算需要跳过的最少block数，然后从起止block开始遍历，在所有可能的组合中，找到MSE损失最小的配置作为最优解。其核心优化点在于：当缓存命中时，直接复用stepN中特定block区间的计算结果到stepM，从而将整个DiTBlock序列的正向传播计算变成一次简单的张量读取操作。
 
-    ![](../../figures/dit_cache_image_2.png)
+    ![DiTCache按block_start与block_end区间跳过计算的示意图，缓存命中时复用stepN的区间结果](../../figures/dit_cache_image_2.png)
   1. 根据加速比计算最小需要cache的block数。
   2. 在每个step中，由于block0需要计算，所以从block1开始遍历，通过计算找到最小的三组block start和block end。
   3. 遍历上一步骤中得到的所有可能的组合，计算模型cache前和cache后的MSE，找到MSE损失最小的配置作为最优解。
@@ -172,9 +172,9 @@ apply(function: callable, *args, **kwargs) -> Any
 
 - **背景**
 
-  模型在推理过程中会循环迭代T个步骤，每个步骤中包含多个block，而每个block都包含大量的计算操作，比如STA（如下图所示）。但相邻步骤之间的block中的attention层比较相似，导致推理过程中反复计算几乎相同的中间结果，造成计算冗余，推理速度慢。
+  模型在推理过程中会循环迭代T个步骤，每个步骤中包含多个block，而每个block都包含大量的计算操作，比如STA（如下图所示）。但相邻步骤之间的block中的Attention层比较相似，导致推理过程中反复计算几乎相同的中间结果，造成计算冗余，推理速度慢。
 
-  ![](../../figures/attention_cache_image_1.png)
+  ![DiT单个block内attention（STA）计算在相邻时间步重复进行的示意图](../../figures/attention_cache_image_1.png)
 
 <br>
 
@@ -188,8 +188,8 @@ apply(function: callable, *args, **kwargs) -> Any
 
   通过搜索脚本，根据加速比计算需要跳过的最小Attention次数，然后遍历起止step，在所有可能的组合中，找到MSE损失最小的配置作为最优解。其核心优化点在于：利用以空间换时间的原理，直接复用stepN的block的Attention层的计算缓存结果到stepM，显著减少Attention层的计算量。
 
-    ![](../../figures/attention_cache_image_2.png)
-  1. 根据加速比ratio，计算最小需要跳过的attention次数。
+    ![AttentionCache跳过部分Attention层的示意图，按min_interval与step_end复用stepN的缓存结果](../../figures/attention_cache_image_2.png)
+  1. 根据加速比ratio，计算最小需要跳过的Attention次数。
   2. 根据开始step和min_skip_attention计算出min_interval与step_end，并遍历所有可能的结果，计算模型cache前和cache后的MSE，找到MSE损失最小的配置作为最优解。
   3. 将上述步骤中得到的参数配置在模型中，并在执行推理时开启cache完成加速。
 
@@ -231,7 +231,7 @@ apply(function: callable, *args, **kwargs) -> Any
           block.cache = cache_agent
       ```
 
-  5. 在Transformer的block模块的forward方法中使用apply方法使能cache进行推理，其中方法第一个入参为原始执行推理的方法，其余参数与原代码保持一致
+  5. 在Transformer的block模块的forward方法中使用apply方法使能cache进行推理，其中方法第一个入参为原始执行推理的方法，其余参数与原始代码保持一致
 
       ```python
       # 使能attention cache
@@ -255,7 +255,7 @@ apply(function: callable, *args, **kwargs) -> Any
 
 - **原理**
 
-  通过减少、调整或跳过扩散模型去噪过程中的某些步骤，在尽量不损失精度的前提下，减少DitModule数量，避免冗余计算，实现模型推理加速。
+  通过减少、调整或跳过扩散模型去噪过程中的某些步骤，在尽量不损失精度的前提下，减少DiTModule数量，避免冗余计算，实现模型推理加速。
 
 <br>
 
@@ -263,5 +263,5 @@ apply(function: callable, *args, **kwargs) -> Any
 
   <ul>
       <li>修改timestep的数值：例如从50减少到20，从而提升推理速度。</li>
-      <li>Adastep采样：是一种自适应的、动态的时间步跳过算法。它的核心思想：在推理过程中实时评估latent当前状态，动态决定跳过step间差异较小的若干步，以达到快速收敛的目的。当前该方法仅在CogVideoX中使用，其他模型没有使用，被DiTCache、AttnCache替代。 </li>
+      <li>Adastep采样：是一种自适应的、动态的时间步跳过算法。它的核心思想：在推理过程中实时评估latent当前状态，动态决定跳过step间差异较小的若干步，以达到快速收敛的目的。当前该方法仅在CogVideoX中使用，其他模型没有使用，被DiTCache、AttentionCache替代。</li>
   </ul>

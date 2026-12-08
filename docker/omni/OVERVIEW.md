@@ -23,7 +23,7 @@ This image is maintained by the [MindIE community](https://www.hiascend.com/en/d
 Get help:
 
 - [MindIE image repository](https://www.hiascend.com/developer/ascendhub/detail/af85b724a7e5469ebd7ea13c3439d48f)
-- [MindIE SD documentation](https://gitcode.com/Ascend/MindIE-SD/blob/master/docs/en/index.md)
+- [MindIE SD documentation](https://gitcode.com/Ascend/MindIE-SD/blob/dev/docs/en/index.md)
 - [Atlas Developer Community](https://www.hiascend.com/developer)
 - [Issue feedback](https://gitcode.com/Ascend/MindIE-SD/issues)
 
@@ -306,18 +306,18 @@ Wan2.2 dummy weight verification PASSED
 - The base image tags are provided for `linux/amd64` (x86_64) only.
 - The `/dev/devmm_svm` device does not exist on the tested Ascend 950PR environment (it does exist on 910B/A3 environments). The 950PR&950DT products run command above has removed that device mapping accordingly; do not mount it in custom launch commands, otherwise `docker run` fails immediately because the device is missing.
 - The `/dev/davinciN` device mappings in the run command must be adjusted to the actual number of NPUs: on the tested single-card 950PR environment only `/dev/davinci0` exists, and copying the multi-card example with `davinci1`~`davinci3` verbatim fails because those devices are missing.
-- The base image defaults to `SOC_VERSION=Ascend950dt_9582` (950DT); it also works on Ascend 950PR through runtime adaptation, as verified on a physical machine.
+- The base image defaults to `SOC_VERSION=Ascend950DT_9582` (950DT); it also works on Ascend 950PR through runtime adaptation, as verified on a physical machine.
 - The host must install an NPU driver matching CANN 9.1.0 (25.7.rc1.10 was tested) and Ascend Docker Runtime, and mount the driver libraries and device files as shown above.
 - The formal tag naming in this repository (for example `v3.1.0-...-950-...-py3.12`) differs from the tags actually published on the Ascend image registry (`v3.1.0-A5-ubuntu22.04-py3.11`, whose image actually ships Python 3.12.13). Always pull images per the [Ascend image registry](https://www.hiascend.com/developer/ascendhub/detail/7c3b1b7c5151469a98ac08b868dab45f) page; the mapping is pending maintainer confirmation (see [issue #267](https://gitcode.com/Ascend/MindIE-SD/issues/267)).
 - In restricted environments without a container runtime (for example development containers where creating namespaces is forbidden), an equivalent verification can be done via `skopeo copy` to fetch the image, `umoci unpack` to extract the rootfs, and `chroot` into it. See [issue #267](https://gitcode.com/Ascend/MindIE-SD/issues/267) for the full record.
 
 ## Compatibility Changes
 
-Refer to the [MindIE SD documentation](https://gitcode.com/Ascend/MindIE-SD/blob/master/docs/en/index.md) for the latest release notes and compatibility information.
+Refer to the [MindIE SD documentation](https://gitcode.com/Ascend/MindIE-SD/blob/dev/docs/en/index.md) for the latest release notes and compatibility information.
 
 ## License & Disclaimer
 
-This image is licensed under the **Mulan Permissive Software License, Version 2 (Mulan PSL v2)**. See the [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/master/LICENSE.md) file for the full text.
+This image is licensed under the **Mulan Permissive Software License, Version 2 (Mulan PSL v2)**. See the [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/dev/LICENSE.md) file for the full text.
 
 By pulling and using this container image, you accept the terms and conditions of the Huawei Container License Agreement. A copy of the license is available at: <https://www.hiascend.com/en/legal/ascendhub-download>
 
