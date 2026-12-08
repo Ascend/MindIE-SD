@@ -71,7 +71,7 @@ For details about the MindIE SD architecture and key features, see [Architecture
 
 ## ⚡️ Quick Start
 
-[Quick Start](docs/en/quick_start.md): Using wan2.1 as an example, this document introduces the overall acceleration effect after using MindIE SD.
+[Quick Start](docs/en/quick_start.md): Using MiniMax-H3 as an example, this document describes the complete workflow of audio-video generation with MindIE SD + vLLM-Omni on Ascend 950PR / 950DT.
 
 ## 📚 Development Documentation
 
