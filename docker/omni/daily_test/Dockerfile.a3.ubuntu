@@ -49,7 +49,7 @@ RUN set -eu; \
         if ! printf '%s\n' "${OBS_BUILD_NUMBER}" | grep -Eq '^[0-9]{8}\.[0-9]+$'; then echo "invalid wheel build number: ${OBS_BUILD_NUMBER}" >&2; exit 1; fi; \
         wheel_timestamp="${OBS_BUILD_NUMBER//./}"; \
         wheel_name="mindiesd-${PACKAGE_NAME}.dev${wheel_timestamp}-cp312-cp312-linux_$(uname -m).whl"; \
-        wheel_url="${OBS_ROOT_URL}/MindIE-SD_test/omni_1201/daily/${OBS_BUILD_NUMBER}/abi1/${wheel_name}"; \
+        wheel_url="${OBS_ROOT_URL}/MindIE-SD_test/dev/daily/${OBS_BUILD_NUMBER}/abi1/${wheel_name}"; \
         echo "Selected OBS wheel: ${wheel_url}"; \
         wget -q -O "/tmp/wheelhouse/${wheel_name}" "${wheel_url}"
 

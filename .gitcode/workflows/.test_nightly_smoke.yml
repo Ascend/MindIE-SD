@@ -12,7 +12,7 @@ on:
       image_label:
         required: false
         type: string
-        default: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest"
+        default: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
         description: "Full image reference to smoke test"
   workflow_call:
     inputs:

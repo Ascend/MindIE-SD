@@ -60,6 +60,11 @@ on:
         type: string
         required: false
         default: "3.3.0"
+      wheel_builder_image_tag:
+        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
+        type: string
+        required: false
+        default: "nightly-20261125-574fb73"
   workflow_call:
     inputs:
       branch:
@@ -82,6 +87,11 @@ on:
         type: string
         required: false
         default: "3.3.0"
+      wheel_builder_image_tag:
+        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
+        type: string
+        required: false
+        default: "nightly-20261125-574fb73"
 permissions:
   project: read
   repository: read
@@ -169,9 +179,9 @@ jobs:
   build_wheel_x86:
     name: build_wheel_x86
     needs: [ stamp ]
-    runs-on: [ self-hosted, default, x86, cpu=30 ]
+    runs-on: [ self-hosted, default, x86, cpu=32 ]
     container:
-      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
       options: --user root
     steps:
       - name: checkout wheel source
@@ -231,9 +241,9 @@ jobs:
   build_wheel_arm:
     name: build_wheel_arm
     needs: [ stamp ]
-    runs-on: [ self-hosted, arm, cpu=30 ]
+    runs-on: [ self-hosted, arm, cpu=32 ]
     container:
-      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
       options: --user root
     steps:
       - name: checkout wheel source

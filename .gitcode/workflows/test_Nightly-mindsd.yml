@@ -23,6 +23,11 @@ on:
         type: string
         required: false
         default: "3.3.0"
+      wheel_builder_image_tag:
+        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
+        type: string
+        required: false
+        default: "nightly-20261125-574fb73"
   workflow_call:
     inputs:
       branch:
@@ -45,6 +50,11 @@ on:
         type: string
         required: false
         default: "3.3.0"
+      wheel_builder_image_tag:
+        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
+        type: string
+        required: false
+        default: "nightly-20261125-574fb73"
   # schedule:
   #   - cron: '0 8 * * *'
 env:
@@ -74,6 +84,7 @@ stages:
         uses: .gitcode/workflows/test_Nightly-mindie-sd-buildkit.yml
         with:
           branch: "${{ atomgit.ref_name }}"
+          wheel_builder_image_tag: "${{ inputs.wheel_builder_image_tag }}"
 
   stage_1:
     name: smoke test
