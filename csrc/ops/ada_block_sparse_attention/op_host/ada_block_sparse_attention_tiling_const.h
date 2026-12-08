@@ -9,7 +9,6 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
-
 #ifndef ADA_BLOCK_SPARSE_ATTENTION_TILING_CONST_H
 #define ADA_BLOCK_SPARSE_ATTENTION_TILING_CONST_H
 #include <cstdint>
@@ -55,4 +54,4 @@ constexpr int64_t BALANCE_LOAD_LIST_SIZE = 8L;
 constexpr int64_t COF[BALANCE_LOAD_LIST_SIZE] = {256, 384, 512, 640, 768, 896, 960, 1024};
 } // namespace optiling
 
-#endif // ADA_BLOCK_SPARSE_ATTENTION_TILING_CONST_H
+#endif

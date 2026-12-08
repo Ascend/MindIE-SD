@@ -374,7 +374,6 @@ class TestMapper:
                 "tests/layers/test_custom_ops.py",
             ],
             "csrc/ops/ada_block_sparse_attention/op_kernel/ada_block_sparse_attention.cpp": [
-                "tests/plugin/test_adablocksparseattention.py",
                 "tests/layers/flash_attn/test_sparse_attention.py",
                 "tests/layers/test_custom_ops.py",
             ],
@@ -390,7 +389,6 @@ class TestMapper:
                 "tests/layers/test_custom_ops.py",
             ],
             "csrc/plugin/ada_block_sparse_attention.cpp": [
-                "tests/plugin/test_adablocksparseattention.py",
                 "tests/layers/flash_attn/test_sparse_attention.py",
                 "tests/layers/test_custom_ops.py",
             ],
@@ -425,6 +423,8 @@ class TestMapper:
         },
         # 模式匹配（通配符）
         "pattern": {
+            "csrc/ops/ada_block_sparse_attention/*": "tests/ops/plugin/test_ada_block_sparse_attention.py",
+            "csrc/plugin/ada_block_sparse_attention.*": "tests/ops/plugin/test_ada_block_sparse_attention.py",
             "mindiesd/layers/flash_attn/*.py": "tests/layers/flash_attn/test_*.py",
             "mindiesd/compilation/patterns/*.py": "tests/compilation/patterns/test_*.py",
             "mindiesd/eplb/*.py": "tests/eplb/test_*.py",
@@ -447,8 +447,6 @@ class TestMapper:
             "csrc/ops/laser_attention/op_host/": "tests/plugin/",
             "csrc/ops/la_preprocess/op_kernel/": "tests/plugin/",
             "csrc/ops/la_preprocess/op_host/": "tests/plugin/",
-            "csrc/ops/ada_block_sparse_attention/op_kernel/": "tests/plugin/",
-            "csrc/ops/ada_block_sparse_attention/op_host/": "tests/plugin/",
             "csrc/ops/sparse_block_estimate/op_kernel/": "tests/plugin/",
             "csrc/ops/sparse_block_estimate/op_host/": "tests/plugin/",
         },
@@ -593,7 +591,6 @@ class TestMapper:
         # 常见的插件测试映射
         plugin_test_mapping = {
             "la": ["test_la.py", "test_la_preprocess.py"],
-            "ada_block_sparse_attention": ["test_adablocksparseattention.py"],
             "sparse_block_estimate": ["test_sparseblockestimate.py"],
             "adalayernorm": ["test_adalayernorm.py"],
             "layernorm": ["test_layernorm.py"],

@@ -9,21 +9,14 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
-
 #ifndef ADA_BLOCK_SPARSE_ATTENTION_TILING_STRUCT_COMPILE_INFO_H
 #define ADA_BLOCK_SPARSE_ATTENTION_TILING_STRUCT_COMPILE_INFO_H
 #include <cstdint>
 #include <vector>
 #include <queue>
 #include "exe_graph/runtime/tiling_context.h"
-#include "data_copy_transpose_tiling_def.h"
-#include "data_copy_transpose_tiling.h"
-
-
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
-
-
 #include "register/op_def_registry.h"
 
 namespace optiling {
@@ -42,4 +35,4 @@ struct AdaBlockSparseAttentionCompileInfo {
 
 }
 
-#endif  // ADA_BLOCK_SPARSE_ATTENTION_TILING_STRUCT_COMPILE_INFO_H
+#endif

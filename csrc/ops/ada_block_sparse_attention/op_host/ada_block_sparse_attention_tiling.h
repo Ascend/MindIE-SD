@@ -1,4 +1,3 @@
-
 /**
  * Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
  * MindIE is licensed under Mulan PSL v2.
@@ -10,34 +9,30 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
-
-#ifndef AIR_CXX_RUNTIME_V2_OP_IMPL_SPARSEBSA_H_
-#define AIR_CXX_RUNTIME_V2_OP_IMPL_SPARSEBSA_H_
+#ifndef AIR_CXX_RUNTIME_V2_OP_IMPL_ADA_BLOCK_SPARSE_ATTENTION_H_
+#define AIR_CXX_RUNTIME_V2_OP_IMPL_ADA_BLOCK_SPARSE_ATTENTION_H_
 #include <cstdint>
 #include <vector>
 #include <queue>
 #include <string>
 #include "exe_graph/runtime/tiling_context.h"
-#include "data_copy_transpose_tiling_def.h"
-#include "data_copy_transpose_tiling.h"
 
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
-
 #include "register/op_def_registry.h"
 #ifdef ASCENDC_OP_TEST
-#define BSA_EXTERN_C extern "C"
+#define AdaBSA_EXTERN_C extern "C"
 #else
-#define BSA_EXTERN_C
+#define AdaBSA_EXTERN_C
 #endif
 
-#include "ada_block_sparse_attention_tiling_compile_info.h"
+#include "ada_block_sparse_attention_compile_info.h"
 #include "ada_block_sparse_attention_tiling_const.h"
 #include "ada_block_sparse_attention_tiling_context.h"
 #include "ada_block_sparse_attention_tiling_struct.h"
 
 namespace optiling {
-BEGIN_TILING_DATA_DEF(AdaBlockSparseBaseParams)
+BEGIN_TILING_DATA_DEF(AdaBSABaseParams)
 TILING_DATA_FIELD_DEF(uint8_t, causal); // bool(uint8)
 TILING_DATA_FIELD_DEF(uint32_t, sparseSize);
 TILING_DATA_FIELD_DEF(uint32_t, sparseMaskS1);
@@ -49,30 +44,21 @@ TILING_DATA_FIELD_DEF(uint32_t, headSize);
 TILING_DATA_FIELD_DEF(float, scaleValue);
 TILING_DATA_FIELD_DEF(int32_t, preTokens);
 TILING_DATA_FIELD_DEF(int32_t, nextTokens);
-TILING_DATA_FIELD_DEF(int32_t, blockSize);
-TILING_DATA_FIELD_DEF(int32_t, blockTableDim2);
-TILING_DATA_FIELD_DEF(int32_t, PABlockNumSum);
 TILING_DATA_FIELD_DEF(uint32_t, dimNumOfseq);
 TILING_DATA_FIELD_DEF(uint32_t, typeByteNum);
 TILING_DATA_FIELD_DEF(uint32_t, seqInnerSize);
+TILING_DATA_FIELD_DEF(uint32_t, softmaxOuterSize);
 TILING_DATA_FIELD_DEF(uint32_t, prefixSeqInnerSize);
 TILING_DATA_FIELD_DEF(uint32_t, usePseShift);
 TILING_DATA_FIELD_DEF(uint32_t, useMask);
 TILING_DATA_FIELD_DEF(uint32_t, headNumRatio);
 TILING_DATA_FIELD_DEF(uint32_t, attenMaskElemType);
-TILING_DATA_FIELD_DEF(uint32_t, pseShiftTypeByteNum);
-TILING_DATA_FIELD_DEF(uint32_t, pseMaskMaxSize);
 TILING_DATA_FIELD_DEF(uint32_t, maskTypeByteNum);
 TILING_DATA_FIELD_DEF(uint32_t, outputTypeByteNum);
 TILING_DATA_FIELD_DEF(uint32_t, softmaxTypeByteNum);
 TILING_DATA_FIELD_DEF(uint32_t, sparseMode);
 TILING_DATA_FIELD_DEF(uint32_t, alignedHeadSize);
-TILING_DATA_FIELD_DEF(uint32_t, splitS2);
-TILING_DATA_FIELD_DEF(uint32_t, splitD);
 TILING_DATA_FIELD_DEF(uint32_t, layoutType);
-TILING_DATA_FIELD_DEF(uint32_t, PAlayoutType);
-TILING_DATA_FIELD_DEF(uint32_t, pseShiftS1Size);
-TILING_DATA_FIELD_DEF(uint32_t, pseShiftS2Size);
 TILING_DATA_FIELD_DEF(uint32_t, maskKVsSize);
 TILING_DATA_FIELD_DEF(uint32_t, maskQsSize);
 TILING_DATA_FIELD_DEF(uint32_t, isLayoutSH);
@@ -80,13 +66,6 @@ TILING_DATA_FIELD_DEF(uint32_t, isActualSeqLengthsNull);
 TILING_DATA_FIELD_DEF(uint32_t, isActualSeqLengthsKVNull);
 TILING_DATA_FIELD_DEF(uint32_t, actualSeqLengthsSize);
 TILING_DATA_FIELD_DEF(uint32_t, actualSeqLengthsKVSize);
-TILING_DATA_FIELD_DEF(uint32_t, deqScaleFlag);
-TILING_DATA_FIELD_DEF(uint32_t, deqScale2Flag);
-TILING_DATA_FIELD_DEF(uint32_t, isAntiPerchannel);
-TILING_DATA_FIELD_DEF(uint32_t, isRowInvalid);
-TILING_DATA_FIELD_DEF(uint32_t, softmaxOuterSize);
-TILING_DATA_FIELD_DEF(uint32_t, isQuant2Perchannel);
-TILING_DATA_FIELD_DEF(uint32_t, isQuant2BF16);
 TILING_DATA_FIELD_DEF(uint32_t, isKvContinuous);
 TILING_DATA_FIELD_DEF(uint32_t, fromFused);
 TILING_DATA_FIELD_DEF(uint32_t, isBSNDOut);
@@ -95,19 +74,13 @@ TILING_DATA_FIELD_DEF(uint32_t, isSoftMaxLseEnable);
 TILING_DATA_FIELD_DEF(uint32_t, isActualSharedPrefixLenNull);
 TILING_DATA_FIELD_DEF(uint32_t, isQHasLeftPadding);
 TILING_DATA_FIELD_DEF(uint32_t, isKVHasLeftPadding);
-TILING_DATA_FIELD_DEF(int64_t, keyAntiquantMode);
-TILING_DATA_FIELD_DEF(int64_t, valueAntiquantMode);
-TILING_DATA_FIELD_DEF(uint32_t, hasKeyAntiquantOffset);
-TILING_DATA_FIELD_DEF(uint32_t, isMsd);
-TILING_DATA_FIELD_DEF(uint32_t, isQuant2FP16);
-TILING_DATA_FIELD_DEF(uint32_t, ropeHeadSize);
 TILING_DATA_FIELD_DEF(uint32_t, qkHeadSize);
 TILING_DATA_FIELD_DEF(uint32_t, vHeadSize);
 TILING_DATA_FIELD_DEF(uint32_t, gOfMla);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseBaseParamsOp, AdaBlockSparseBaseParams)
+REGISTER_TILING_DATA_CLASS(AdaBSABaseParamsOp, AdaBSABaseParams)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseBaseApiBaseParams)
+BEGIN_TILING_DATA_DEF(AdaBSABaseApiBaseParams)
 TILING_DATA_FIELD_DEF(uint32_t, batchSize);
 TILING_DATA_FIELD_DEF(uint32_t, headNumSize);
 TILING_DATA_FIELD_DEF(uint32_t, headSize);
@@ -141,9 +114,9 @@ TILING_DATA_FIELD_DEF(uint32_t, ppMScalar);
 TILING_DATA_FIELD_DEF(uint32_t, ppNScalar);
 TILING_DATA_FIELD_DEF(uint32_t, totalQBlkNumFirst);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseBaseApiBaseParamsOp, AdaBlockSparseBaseApiBaseParams)
+REGISTER_TILING_DATA_CLASS(AdaBSABaseApiBaseParamsOp, AdaBSABaseApiBaseParams)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseSeqParams)
+BEGIN_TILING_DATA_DEF(AdaBSASeqParams)
 // Temporary reuse
 TILING_DATA_FIELD_DEF_ARR(uint32_t, 64, CoreHeadNumTail); // coreNStart
 TILING_DATA_FIELD_DEF_ARR(uint32_t, 64, actualS1); // coreNEnd
@@ -152,29 +125,23 @@ TILING_DATA_FIELD_DEF_ARR(uint32_t, 64, singleCoreHeadNumSize); // coreSidEnd
 TILING_DATA_FIELD_DEF_ARR(uint32_t, 64, coreSeqPosStart);
 TILING_DATA_FIELD_DEF_ARR(uint32_t, 64, coreSeqPosEnd);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseSeqParamsOp, AdaBlockSparseSeqParams)
+REGISTER_TILING_DATA_CLASS(AdaBSASeqParamsOp, AdaBSASeqParams)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseSplitCoreParams)
+BEGIN_TILING_DATA_DEF(AdaBSASplitCoreParams)
 TILING_DATA_FIELD_DEF_ARR(uint32_t, 50, startBlkArray);
 TILING_DATA_FIELD_DEF_ARR(uint32_t, 50, endBlkArray);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseSplitCoreParamsOp, AdaBlockSparseSplitCoreParams);
+REGISTER_TILING_DATA_CLASS(AdaBSASplitCoreParamsOp, AdaBSASplitCoreParams);
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseSingleCoreParams)
+BEGIN_TILING_DATA_DEF(AdaBSASingleCoreParams)
 TILING_DATA_FIELD_DEF(uint32_t, singleProcessSInnerSize);
 TILING_DATA_FIELD_DEF(uint32_t, singleProcessSOuterSize);
 TILING_DATA_FIELD_DEF(uint32_t, multiSmaxsInnerLoopTimes);
-TILING_DATA_FIELD_DEF(uint32_t, actualCoreNums);
-TILING_DATA_FIELD_DEF(uint32_t, pseShiftBatch);
-TILING_DATA_FIELD_DEF(uint32_t, attenMaskBatch);
-TILING_DATA_FIELD_DEF(uint32_t, kvAntiquantSInnerSize);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseSingleCoreParamsOp, AdaBlockSparseSingleCoreParams)
+REGISTER_TILING_DATA_CLASS(AdaBSASingleCoreParamsOp, AdaBSASingleCoreParams)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseSingleCoreTensorSize)
+BEGIN_TILING_DATA_DEF(AdaBSASingleCoreTensorSize)
 TILING_DATA_FIELD_DEF(uint32_t, mmResUbSize);
-TILING_DATA_FIELD_DEF(uint32_t, pseShiftUbSize);
-TILING_DATA_FIELD_DEF(uint32_t, attenMaskUbSize);
 TILING_DATA_FIELD_DEF(uint32_t, maskSize);
 TILING_DATA_FIELD_DEF(uint32_t, softmaxMaxSize);
 TILING_DATA_FIELD_DEF(uint32_t, softmaxSumSize);
@@ -185,54 +152,33 @@ TILING_DATA_FIELD_DEF(uint32_t, scmTmpSize);
 TILING_DATA_FIELD_DEF(uint32_t, bmm2ResUbSize);
 TILING_DATA_FIELD_DEF(uint32_t, tmpMMResBmm2PreUbSize);
 TILING_DATA_FIELD_DEF(uint32_t, tmpSoftmaxBmm2UbSize);
-TILING_DATA_FIELD_DEF(uint32_t, selectSpaceUbSize);
-TILING_DATA_FIELD_DEF(uint32_t, tmpSoftMaxV2Size);
-TILING_DATA_FIELD_DEF(uint32_t, mm1TmpUbSize);
-TILING_DATA_FIELD_DEF(uint32_t, mm2TmpUbSize);
-TILING_DATA_FIELD_DEF(uint32_t, kvAntiquantUbSize);
-TILING_DATA_FIELD_DEF(uint32_t, bmm2ResUbMsdSize);
-TILING_DATA_FIELD_DEF(uint32_t, tempBmm2QueueMsdSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdInQueueSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdQRowSumBuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdAMaxTmpBuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdAMaxResBuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdSoftmaxResAmaxBuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdSoftmaxRowSumScaleBuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdScaleBuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdOffsetBuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdTmpMm1BuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdTmpMm2BuffSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdOutQueueSize);
-TILING_DATA_FIELD_DEF(uint32_t, msdComputeLines);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseSingleCoreTensorSizeOp, AdaBlockSparseSingleCoreTensorSize)
+REGISTER_TILING_DATA_CLASS(AdaBSASingleCoreTensorSizeOp, AdaBSASingleCoreTensorSize)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseInitOutputParams)
+BEGIN_TILING_DATA_DEF(AdaBSAInitOutputParams)
 TILING_DATA_FIELD_DEF(uint32_t, singleCoreSize);
 TILING_DATA_FIELD_DEF(int64_t, totalOutputSize);
 TILING_DATA_FIELD_DEF(int64_t, totalSoftMaxLseOutputSize);
 TILING_DATA_FIELD_DEF(uint32_t, needInit);
 TILING_DATA_FIELD_DEF(uint32_t, isOneN);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseInitOutputParamsOp, AdaBlockSparseInitOutputParams)
+REGISTER_TILING_DATA_CLASS(AdaBSAInitOutputParamsOp, AdaBSAInitOutputParams)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseAttentionTilingData)
+BEGIN_TILING_DATA_DEF(AdaBSATilingData)
 TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, bmm1TilingDataRect);
 TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, bmm2TilingDataRect);
+TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, bmm3TilingDataRect);
 
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseBaseParams, promptAttentionBaseParams);
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseSeqParams, promptAttentionSeqParams);
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseSingleCoreParams, promptAttentionSingleCoreParams);
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseSingleCoreTensorSize, promptAttentionTensorSizeRect);
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseInitOutputParams, promptAttentionInitOutputParams);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSABaseParams, adaBSABaseParams);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSASingleCoreParams, adaBSASingleCoreParams);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSASingleCoreTensorSize, adaBSATensorSizeRect);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSAInitOutputParams, adaBSAInitOutputParams);
 
-TILING_DATA_FIELD_DEF_STRUCT(SoftMaxTiling, softmaxTilingDataRect);
 TILING_DATA_FIELD_DEF_STRUCT(SoftMaxTiling, softmaxFlashTilingDataRect);
-TILING_DATA_FIELD_DEF_STRUCT(CopyTransposeTiling, transposeTilingDataRect);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention, AdaBlockSparseAttentionTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention, AdaBSATilingData)
 
-BEGIN_TILING_DATA_DEF(BSAInputParams)
+BEGIN_TILING_DATA_DEF(AdaBSAInputParams)
 TILING_DATA_FIELD_DEF(int64_t, bSize);
 TILING_DATA_FIELD_DEF(int64_t, n2Size);
 TILING_DATA_FIELD_DEF(int64_t, gSize);
@@ -274,9 +220,9 @@ TILING_DATA_FIELD_DEF(uint32_t, rsv1);
 TILING_DATA_FIELD_DEF(int64_t, qStartIdx);
 TILING_DATA_FIELD_DEF(int64_t, kvStartIdx);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(BSAInputParamsOp, BSAInputParams)
+REGISTER_TILING_DATA_CLASS(AdaBSAInputParamsOp, AdaBSAInputParams)
 
-BEGIN_TILING_DATA_DEF(BSAMultiCoreParams)
+BEGIN_TILING_DATA_DEF(AdaBSAMultiCoreParams)
 TILING_DATA_FIELD_DEF(int32_t, coreNum);
 TILING_DATA_FIELD_DEF(int32_t, reserve);
 // BN2GS1.o
@@ -286,9 +232,9 @@ TILING_DATA_FIELD_DEF(int64_t, splitFactorSize);
 TILING_DATA_FIELD_DEF(int64_t, splitFactorTailSize);
 TILING_DATA_FIELD_DEF_ARR(int64_t, 48, sparseStartIdx);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(BSAMultiCoreParamsOp, BSAMultiCoreParams)
+REGISTER_TILING_DATA_CLASS(AdaBSAMultiCoreParamsOp, AdaBSAMultiCoreParams)
 
-BEGIN_TILING_DATA_DEF(BSACoreParams)
+BEGIN_TILING_DATA_DEF(AdaBSACoreParams)
 TILING_DATA_FIELD_DEF(int32_t, s1BaseSize);
 TILING_DATA_FIELD_DEF(int32_t, s1BaseTailSize);
 TILING_DATA_FIELD_DEF(int64_t, s1OuterSize);
@@ -317,9 +263,9 @@ TILING_DATA_FIELD_DEF(int64_t, s2SparseValidSize);
 TILING_DATA_FIELD_DEF(int64_t, pseAlibiBaseS1);
 TILING_DATA_FIELD_DEF(int64_t, pseAlibiBaseS2);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(BSACoreParamsOp, BSACoreParams)
+REGISTER_TILING_DATA_CLASS(AdaBSACoreParamsOp, AdaBSACoreParams)
 
-BEGIN_TILING_DATA_DEF(BSATensorSizeParams)
+BEGIN_TILING_DATA_DEF(AdaBSATensorSizeParams)
 TILING_DATA_FIELD_DEF(int32_t, bmm1ResUbSize);
 TILING_DATA_FIELD_DEF(int32_t, attenMaskUbSize);
 TILING_DATA_FIELD_DEF(int32_t, pseUbSize);
@@ -351,44 +297,42 @@ TILING_DATA_FIELD_DEF(int32_t, bmm1ProcessTInStage2OffsetBytes);
 TILING_DATA_FIELD_DEF(int32_t, wkspSection1OffsetBytes);
 TILING_DATA_FIELD_DEF(int32_t, wkspSection2OffsetBytes);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(BSATensorSizeParamsOp, BSATensorSizeParams)
+REGISTER_TILING_DATA_CLASS(AdaBSATensorSizeParamsOp, AdaBSATensorSizeParams)
 
-BEGIN_TILING_DATA_DEF(MLAGeneralTilingData)
-TILING_DATA_FIELD_DEF_STRUCT(BSAInputParams, BSAinputParams);
-TILING_DATA_FIELD_DEF_STRUCT(BSAMultiCoreParams, BSAmultiCoreParams);
-TILING_DATA_FIELD_DEF_STRUCT(BSACoreParams, BSAcoreParams);
-TILING_DATA_FIELD_DEF_STRUCT(BSATensorSizeParams, BSAtensorSizeParams);
+BEGIN_TILING_DATA_DEF(AdaBSAMLAGeneralTilingData)
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSAInputParams, AdaBSAinputParams);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSAMultiCoreParams, AdaBSAmultiCoreParams);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSACoreParams, AdaBSAcoreParams);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSATensorSizeParams, AdaBSAtensorSizeParams);
 TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, bmm1TilingData);
 TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, bmm2TilingData);
 TILING_DATA_FIELD_DEF_STRUCT(SoftMaxTiling, softmaxFlashTilingData);
-TILING_DATA_FIELD_DEF_STRUCT(CopyTransposeTiling, transposeTilingData);
-TILING_DATA_FIELD_DEF_STRUCT(CopyTransposeTiling, transposeTilingDataTailCore);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000000000, MLAGeneralTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000000001, MLAGeneralTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000000002, MLAGeneralTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000000003, MLAGeneralTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000100000, MLAGeneralTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000100001, MLAGeneralTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000100002, MLAGeneralTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_4000000000000100003, MLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000000000, AdaBSAMLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000000001, AdaBSAMLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000000002, AdaBSAMLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000000003, AdaBSAMLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000100000, AdaBSAMLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000100001, AdaBSAMLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000100002, AdaBSAMLAGeneralTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_4000000000000100003, AdaBSAMLAGeneralTilingData)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseAttentionBaseApiTilingData)
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseBaseApiBaseParams, promptAttentionBaseApiBaseParams);
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseSplitCoreParams, promptAttentionSplitCoreParams);
+BEGIN_TILING_DATA_DEF(AdaBSABaseApiTilingData)
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSABaseApiBaseParams, adaBSABaseApiBaseParams);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSASplitCoreParams, adaBSASplitCoreParams);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_1000000000000112288, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_1000000000000122288, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000002004000012, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000000004001012, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000010004001012, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000000004000012, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000010004000012, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000002004010112, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000000004010112, AdaBlockSparseAttentionBaseApiTilingData)
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseAttention_2000000010004010112, AdaBlockSparseAttentionBaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_1000000000000112288, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_1000000000000122288, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000002004000012, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000000004001012, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000010004001012, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000000004000012, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000010004000012, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000002004010112, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000000004010112, AdaBSABaseApiTilingData)
+REGISTER_TILING_DATA_CLASS(AdaBSA_2000000010004010112, AdaBSABaseApiTilingData)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseInputParamsRegbase)
+BEGIN_TILING_DATA_DEF(AdaBSAInputParamsRegbase)
 TILING_DATA_FIELD_DEF(int64_t, bSize);
 TILING_DATA_FIELD_DEF(int64_t, n2Size);
 TILING_DATA_FIELD_DEF(int64_t, gSize);
@@ -437,7 +381,7 @@ TILING_DATA_FIELD_DEF(int64_t, keepProbUint8);
 TILING_DATA_FIELD_DEF(int64_t, pseAlibiBaseS1);
 TILING_DATA_FIELD_DEF(int64_t, pseAlibiBaseS2);
 
-// BSA
+// AdaBSA
 TILING_DATA_FIELD_DEF(uint8_t, deqScaleFlag);
 TILING_DATA_FIELD_DEF(uint8_t, deqScale2Flag);
 TILING_DATA_FIELD_DEF(uint8_t, isActualSeqLengthsNull);
@@ -462,9 +406,9 @@ TILING_DATA_FIELD_DEF(uint32_t, paLayoutType);
 TILING_DATA_FIELD_DEF(uint32_t, attenMaskS1Size);
 TILING_DATA_FIELD_DEF(uint32_t, isRowInvalid);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseInputParamsRegbaseOp, AdaBlockSparseInputParamsRegbase)
+REGISTER_TILING_DATA_CLASS(AdaBlockSparseInputParamsRegbaseOp, AdaBSAInputParamsRegbase)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseMultiCoreParamsRegbase)
+BEGIN_TILING_DATA_DEF(AdaBSAMultiCoreParamsRegbase)
 TILING_DATA_FIELD_DEF(int32_t, coreNum);
 TILING_DATA_FIELD_DEF(int64_t, totalSize);
 TILING_DATA_FIELD_DEF(int64_t, s1OuterSize);
@@ -473,15 +417,15 @@ TILING_DATA_FIELD_DEF(int64_t, splitFactorTailSize);
 TILING_DATA_FIELD_DEF_ARR(uint32_t, 48, bnStartIdx);
 TILING_DATA_FIELD_DEF_ARR(int64_t, 48, sparseStartIdx);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseMultiCoreParamsRegbaseOp, AdaBlockSparseMultiCoreParamsRegbase)
+REGISTER_TILING_DATA_CLASS(AdaBlockSparseMultiCoreParamsRegbaseOp, AdaBSAMultiCoreParamsRegbase)
 
-BEGIN_TILING_DATA_DEF(AdaBlockSparseDropmaskParamsRegbase)
+BEGIN_TILING_DATA_DEF(AdaBSADropmaskParamsRegbase)
 TILING_DATA_FIELD_DEF(int32_t, multiCoreFactorSize);
 TILING_DATA_FIELD_DEF(int32_t, baseUbCalSize);
 TILING_DATA_FIELD_DEF(int64_t, multiCoreTotalSize);
 TILING_DATA_FIELD_DEF(int64_t, shapeTotalSize);
 END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(AdaBlockSparseDropmaskParamsRegbaseOp, AdaBlockSparseDropmaskParamsRegbase)
+REGISTER_TILING_DATA_CLASS(AdaBlockSparseDropmaskParamsRegbaseOp, AdaBSADropmaskParamsRegbase)
 
 BEGIN_TILING_DATA_DEF(AdaBlockSparseRegbaseInitOutputParams)
 TILING_DATA_FIELD_DEF(uint32_t, singleCoreSize);
@@ -493,10 +437,10 @@ TILING_DATA_FIELD_DEF(int64_t, totalSoftMaxLseOutputSize);
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(AdaBlockSparseRegbaseInitOutputParamsOp, AdaBlockSparseRegbaseInitOutputParams)
 
-BEGIN_TILING_DATA_DEF(FlashAttentionScoreSimplifiedTilingData)
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseInputParamsRegbase, inputParamsRegbase);
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseMultiCoreParamsRegbase, multiCoreParamsRegbase);
-TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseDropmaskParamsRegbase, dropmaskParamsRegbase);
+BEGIN_TILING_DATA_DEF(AdaBSASimplifiedTilingData)
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSAInputParamsRegbase, inputParamsRegbase);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSAMultiCoreParamsRegbase, multiCoreParamsRegbase);
+TILING_DATA_FIELD_DEF_STRUCT(AdaBSADropmaskParamsRegbase, dropmaskParamsRegbase);
 TILING_DATA_FIELD_DEF_STRUCT(AdaBlockSparseRegbaseInitOutputParams, initOutputParams);
 END_TILING_DATA_DEF;
 
@@ -508,65 +452,62 @@ class BufferNum {
     size_t bufferExpNum; // unit: input dtype, shape: [S1, 1], inner axis align 32B.
 };
 
-class AdaBlockSparseAttentionTiling {
+class AdaBSATiling {
   public:
-    explicit AdaBlockSparseAttentionTiling(fe::PlatFormInfos *platFormInfo) : ascendcPlatform(platFormInfo) {}
-    ge::graphStatus RunBigKernelTilingWithParams(ContextParamsForBSATiling &contextKeyParams, uint64_t &tilingKey,
-        uint32_t &blockDimToBeSet, AdaBlockSparseAttentionTilingData &tilingData);
-    ge::graphStatus AdaBlockSparseAttentionSetTilingData(
-        gert::TilingContext *context, AdaBlockSparseAttentionTilingData &tilingData);
+    AdaBSATiling(fe::PlatFormInfos *platFormInfo) : ascendcPlatform(platFormInfo) {}
+    ge::graphStatus RunBigKernelTilingWithParams(ContextParamsForAdaBSATiling &contextKeyParams, uint64_t &tilingKey,
+        uint32_t &blockDimToBeSet, AdaBSATilingData &tilingData);
+    ge::graphStatus AdaBlockSparseAttentionSetTilingData(gert::TilingContext *context, AdaBSATilingData &tilingData);
     bool CheckNonEmptyShapeExceptions(
-        ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *shape, const std::string &sName);
-    bool fromBSA_ = true;
+        ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *shape, const std::string &sName);
+    bool fromAdaBSA_ = true;
     bool CheckBaseApiNonEmptyShapeExceptions(
-        ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *shape, const std::string &sName);
+        ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *shape, const std::string &sName);
 
   protected:
-    ge::graphStatus ConvertContextToBSAParams(gert::TilingContext *context, ContextParamsForBSATiling &contextKeyParams,
-        AdaBlockSparseAttentionTilingData &tilingData);
-    ge::graphStatus TilingGetTilingKeyAttentionAscendC(uint64_t &tilingKey, ContextParamsForBSATiling &contextKeyParams,
-        bool useNewTiling, AdaBlockSparseAttentionTilingData &tilingData);
-    void AdaBlockSparseAttentionSplitNS(ContextParamsForBSATiling &contextKeyParams,
-        AdaBlockSparseAttentionTilingData &tilingData, uint32_t curCoreNum, std::vector<int64_t> &actualSeqLengths);
-    void AdaBlockSparseAttentionSplitNSTable(ContextParamsForBSATiling &contextKeyParams,
-        AdaBlockSparseAttentionTilingData &tilingData, uint32_t curCoreNum, std::vector<int64_t> &actualSeqLengths,
-        std::vector<int64_t> &actualSeqLengthsKV, int64_t actualSharedPrefixLen, bool useBalanceTiling);
+    ge::graphStatus ConvertContextToAdaBSAParams(
+        gert::TilingContext *context, ContextParamsForAdaBSATiling &contextKeyParams, AdaBSATilingData &tilingData);
+    ge::graphStatus TilingGetTilingKeyAttentionAscendC(uint64_t &tilingKey,
+        ContextParamsForAdaBSATiling &contextKeyParams, bool useNewTiling, AdaBSATilingData &tilingData);
+    void AdaBSASplitNS(ContextParamsForAdaBSATiling &contextKeyParams, AdaBSATilingData &tilingData,
+        uint32_t curCoreNum, std::vector<int64_t> &actualSeqLengths);
+    void AdaBSASplitNSTable(ContextParamsForAdaBSATiling &contextKeyParams, AdaBSATilingData &tilingData,
+        uint32_t curCoreNum, std::vector<int64_t> &actualSeqLengths, std::vector<int64_t> &actualSeqLengthsKV,
+        int64_t actualSharedPrefixLen, bool useBalanceTiling);
 
-    void GetPreNextTokensLeftUp(AdaBlockSparseAttentionTilingData &tilingData, uint32_t actualSeqLength,
-        uint32_t actualSeqLengthKV, int64_t &preTokensLeftUp, int64_t &nextTokensLeftUp);
-    void SetSplitCoreMode(AdaBlockSparseAttentionTilingData &tilingData, uint32_t sOuterFactor);
-    void AdaBlockSparseAttentionSplitSeqOneN(
-        AdaBlockSparseAttentionTilingData &tilingData, uint32_t curCoreNum, bool isVectorCore);
-    bool EnableMTE2BmmPipe(AdaBlockSparseAttentionTilingData &tilingData, matmul_tiling::MatmulApiTiling &bmm,
+    void GetPreNextTokensLeftUp(AdaBSATilingData &tilingData, uint32_t actualSeqLength, uint32_t actualSeqLengthKV,
+        int64_t &preTokensLeftUp, int64_t &nextTokensLeftUp);
+    void SetSplitCoreMode(AdaBSATilingData &tilingData, uint32_t sOuterFactor);
+    void AdaBSASplitSeqOneN(AdaBSATilingData &tilingData, uint32_t curCoreNum, bool isVectorCore);
+    bool EnableMTE2BmmPipe(AdaBSATilingData &tilingData, matmul_tiling::MatmulApiTiling &bmm,
         TCubeTiling &bmmTilingData, uint32_t sOuterFactor, uint32_t sInnerFactor);
     void EnableBmmDoubleBuffer(TCubeTiling &bmmTilingData);
-    void AdaBlockSparseAttention310PSetBmm1(matmul_tiling::MatmulApiTiling &bmm1);
-    void AdaBlockSparseAttention310PSetBmm2(matmul_tiling::MatmulApiTiling &bmm2);
-    bool AdaBlockSparseAttentionCheckBmm1(AdaBlockSparseAttentionTilingData &tilingData, TCubeTiling &bmm1TilingData,
-        int64_t l1SizeRemain, int64_t l0CSize, uint32_t sOuterFactor, uint32_t sInnerFactor, bool allGM = false,
+    void AdaBSA310PSetBmm1(matmul_tiling::MatmulApiTiling &bmm1);
+    void AdaBSA310PSetBmm2(matmul_tiling::MatmulApiTiling &bmm2);
+    bool AdaBSACheckBmm1(AdaBSATilingData &tilingData, TCubeTiling &bmm1TilingData, int64_t l1SizeRemain,
+        int64_t l0CSize, uint32_t sOuterFactor, uint32_t sInnerFactor, bool allGM = false, bool autoBaseMNK = false);
+    bool SparsePFACheckBmm3(AdaBSATilingData &tilingData, TCubeTiling &bmm3TilingData, int64_t l1SizeRemain,
+        int64_t l0CSize, uint32_t sOuterFactor);
+    bool AdaBSACheckBmm2(AdaBSATilingData &tilingData, TCubeTiling &bmm1TilingData, int64_t l1SizeRemain,
+        int64_t l0CSize, uint32_t sOuterFactor, uint32_t sInnerFactor, uint32_t dSplitFactor, bool allGM = false,
         bool autoBaseMNK = false);
-    bool AdaBlockSparseAttentionCheckBmm2(AdaBlockSparseAttentionTilingData &tilingData, TCubeTiling &bmm1TilingData,
-        int64_t l1SizeRemain, int64_t l0CSize, uint32_t sOuterFactor, uint32_t sInnerFactor, uint32_t dSplitFactor,
-        bool allGM = false, bool autoBaseMNK = false);
-    void AdaBlockSparseAttentionSetTensorSize(AdaBlockSparseAttentionTilingData &tilingData,
-        AdaBlockSparseSingleCoreTensorSize &tensorSize, uint32_t sOuterFactor, uint32_t sInnerFactor);
-    bool AdaBlockSparseAttentionCheckArgsLegal(AdaBlockSparseAttentionTilingData &tilingData, int64_t ubSize,
-        int64_t l1Size, int64_t l0CSize, uint32_t typeByteSize, uint32_t &sOuterFactor, uint32_t sInnerFactor,
-        bool &updateDiv, uint32_t maskTypeSize, uint32_t dSplitFactor);
-    ge::graphStatus AdjustBasicBlock(AdaBlockSparseAttentionTilingData &tilingData, uint32_t &sOuterFactor);
-    ge::graphStatus AdaBlockSparseAttentionApiTiling(AdaBlockSparseAttentionTilingData &tilingData, uint32_t typeSize,
-        uint32_t sOuterFactor, uint32_t softmaxSInnerFactor, uint32_t softmaxSOuterFactor);
+    void AdaBSASetTensorSize(AdaBSATilingData &tilingData, AdaBSASingleCoreTensorSize &tensorSize,
+        uint32_t sOuterFactor, uint32_t sInnerFactor);
+    bool AdaBSACheckArgsLegal(AdaBSATilingData &tilingData, int64_t ubSize, int64_t l1Size, int64_t l0CSize,
+        uint32_t typeByteSize, uint32_t &sOuterFactor, uint32_t sInnerFactor, bool &updateDiv, uint32_t maskTypeSize,
+        uint32_t dSplitFactor);
+    ge::graphStatus AdjustBasicBlock(AdaBSATilingData &tilingData, uint32_t &sOuterFactor);
+    ge::graphStatus AdaBSAApiTiling(AdaBSATilingData &tilingData, uint32_t typeSize, uint32_t sOuterFactor,
+        uint32_t softmaxSInnerFactor, uint32_t softmaxSOuterFactor);
     ge::graphStatus GetRectangleFactor(uint32_t seqSplit, std::queue<uint32_t> &sQueue, int32_t threshold = 16);
     ge::graphStatus SetInputLayout(const char *layout);
     bool GetApiTmpSize(const uint32_t sOuterFactor, const uint32_t sInnerFactor, const uint32_t typeByteSize);
-    uint32_t CalculateL1SizeUsed(AdaBlockSparseAttentionTilingData &tilingData, const uint32_t typeByteSize);
-    bool CheckInputDimAndHeadNum(ContextParamsForBSATiling &contextKeyParams, uint32_t nQAttr, uint32_t nKVAttr);
-    bool SetTilingHeadNumRatio(ContextParamsForBSATiling &contextKeyParams, const int32_t numQueryHeads,
-        const int32_t numKeyValueHeads, AdaBlockSparseAttentionTilingData &tilingData);
-    void AdaBlockSparseAttentionInitOutputSplit(
-        uint64_t totalSize, AdaBlockSparseAttentionTilingData &tilingData, uint32_t curCoreNum);
-    void AdaBlockSparseAttentionInitSoftmaxLseOutputSplit(
-        uint64_t totalSize, AdaBlockSparseAttentionTilingData &tilingData);
+    uint32_t CalculateL1SizeUsed(AdaBSATilingData &tilingData, const uint32_t typeByteSize);
+    bool CheckInputDimAndHeadNum(ContextParamsForAdaBSATiling &contextKeyParams, uint32_t nQAttr, uint32_t nKVAttr);
+    bool SetTilingHeadNumRatio(ContextParamsForAdaBSATiling &contextKeyParams, const int32_t *numQueryHeads,
+        const int32_t *numKeyValueHeads, AdaBSATilingData &tilingData);
+    void AdaBlockSparseAttentionInitOutputSplit(uint64_t totalSize, AdaBSATilingData &tilingData, uint32_t curCoreNum);
+    void AdaBSAInitSoftmaxLseOutputSplit(uint64_t totalSize, AdaBSATilingData &tilingData);
     void Align(uint32_t &num);
     ge::graphStatus GetBasicShape(uint32_t &b, uint32_t &s, uint32_t &h, uint32_t &seqInnerSize,
         const gert::StorageShape *queryShape, const gert::StorageShape *keyShape, const uint32_t n);
@@ -575,91 +516,88 @@ class AdaBlockSparseAttentionTiling {
         size_t actualLenDims, size_t actualLenDimsKV);
     ge::graphStatus GetBasicShape910B(uint32_t &b, uint32_t &s, uint32_t &h, uint32_t &seqInnerSize,
         const gert::StorageShape *queryShape, const gert::StorageShape *keyShape, const uint32_t n);
-    size_t GetBSAWorkSpaceSize(AdaBlockSparseAttentionTilingData &tilingData);
+    size_t GetAdaBSAWorkSpaceSize(AdaBSATilingData &tilingData);
     void GetMatMulType(matmul_tiling::DataType &mmInputType, matmul_tiling::DataType &mmOutputType);
-    ge::graphStatus CheckKeyValueParamsConsistency(const ContextParamsForBSATiling &contextKeyParams);
-    bool CheckActualSeqLength(ContextParamsForBSATiling &contextKeyParams, uint32_t b, uint32_t sQ, uint32_t sKV,
+    ge::graphStatus CheckKeyValueParamsConsistency(const ContextParamsForAdaBSATiling &contextKeyParams);
+    bool CheckActualSeqLength(ContextParamsForAdaBSATiling &contextKeyParams, uint32_t b, uint32_t sQ, uint32_t sKV,
         const gert::Tensor *actualSeqLenQ, const gert::Tensor *actualSeqLenKV, InputLayout inLayout,
-        AdaBlockSparseAttentionTilingData &tilingData);
-    bool CheckPseShiftTypeAndShape(ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape,
-        uint32_t b, uint32_t n, uint32_t s1, uint32_t s2);
-    bool CheckPATypeAndShape(ContextParamsForBSATiling &contextKeyParams, const gert::Tensor *actualSeqLenKV, int32_t b,
-        int32_t n, int32_t h, int32_t headNumRatio);
-    bool CheckAttenMaskShape(ContextParamsForBSATiling &contextKeyParams, const int32_t *sparseMode,
+        AdaBSATilingData &tilingData);
+    bool CheckPseShiftTypeAndShape(ContextParamsForAdaBSATiling &contextKeyParams,
+        const gert::StorageShape *pseShiftShape, uint32_t b, uint32_t n, uint32_t s1, uint32_t s2);
+    bool CheckPATypeAndShape(ContextParamsForAdaBSATiling &contextKeyParams, const gert::Tensor *actualSeqLenKV,
+        int32_t b, int32_t n, int32_t h, int32_t headNumRatio);
+    bool CheckAttenMaskShape(ContextParamsForAdaBSATiling &contextKeyParams, const int32_t *sparseMode,
         const gert::StorageShape *attenMaskShape, uint32_t sQ, uint32_t sK, uint32_t batchSize);
-    bool CheckAntiquantParamsShape(ContextParamsForBSATiling &contextKeyParams,
+    bool CheckAntiquantParamsShape(ContextParamsForAdaBSATiling &contextKeyParams,
         const gert::StorageShape *antiquantScaleShape, const gert::StorageShape *antiquantOffsetShape, const uint32_t n,
-        const uint32_t d, const uint32_t h, AdaBlockSparseAttentionTilingData &tilingData);
+        const uint32_t d, const uint32_t h, AdaBSATilingData &tilingData);
     ge::graphStatus CheckPostQuantParams(
-        const ContextParamsForBSATiling &contextKeyParams, uint32_t h, uint32_t n) const;
-    ge::graphStatus AdaBlockSparseAttentionCVDiffSetTensorSize(AdaBlockSparseAttentionTilingData &tilingData,
-        AdaBlockSparseSingleCoreTensorSize &tensorSize, uint32_t sOuterFactor, uint32_t sInnerFactor,
-        uint32_t softmaxSOuterFactor);
-    bool AdaBlockSparseAttentionComputeCVDiffParams(AdaBlockSparseAttentionTilingData &tilingData, int64_t ubSize,
-        int64_t l1Size, int64_t l0CSize, uint32_t typeByteSize, uint32_t &sOuterFactor, uint32_t &sInnerFactor,
-        uint32_t maskTypeSize, uint32_t &softmaxSOuterFactor);
-    bool FindOptimalTilingBasicBLock(AdaBlockSparseAttentionTilingData &tilingData, uint32_t &sOuterFactor,
-        uint32_t &sInnerFactor, uint32_t &softmaxSOuterFactor, int64_t ubSize, uint32_t typeByteSize,
-        uint32_t maskTypeSize);
-    bool FindOptimalTilingSouter(AdaBlockSparseAttentionTilingData &tilingData, uint32_t &sOuterFactor,
-        uint32_t &sInnerFactor, uint32_t &softmaxSOuterFactor, int64_t ubSize, uint32_t typeByteSize,
-        uint32_t maskTypeSize);
-    void InferTilingMod(const ContextParamsForBSATiling &contextKeyParams, const std::vector<int64_t> &actualSeqLengths,
-        const std::vector<int64_t> &actualSeqLengthsKV, uint32_t actualSeqArrayLen, uint32_t hDivN,
-        uint32_t seqInnerSize, int32_t sparseModeVal);
+        const ContextParamsForAdaBSATiling &contextKeyParams, uint32_t h, uint32_t n) const;
+    ge::graphStatus AdaBSACVDiffSetTensorSize(AdaBSATilingData &tilingData, AdaBSASingleCoreTensorSize &tensorSize,
+        uint32_t sOuterFactor, uint32_t sInnerFactor, uint32_t softmaxSOuterFactor);
+    bool AdaBSAComputeCVDiffParams(AdaBSATilingData &tilingData, int64_t ubSize, int64_t l1Size, int64_t l0CSize,
+        uint32_t typeByteSize, uint32_t &sOuterFactor, uint32_t &sInnerFactor, uint32_t maskTypeSize,
+        uint32_t &softmaxSOuterFactor);
+    bool FindOptimalTilingBasicBLock(AdaBSATilingData &tilingData, uint32_t &sOuterFactor, uint32_t &sInnerFactor,
+        uint32_t &softmaxSOuterFactor, int64_t ubSize, uint32_t typeByteSize, uint32_t maskTypeSize);
+    bool FindOptimalTilingSouter(AdaBSATilingData &tilingData, uint32_t &sOuterFactor, uint32_t &sInnerFactor,
+        uint32_t &softmaxSOuterFactor, int64_t ubSize, uint32_t typeByteSize, uint32_t maskTypeSize);
+    void InferTilingMod(const ContextParamsForAdaBSATiling &contextKeyParams,
+        const std::vector<int64_t> &actualSeqLengths, const std::vector<int64_t> &actualSeqLengthsKV,
+        uint32_t actualSeqArrayLen, uint32_t hDivN, uint32_t seqInnerSize, int32_t sparseModeVal);
     ge::graphStatus AdjustCVTiling(uint32_t hDivN, uint32_t n, int64_t middle_actualSeqLengths, int64_t ubSize,
         int64_t l1Size, int64_t l0CSize, uint32_t maskElemSize, uint32_t &sOuterFactor, uint32_t &sInnerFactor,
-        AdaBlockSparseAttentionTilingData &tilingData);
+        AdaBSATilingData &tilingData);
     ge::graphStatus AdjustCVTilingCVDiff(int64_t ubSize, int64_t l1Size, int64_t l0CSize, uint32_t maskElemSize,
-        uint32_t &sOuterFactor, uint32_t &sInnerFactor, uint32_t &softmaxSOuterFactor,
-        AdaBlockSparseAttentionTilingData &tilingData);
-    bool CheckSparseModeRightDown(ContextParamsForBSATiling &contextKeyParams,
+        uint32_t &sOuterFactor, uint32_t &sInnerFactor, uint32_t &softmaxSOuterFactor, AdaBSATilingData &tilingData);
+    bool CheckSparseModeRightDown(ContextParamsForAdaBSATiling &contextKeyParams,
         const std::vector<int64_t> &actualSeqLengths, const std::vector<int64_t> &actualSeqLengthsKV, size_t lenDims);
     ge::graphStatus GetAndCheckEmptyQueryShape(
-        ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *queryShape) const;
-    void UpdateTilingKeyFlag(ContextParamsForBSATiling &contextKeyParams, uint64_t &tilingKey);
-    int64_t AdaBlockSparseAttentionSetMsdUbSize(AdaBlockSparseAttentionTilingData &tilingData,
-        AdaBlockSparseSingleCoreTensorSize &tensorSize, int32_t sInnerFactorTmp) const;
-    ge::graphStatus CheckIOType(ContextParamsForBSATiling &contextKeyParams,
-        AdaBlockSparseAttentionTilingData &tilingData, int32_t &outputDataTypeSize);
-    ge::graphStatus CheckD(ContextParamsForBSATiling &contextKeyParams);
-    ge::graphStatus CheckDimNums(ContextParamsForBSATiling &contextKeyParams);
-    ge::graphStatus CheckMaskType(ContextParamsForBSATiling &contextKeyParams,
-        AdaBlockSparseAttentionTilingData &tilingData, uint32_t &maskElemSize);
-    void SetMaskSize(const gert::StorageShape *attenMaskShape, AdaBlockSparseAttentionTilingData &tilingData);
-    ge::graphStatus CheckShape(ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *queryShape,
+        ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *queryShape) const;
+    void UpdateTilingKeyFlag(ContextParamsForAdaBSATiling &contextKeyParams, uint64_t &tilingKey);
+    int64_t AdaBSASetMsdUbSize(
+        AdaBSATilingData &tilingData, AdaBSASingleCoreTensorSize &tensorSize, int32_t sInnerFactorTmp) const;
+    ge::graphStatus CheckIOType(
+        ContextParamsForAdaBSATiling &contextKeyParams, AdaBSATilingData &tilingData, int32_t &outputDataTypeSize);
+    ge::graphStatus CheckD(ContextParamsForAdaBSATiling &contextKeyParams);
+    ge::graphStatus CheckDimNums(ContextParamsForAdaBSATiling &contextKeyParams);
+    ge::graphStatus CheckMaskType(
+        ContextParamsForAdaBSATiling &contextKeyParams, AdaBSATilingData &tilingData, uint32_t &maskElemSize);
+    void SetMaskSize(const gert::StorageShape *attenMaskShape, AdaBSATilingData &tilingData);
+    ge::graphStatus CheckShape(ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *queryShape,
         const gert::StorageShape *keyShape, const gert::StorageShape *valueShape, const gert::StorageShape *outShape,
         const gert::StorageShape *pseShiftShape, const gert::StorageShape *attenMaskShape);
-    ge::graphStatus CheckBaseAPISupportScenarios(ContextParamsForBSATiling &contextKeyParams);
-    size_t GetBSABaseApiWorkSpaceSize(uint32_t &blockDimToBeSet);
+    ge::graphStatus CheckBaseAPISupportScenarios(ContextParamsForAdaBSATiling &contextKeyParams);
+    size_t GetAdaBSABaseApiWorkSpaceSize(uint32_t &blockDimToBeSet);
     ge::graphStatus TilingGetBaseApiTilingKeyAttentionAscendC(
-        uint64_t &tilingKey, ContextParamsForBSATiling &contextKeyParams);
-    ge::graphStatus CheckBaseApiRequiredInput(ContextParamsForBSATiling &contextKeyParams);
-    ge::graphStatus CheckBaseApiOptionalInput(ContextParamsForBSATiling &contextKeyParams);
+        uint64_t &tilingKey, ContextParamsForAdaBSATiling &contextKeyParams);
+    ge::graphStatus CheckBaseApiRequiredInput(ContextParamsForAdaBSATiling &contextKeyParams);
+    ge::graphStatus CheckBaseApiOptionalInput(ContextParamsForAdaBSATiling &contextKeyParams);
     ge::graphStatus CheckBaseApiPse(
-        ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
-    void SetBaseApiTilingData(ContextParamsForBSATiling &contextKeyParams, std::vector<int64_t> &actualSeqLengths,
+        ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
+    void SetBaseApiTilingData(ContextParamsForAdaBSATiling &contextKeyParams, std::vector<int64_t> &actualSeqLengths,
         std::vector<int64_t> &actualSeqLengthsKV);
-    void SetBaseApiSeqTilingData(ContextParamsForBSATiling &contextKeyParams, std::vector<int64_t> &actualSeqLengths,
+    void SetBaseApiSeqTilingData(ContextParamsForAdaBSATiling &contextKeyParams, std::vector<int64_t> &actualSeqLengths,
         std::vector<int64_t> &actualSeqLengthsKV);
 
-    ge::graphStatus CheckBaseApiMaskBasic(ContextParamsForBSATiling &contextKeyParams,
+    ge::graphStatus CheckBaseApiMaskBasic(ContextParamsForAdaBSATiling &contextKeyParams,
         const gert::StorageShape *pseShiftShape, bool isLongSeq, uint32_t batchSize);
-    ge::graphStatus CheckBaseApiMaskVal(ContextParamsForBSATiling &contextKeyParams,
+    ge::graphStatus CheckBaseApiMaskVal(ContextParamsForAdaBSATiling &contextKeyParams,
         const gert::StorageShape *pseShiftShape, const std::pair<std::vector<int64_t>, std::string> maskShape);
-    ge::graphStatus CheckBaseApiAlibiMask(ContextParamsForBSATiling &contextKeyParams,
+    ge::graphStatus CheckBaseApiAlibiMask(ContextParamsForAdaBSATiling &contextKeyParams,
         const gert::StorageShape *pseShiftShape, uint32_t batchSize, int32_t maxSeqLen, int32_t maxKvSeqLen,
         uint32_t kvHead, bool compressHead);
-    ge::graphStatus CheckBaseApiNormMask(ContextParamsForBSATiling &contextKeyParams,
+    ge::graphStatus CheckBaseApiNormMask(ContextParamsForAdaBSATiling &contextKeyParams,
         const gert::StorageShape *pseShiftShape, int32_t maskType, uint32_t batchSize, int32_t maxSeqLen,
         int32_t maxKvSeqLen, bool compressHead);
 
     ge::graphStatus SetBaseApiPseInfo(
-        ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
-    void SetBaseApiOtherMaskInfo(ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
+        ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
+    void SetBaseApiOtherMaskInfo(
+        ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
     ge::graphStatus SetBaseApiAlibiMaskInfo(
-        ContextParamsForBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
-    ge::graphStatus AtbSplitBlock(ContextParamsForBSATiling &contextKeyParams);
+        ContextParamsForAdaBSATiling &contextKeyParams, const gert::StorageShape *pseShiftShape);
+    ge::graphStatus AtbSplitBlock(ContextParamsForAdaBSATiling &contextKeyParams);
     uint32_t CalcTschBlockDim(uint32_t sliceNum, uint32_t aicCoreNum, uint32_t aivCoreNum);
     bool CalcUBSize();
     void SetDataCopyTransposeTiling();
@@ -679,7 +617,7 @@ class AdaBlockSparseAttentionTiling {
     void SetMultiBatchCoreParams();
     void MatchTemplate(uint32_t valueD);
     void SetTensorSizeParams();
-    bool SetSparseStartIdx(const std::vector<int64_t> &sparseValidArray, BSAMultiCoreParams &multiCoreParams);
+    bool SetSparseStartIdx(const std::vector<int64_t> &sparseValidArray, AdaBSAMultiCoreParams &multiCoreParams);
 
     // TND新增
     bool InputLayoutIsTNDLike() const;
@@ -691,17 +629,17 @@ class AdaBlockSparseAttentionTiling {
     void SetMultiCoreParamsTND();
     void SetSparseParamsTND();
     bool InitSparseValidArrayTND(std::vector<int64_t> &sparseValidArray, int64_t bIdx);
-    bool SetSparseStartIdxTND(const std::vector<int64_t> &sparseValidArray, BSAMultiCoreParams &multiCoreParams);
+    bool SetSparseStartIdxTND(const std::vector<int64_t> &sparseValidArray, AdaBSAMultiCoreParams &multiCoreParams);
     int64_t GetS2RealSize(uint8_t sparseType, int32_t bOutIdx, int64_t s1OutIdx);
-    bool BalanceLoad(const std::vector<int64_t> &sparseValidArray, BSAMultiCoreParams &multiCoreParams,
+    bool BalanceLoad(const std::vector<int64_t> &sparseValidArray, AdaBSAMultiCoreParams &multiCoreParams,
         std::vector<int64_t> &localValue, std::vector<int64_t> &sparseStartIdx);
     bool InitLoadValue(const std::vector<int64_t> &sparseValidArray, int64_t validAivNum, int64_t totalSize,
         const std::vector<int64_t> &sparseStartIdx, std::vector<int64_t> &localValue);
-    ge::graphStatus CheckInputShapeWhenLayoutIsTND(ContextParamsForBSATiling &contextKeyParams);
-    ge::graphStatus CheckActSeqWhenLayoutIsTND(ContextParamsForBSATiling &contextKeyParams);
+    ge::graphStatus CheckInputShapeWhenLayoutIsTND(ContextParamsForAdaBSATiling &contextKeyParams);
+    ge::graphStatus CheckActSeqWhenLayoutIsTND(ContextParamsForAdaBSATiling &contextKeyParams);
 
   protected:
-    ContextParamsForBSATiling *contextKeyParamsPtr = nullptr;
+    ContextParamsForAdaBSATiling *contextKeyParamsPtr = nullptr;
     int64_t ubSizeRemain = 1;
     bool isSOuterNoTail = true;
     bool isSInnerNoTail = true;
@@ -732,9 +670,8 @@ class AdaBlockSparseAttentionTiling {
     uint32_t pseShiftS1 = 0;
     uint32_t pseShiftS2 = 0;
     uint32_t usePseShift = 0;
-    // In the PA scenario, there is no S2 axis. Use the change amount to
-    // normalize the S2 length in both PA and non PA scenarios
-    uint32_t tmpS2 = 0;
+    uint32_t tmpS2 =
+        0; // In the PA scenario, there is no S2 axis. Use the change amount to normalize the S2 length in both PA and non PA scenarios
     int32_t blockTableDim2 = 1;
     int32_t PABlockNumSum = 1;
     uint32_t maskTypeByteNum;
@@ -804,11 +741,11 @@ class AdaBlockSparseAttentionTiling {
     int64_t accumS1BlockNum = 0;
 
     bool isSameAB = true;
-    AdaBlockSparseAttentionBaseApiTilingData baseApiTilingData;
-    MLAGeneralTilingData mlaTilingData;
+    AdaBSABaseApiTilingData baseApiTilingData;
+    AdaBSAMLAGeneralTilingData mlaTilingData;
 };
 // end of class AdaBlockSparseAttention
-BSA_EXTERN_C ge::graphStatus TilingAdaBlockSparseAttention(gert::TilingContext *context);
+AdaBSA_EXTERN_C ge::graphStatus TilingAdaBSA(gert::TilingContext *context);
 } // namespace optiling
 
-#endif // AIR_CXX_RUNTIME_V2_OP_IMPL_SPARSEBSA_H_
+#endif

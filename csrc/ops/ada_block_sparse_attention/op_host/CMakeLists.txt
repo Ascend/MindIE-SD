@@ -12,11 +12,13 @@ target_sources(op_host_aclnn PRIVATE
 )
 
 target_sources(optiling PRIVATE
+        ada_block_sparse_attention_register.cpp
         ada_block_sparse_attention_tiling.cpp
 )
 
 if (NOT BUILD_OPEN_PROJECT)
     target_sources(opmaster_ct PRIVATE
+        ada_block_sparse_attention_register.cpp
         ada_block_sparse_attention_tiling.cpp
     )
 endif ()

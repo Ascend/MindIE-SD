@@ -184,7 +184,7 @@ def test_qfa_pytest_gates_before_logical_device_initialization(monkeypatch, fami
     "path,target,operator",
     [
         ("plugin/test_la.py", "TestLaMindieSd", "laser_attention"),
-        ("plugin/test_adablocksparseattention.py", "TestBsaMindieSd", "ada_block_sparse_attention"),
+        ("plugin/test_ada_block_sparse_attention.py", "TestBsaMindieSd", "ada_block_sparse_attention"),
         ("layers/flash_attn/test_attn_forward.py", "test_attn_forward_manual_la_bsnd", "laser_attention"),
         ("layers/flash_attn/test_attn_forward.py", "test_attn_forward_manual_la_bnsd", "laser_attention"),
         ("layers/flash_attn/test_sparse_attention.py", "test_ada_bsa", "ada_block_sparse_attention"),

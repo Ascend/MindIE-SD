@@ -9,10 +9,10 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
-
 #ifndef ADA_BLOCK_SPARSE_ATTENTION_TILING_STRUCT_H
 #define ADA_BLOCK_SPARSE_ATTENTION_TILING_STRUCT_H
 #include <cstdint>
+
 namespace optiling {
 
 enum class InputLayout {
@@ -44,4 +44,4 @@ enum class SplitCoreMode {
 };
 } // namespace optiling
 
-#endif // ADA_BLOCK_SPARSE_ATTENTION_TILING_STRUCT_H
+#endif

@@ -9,21 +9,15 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
-
 #ifndef ADA_BLOCK_SPARSE_ATTENTION_TILING_CONTEXT_H
 #define ADA_BLOCK_SPARSE_ATTENTION_TILING_CONTEXT_H
 #include <cstdint>
 #include <vector>
 #include <queue>
 #include "exe_graph/runtime/tiling_context.h"
-#include "data_copy_transpose_tiling_def.h"
-#include "data_copy_transpose_tiling.h"
-
 
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
-
-
 #include "register/op_def_registry.h"
 
 namespace optiling {
@@ -31,10 +25,10 @@ namespace optiling {
 /*
 contextParams is a new structured defined for the use of FusedInferAttentionScore op.
 It is meant to catch and organize all the necessary variables passed by FIAS tilling function.
-It will be used as the input to the new 'runBigKernelWithParams' function in BSA tilling.
-The old BSA tillingContext will also be transformed to this structure in the future.
+It will be used as the input to the new 'runBigKernelWithParams' function in AdaBSA tilling.
+The old AdaBSA tillingContext will also be transformed to this structure in the future.
 */
-struct ContextParamsForBSATiling {
+struct ContextParamsForAdaBSATiling {
     const gert::Tensor *pseShift = nullptr;
     const gert::Tensor *attentionMask = nullptr;
     const gert::Tensor *actualSeqenceLengthQ = nullptr;
@@ -121,10 +115,11 @@ struct ContextParamsForBSATiling {
     uint32_t fromFused = 0;
     uint32_t emptyTensor = 0;
     uint32_t isBSNDOut = 0;
+    bool useSparseIndex = false;
     const bool *softmaxLseFlag = nullptr;
     bool isSoftMaxLseEnable = false;
-    // Flag indicating whether it is the step to enter the workspace calculation from tiling sinking
-    uint32_t fromTilingSink = 0;
+    uint32_t fromTilingSink =
+        0; // Flag indicating whether it is the step to enter the workspace calculation from tiling sinking
     bool hasKeyAntiquantScale = 0;
     bool hasValueAntiquantScale = 0;
     uint32_t isMsd = 0;
@@ -135,4 +130,4 @@ struct ContextParamsForBSATiling {
 
 } // namespace optiling
 
-#endif // ADA_BLOCK_SPARSE_ATTENTION_TILING_CONTEXT_H
+#endif
