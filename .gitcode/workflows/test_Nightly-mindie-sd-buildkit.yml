@@ -371,7 +371,7 @@ jobs:
           # Keep the actual obsutil upload error; v2.1.1 hides it by default.
           sed -i 's#"$bin" cp "$file" "obs://${obs_bucket}/${key}" -f >/dev/null 2>&1#"$bin" cp "$file" "obs://${obs_bucket}/${key}" -f#' "$script"
 
-          export DOCKERFILE_URL="https://gitcode.com/xqchen7/MindIE-SD/blob/dev/docker/omni/daily_test/Dockerfile.${DEVICE}.ubuntu"
+          export DOCKERFILE_URL="https://gitcode.com/Ascend/MindIE-SD/blob/dev/docker/omni/daily_test/Dockerfile.${DEVICE}.ubuntu"
           export BUILD_CONTEXT="."
           export TARGET_PLATFORMS
           export HARBOR_REGISTRY="swr.cn-north-4.myhuaweicloud.com"
