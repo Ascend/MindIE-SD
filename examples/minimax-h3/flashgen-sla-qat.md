@@ -369,15 +369,76 @@ SLA 仅接入 H3 主干的 `minimax_h3.dit` 角色。配置中的 `per_role.self
 
 #### 可选：保护文本与音频前缀
 
-`protect_prefix_kv` 默认是 `false`。如需启用，在上面的 `sla` 对象中增加以下字段，保留其余配置：
+`protect_prefix_kv` 控制 SLA 稀疏分支是否强制保留文本与音频前缀的 KV 块，避免这些块被 top-k 筛选丢弃。这里的前缀指 H3 单次请求中打包排列的 token 序列，边界由模型提供，无需手工填写前缀长度。
 
-```json
-{"protect_prefix_kv": true}
+| 项目 | 说明 |
+| --- | --- |
+| 参数位置 | `--diffusion-attention-config` 中的 `per_role.self.sla.protect_prefix_kv`；使用精确角色 `per_role["minimax_h3.dit"].sla` 时同样有效 |
+| 类型与取值 | JSON 布尔值 `true` 或 `false`，不能写成字符串 `"true"`、`"false"` 或数字 |
+| 默认值 | `false`；省略该字段即关闭，选择 `SLA_ATTN` 不会自动开启 |
+| 生效时机 | 服务启动时配置，修改后需重启服务；不是生成请求中的参数 |
+| 适用对象 | MiniMax-H3 主干的 BF16/FP8 SLA，任务及布局限制见下文“适用范围” |
+
+##### 开启与关闭
+
+沿用本文的模型准备、并行配置和启动方式，将已有 `--diffusion-attention-config` 参数设置为以下内容。示例使用 BF16；使用 FP8 时，仅将 `precision` 改为 `"fp8"`，并满足 FP8 算子要求。
+
+```bash
+  --diffusion-attention-config '{
+    "default":{"backend":"FLASH_ATTN"},
+    "per_role":{
+      "self":{"backend":"SLA_ATTN","sla":{
+        "topk":0.05,"blkq":64,"blkk":64,
+        "feature_map":"softmax","precision":"bf16",
+        "zero_init":false,"protect_prefix_kv":true
+      }},
+      "minimax_h3.token_refiner":{"backend":"FLASH_ATTN"}
+    }
+  }'
 ```
 
-启用后，每个 query 都可访问 packed 序列的文本与音频前缀 KV 块；跨越前缀与视频边界的整个块也会保留，`topk` 只作用于剩余视频 KV 块。存在剩余视频块时至少选一个，因此总体保留比例需要同时计算前缀块与选中的视频块，不能由 `topk=0.05` 推断总体 95% 稀疏。
+关闭时将 `protect_prefix_kv` 改为 `false`，或删除该字段，保留其余配置。本文其余启动示例均未设置该字段，默认关闭前缀保护。Ref2VA（R2VA）暂不支持前缀保护，应保持 `protect_prefix_kv=false`。前缀保护不改变 `proj_l` 的加载方式，也不替代 `zero_init`：示例要求已有投影参数；缺少投影时的链路检查沿用前文 `zero_init=true` 的规则。
 
-该选项要求 H3 提供单个目标视频尾段的 packed 布局，不能视为支持任意多段参考布局或 reference-KV 复用。BF16 前缀保护要求 Ascend A5，head dimension 为 64 或 128；FP8 模式保留前文的算子要求和相同的 head dimension 限制。
+##### 保护范围与选块规则
+
+启用后，所有 query 都可访问文本与音频前缀的 KV 块；跨前缀与视频边界的块整块保留。`topk` 仅作用于剩余视频 KV 块，存在剩余块时至少保留一块。尾部 padding 不参与选块。
+
+##### 适用范围
+
+仅对 MiniMax-H3 主干的 `SLA_ATTN` 生效。支持本地注意力或纯 Ulysses（`ring=1`），输入须为“非空前缀 + 单个目标视频尾段”，Q/K/V 有效长度相同。
+
+| 任务 | 使用条件 |
+| --- | --- |
+| T2VA | 满足上述单目标视频布局时可启用 |
+| FL2VA | 满足上述单目标视频布局时可启用 |
+| Ref2VA（R2VA） | 暂不支持前缀保护，保持 `protect_prefix_kv=false` |
+
+BF16 前缀保护要求 Ascend A5，head dimension 为 64 或 128；FP8 要求 head dimension 为 64 或 128，以及前文说明的 FP8 量化与稀疏算子接口。不支持 Ring/AllGather-KV、自定义 attention mask 或紧凑 reference-KV 复用。
+
+##### 验证与排查
+
+启用后首次命中保护选块时会记录类似日志，具体数字随输入变化：
+
+```text
+SLA prefix KV protected: kv_blocks=100 protected_blocks=2 video_kept=4 kept_blocks=6
+```
+
+| 日志字段 | 含义 |
+| --- | --- |
+| `kv_blocks` | 有效 KV 块总数 |
+| `protected_blocks` | 强制保留块数，含跨前缀与视频边界的块 |
+| `video_kept` | 从剩余视频块中选取的块数 |
+| `kept_blocks` | 前缀保护块与选中视频块的总数 |
+
+用 `kept_blocks / kv_blocks` 核对块级保留比例。该日志采用首次命中打印，不要求每层、每步或每个请求重复出现；它表示已生成保护选块，还需结合 `Executed MindIE-SD SparseLinearAttention` 确认算子成功执行。FP8 还需检查 FP8 专用执行日志，完整请求的 HTTP 状态与解码检查见[发送请求与检查结果](#发送请求与检查结果)。
+
+| 报错或现象 | 检查与处理 |
+| --- | --- |
+| `sla.protect_prefix_kv must be a boolean.` | 使用 JSON 布尔值，不要加引号 |
+| `requires the packed H3 video layout` / `requires the target video start and grid` | 当前路径没有提供保护所需布局，检查模型及输入路径；不满足时关闭保护 |
+| `requires one target video tail` / `inconsistent packed video boundary` | 检查是否有多个视频段、非目标视频尾段或无效边界；不支持的参考布局应关闭保护 |
+| BF16 报 `requires Ascend A5 and head dimension 64 or 128`，或 FP8 算子接口缺失 | 检查设备、head dimension 及配套算子；依赖不满足时会报错，不会自动改成其他精度或普通注意力 |
+| 未看到保护日志 | 检查启动配置是否含 `protect_prefix_kv=true`、是否已重启服务并发送请求，以及首次命中的服务日志；仅看到通用 SLA 日志不能证明已开启保护 |
 
 SLA 不要求使用四步模型，推理步数及调度应与模型权重匹配。
 

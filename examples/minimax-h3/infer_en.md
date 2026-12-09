@@ -392,7 +392,7 @@ MiniMax-H3 provides FlashGen four-step inference, SLA sparse attention and nativ
 | Feature | Inference behavior | Usage |
 | --- | --- | --- |
 | FlashGen four-step LoRA | Load the task-specific LoRA and four-step sampling schedule for T2VA, FL2VA or Ref2VA | [Four-step online LoRA](./flashgen-sla-qat.md#flashgen-4-步在线-lora) |
-| SLA sparse attention | Use a BF16 or FP8 sparse branch in the main DiT, retain BF16 linear correction and optionally protect text/audio prefix KV | [SLA configuration](./flashgen-sla-qat.md#配置-sla) |
+| SLA sparse attention | Use a BF16 or FP8 sparse branch in the main DiT and retain BF16 linear correction; text/audio prefix KV protection defaults to off and requires a supported layout | [SLA configuration](./flashgen-sla-qat.md#配置-sla) / [Prefix KV protection](./flashgen-sla-qat.md#可选保护文本与音频前缀) |
 | Native C7 W4A4 | Load an offline-merged floating transformer, encode weights and activations with C7 and execute native FP4 matrix multiplication | [C7 W4A4 configuration](./flashgen-sla-qat.md#配置原生-c7-w4a4) |
 | W4A4 + FP8 SLA | Use W4A4 linear layers with an FP8 SLA sparse branch and BF16 linear correction | [Combined inference startup](./flashgen-sla-qat.md#启动推理服务) |
 
