@@ -1,4 +1,16 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -32,18 +44,17 @@ struct LaPreprocessCompileInfo {
 };
 
 BEGIN_TILING_DATA_DEF(LaPreprocessTilingData)
-    TILING_DATA_FIELD_DEF(uint32_t, batchSize);
-    TILING_DATA_FIELD_DEF(uint32_t, qSeqLen);
-    TILING_DATA_FIELD_DEF(uint32_t, kSeqLen);
-    TILING_DATA_FIELD_DEF(uint32_t, vSeqLen);
-    TILING_DATA_FIELD_DEF(uint32_t, headDim);
-    TILING_DATA_FIELD_DEF(uint32_t, headNum);
-    TILING_DATA_FIELD_DEF(uint32_t, alignLen);
-    TILING_DATA_FIELD_DEF(uint32_t, ubSize);
+TILING_DATA_FIELD_DEF(uint32_t, batchSize);
+TILING_DATA_FIELD_DEF(uint32_t, qSeqLen);
+TILING_DATA_FIELD_DEF(uint32_t, kSeqLen);
+TILING_DATA_FIELD_DEF(uint32_t, vSeqLen);
+TILING_DATA_FIELD_DEF(uint32_t, headDim);
+TILING_DATA_FIELD_DEF(uint32_t, headNum);
+TILING_DATA_FIELD_DEF(uint32_t, alignLen);
+TILING_DATA_FIELD_DEF(uint32_t, ubSize);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(LaPreprocess, LaPreprocessTilingData)
-
 
 } // namespace optiling
 

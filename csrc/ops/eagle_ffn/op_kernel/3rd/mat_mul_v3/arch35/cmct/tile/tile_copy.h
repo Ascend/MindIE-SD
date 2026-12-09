@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -28,8 +40,7 @@ namespace Tile {
  * @param [in] DispatchPolicy: dispatch policy
  *
  */
-template <class ArchTag, class DispatchPolicy>
-struct TileCopy {
+template <class ArchTag, class DispatchPolicy> struct TileCopy {
     static_assert(AscendC::Std::always_false_v<DispatchPolicy>, "TileCopy is not implemented for this DispatchPolicy");
 };
 
@@ -39,14 +50,13 @@ struct TileCopy {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyWithParams: copy policy with params
  */
-template <class ArchTag>
-struct TileCopy<ArchTag, CopyWithParams> {
+template <class ArchTag> struct TileCopy<ArchTag, CopyWithParams> {
     using CopyPolicy = CopyWithParams;
 
-    template <class InputType, const auto& COPY_CFG>
+    template <class InputType, const auto &COPY_CFG>
     using CopyGmToA1 = Copy<ArchTag, CopyPolicy, void, void, InputType, void, COPY_CFG>;
 
-    template <class InputType, const auto& COPY_CFG>
+    template <class InputType, const auto &COPY_CFG>
     using CopyGmToB1 = Copy<ArchTag, CopyPolicy, void, void, InputType, void, COPY_CFG>;
 
     template <class InputType, class OutputType, typename T = void>
@@ -59,8 +69,7 @@ struct TileCopy<ArchTag, CopyWithParams> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyWithLayout: copy policy with layouts
  */
-template <class ArchTag>
-struct TileCopy<ArchTag, CopyWithLayout> {
+template <class ArchTag> struct TileCopy<ArchTag, CopyWithLayout> {
     using CopyPolicy = CopyWithLayout;
 
     template <class InputType, class DstTrait, class SrcTrait>
@@ -85,8 +94,7 @@ struct TileCopy<ArchTag, CopyWithLayout> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyEnUnitFlagWithLayout: copy enUnitFlag policy with layouts
  */
-template <>
-struct TileCopy<Arch::DAV2201, CopyEnUnitFlagWithLayout> {
+template <> struct TileCopy<Arch::DAV2201, CopyEnUnitFlagWithLayout> {
     using ArchTag = Arch::DAV2201;
     using CopyPolicy = CopyWithLayout;
 
@@ -112,8 +120,7 @@ struct TileCopy<Arch::DAV2201, CopyEnUnitFlagWithLayout> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopySparseWithLayout: copy sparse policy with layouts
  */
-template <>
-struct TileCopy<Arch::DAV2201, CopySparseWithLayout> {
+template <> struct TileCopy<Arch::DAV2201, CopySparseWithLayout> {
     using ArchTag = Arch::DAV2201;
     using CopyPolicy = CopyWithLayout;
 
@@ -139,15 +146,14 @@ struct TileCopy<Arch::DAV2201, CopySparseWithLayout> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyInAndCopyOutSplitMWithParams: copy in and copy out split m policy with params
  */
-template <>
-struct TileCopy<Arch::DAV3510, CopyInAndCopyOutSplitMWithParams> {
+template <> struct TileCopy<Arch::DAV3510, CopyInAndCopyOutSplitMWithParams> {
     using ArchTag = Arch::DAV3510;
     using CopyPolicy = CopyWithParams;
 
-    template <class InputType, const auto& COPY_CFG>
+    template <class InputType, const auto &COPY_CFG>
     using CopyGmToA1 = Copy<ArchTag, CopyPolicy, void, void, InputType, void, COPY_CFG>;
 
-    template <class InputType, const auto& COPY_CFG>
+    template <class InputType, const auto &COPY_CFG>
     using CopyGmToB1 = Copy<ArchTag, CopyPolicy, void, void, InputType, void, COPY_CFG>;
 
     template <class InputType, class OutputType, typename T = void>
@@ -160,8 +166,7 @@ struct TileCopy<Arch::DAV3510, CopyInAndCopyOutSplitMWithParams> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyInAndCopyOutSplitMWithLayout: copy in and copy out split m policy with layout
  */
-template <>
-struct TileCopy<Arch::DAV3510, CopyInAndCopyOutSplitMWithLayout> {
+template <> struct TileCopy<Arch::DAV3510, CopyInAndCopyOutSplitMWithLayout> {
     using ArchTag = Arch::DAV3510;
     using CopyPolicy = CopyWithLayout;
 
@@ -187,8 +192,7 @@ struct TileCopy<Arch::DAV3510, CopyInAndCopyOutSplitMWithLayout> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyOutSplitMWithParams: copy out split m  policy with params
  */
-template <>
-struct TileCopy<Arch::DAV3510, CopyOutSplitMWithParams> {
+template <> struct TileCopy<Arch::DAV3510, CopyOutSplitMWithParams> {
     using ArchTag = Arch::DAV3510;
 
     template <class InputType, class OutputType, typename T = void>
@@ -201,8 +205,7 @@ struct TileCopy<Arch::DAV3510, CopyOutSplitMWithParams> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyOutSplitNWithParams: copy out split n policy with params
  */
-template <>
-struct TileCopy<Arch::DAV3510, CopyOutSplitNWithParams> {
+template <> struct TileCopy<Arch::DAV3510, CopyOutSplitNWithParams> {
     using ArchTag = Arch::DAV3510;
 
     template <class InputType, class OutputType, typename T = void>
@@ -215,8 +218,7 @@ struct TileCopy<Arch::DAV3510, CopyOutSplitNWithParams> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyNoGmIn: copy policy without Gm input
  */
-template <>
-struct TileCopy<Arch::DAV3510, CopyNoGmIn> {
+template <> struct TileCopy<Arch::DAV3510, CopyNoGmIn> {
     using ArchTag = Arch::DAV3510;
     using CopyPolicy = CopyWithParams;
 
@@ -230,8 +232,7 @@ struct TileCopy<Arch::DAV3510, CopyNoGmIn> {
  * @param [in] ArchTag: architecture tag
  * @param [in] CopyBasedBaseK: copy based basek policy
  */
-template <>
-struct TileCopy<Arch::DAV3510, CopyBasedBaseK> {
+template <> struct TileCopy<Arch::DAV3510, CopyBasedBaseK> {
     using CopyPolicy = CopyBasedBaseK;
     using ArchTag = Arch::DAV3510;
 
@@ -248,22 +249,19 @@ struct TileCopy<Arch::DAV3510, CopyBasedBaseK> {
 namespace Detail {
 constexpr int32_t DUMMY_CFG = 0;
 
-template <class TileCopy, typename Enable = void>
-struct HasCopyGmToA1WithParams : public AscendC::Std::false_type {};
+template <class TileCopy, typename Enable = void> struct HasCopyGmToA1WithParams : public AscendC::Std::false_type {};
 
 template <class TileCopy>
 struct HasCopyGmToA1WithParams<TileCopy, std::void_t<typename TileCopy::template CopyGmToA1<void, DUMMY_CFG>>>
     : public AscendC::Std::true_type {};
 
-template <class TileCopy, typename Enable = void>
-struct HasCopyGmToB1WithParams : public AscendC::Std::false_type {};
+template <class TileCopy, typename Enable = void> struct HasCopyGmToB1WithParams : public AscendC::Std::false_type {};
 
 template <class TileCopy>
 struct HasCopyGmToB1WithParams<TileCopy, std::void_t<typename TileCopy::template CopyGmToB1<void, DUMMY_CFG>>>
     : public AscendC::Std::true_type {};
 
-template <class TileCopy, typename Enable = void>
-struct HasCopyCo1ToOutWithParams : public AscendC::Std::false_type {};
+template <class TileCopy, typename Enable = void> struct HasCopyCo1ToOutWithParams : public AscendC::Std::false_type {};
 
 template <class TileCopy>
 struct HasCopyCo1ToOutWithParams<TileCopy, std::void_t<typename TileCopy::template CopyCo1ToOut<void, void, void>>>
@@ -273,20 +271,17 @@ struct HasCopyCo1ToOutWithParams<TileCopy, std::void_t<typename TileCopy::templa
 template <class TileCopy>
 struct HasCopyGmToA1 : public AscendC::Std::bool_constant<Detail::HasCopyGmToA1WithParams<TileCopy>::value> {};
 
-template <class TileCopy>
-inline constexpr bool HasCopyGmToA1V = HasCopyGmToA1<TileCopy>::value;
+template <class TileCopy> inline constexpr bool HasCopyGmToA1V = HasCopyGmToA1<TileCopy>::value;
 
 template <class TileCopy>
 struct HasCopyGmToB1 : public AscendC::Std::bool_constant<Detail::HasCopyGmToB1WithParams<TileCopy>::value> {};
 
-template <class TileCopy>
-inline constexpr bool HasCopyGmToB1V = HasCopyGmToB1<TileCopy>::value;
+template <class TileCopy> inline constexpr bool HasCopyGmToB1V = HasCopyGmToB1<TileCopy>::value;
 
 template <class TileCopy>
 struct HasCopyCo1ToOut : public AscendC::Std::bool_constant<Detail::HasCopyCo1ToOutWithParams<TileCopy>::value> {};
 
-template <class TileCopy>
-inline constexpr bool HasCopyCo1ToOutV = HasCopyCo1ToOut<TileCopy>::value;
+template <class TileCopy> inline constexpr bool HasCopyCo1ToOutV = HasCopyCo1ToOut<TileCopy>::value;
 } // namespace Tile
 } // namespace Gemm
 } // namespace Cmct

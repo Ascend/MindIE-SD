@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -30,24 +42,20 @@ using namespace Cmct::Gemm;
 
 // FusionOpSelector for StreamK — primary template defaults to DefaultFusion
 namespace StreamKInternal {
-template <uint64_t OpType, class OutType>
-struct FusionOpSelector {
+template <uint64_t OpType, class OutType> struct FusionOpSelector {
     using type = Block::DefaultFusion<OutType, OutType>;
 };
 
-template <class OutType>
-struct FusionOpSelector<OP_TYPE_MUL, OutType> {
+template <class OutType> struct FusionOpSelector<OP_TYPE_MUL, OutType> {
     using type = Block::FusionMul<OutType, OutType>;
 };
 
-template <class OutType>
-struct FusionOpSelector<OP_TYPE_ADD, OutType> {
+template <class OutType> struct FusionOpSelector<OP_TYPE_ADD, OutType> {
     using type = Block::FusionAdd<OutType, OutType>;
 };
 
 // BlockEpilogueSelector: ADD/MUL use BlockEpilogueStreamKFusion, others use BlockEpilogueStreamK
-template <uint64_t OpType, class OutType, class DispatchPolicy, int8_t INNER_PRECISE>
-struct BlockEpilogueSelector {
+template <uint64_t OpType, class OutType, class DispatchPolicy, int8_t INNER_PRECISE> struct BlockEpilogueSelector {
     using type = Block::BlockEpilogueStreamK<float, OutType, DispatchPolicy>;
 };
 
@@ -62,11 +70,10 @@ struct BlockEpilogueSelector<OP_TYPE_MUL, OutType, DispatchPolicy, INNER_PRECISE
 };
 } // namespace StreamKInternal
 template <class A_TYPE, class B_TYPE, class C_TYPE, class BIAS_TYPE, class A_LAYOUT, class B_LAYOUT, class C_LAYOUT,
-          MatMulL0C2Out MATMUL_L0C2OUT, uint64_t FUSED_OP_TYPE = 0, int8_t INNER_PRECISE = 0>
-__aicore__ inline void MatMulStreamKActKernel(GM_ADDR aGM, GM_ADDR bGM, GM_ADDR biasGM,
-    GM_ADDR cGM, GM_ADDR workspaceGM, const MatMulV3BasicTilingData& tilingData,
-    int64_t batch = 1, GM_ADDR x3GM = nullptr, int64_t batchX3 = 1)
-{
+    MatMulL0C2Out MATMUL_L0C2OUT, uint64_t FUSED_OP_TYPE = 0, int8_t INNER_PRECISE = 0>
+__aicore__ inline void MatMulStreamKActKernel(GM_ADDR aGM, GM_ADDR bGM, GM_ADDR biasGM, GM_ADDR cGM,
+    GM_ADDR workspaceGM, const MatMulV3BasicTilingData &tilingData, int64_t batch = 1, GM_ADDR x3GM = nullptr,
+    int64_t batchX3 = 1) {
     // 定义L1和L0的TileShape
     using L1TileShape = AscendC::Shape<_0, _0, _0>;
     using L0TileShape = AscendC::Shape<_0, _0, _0>;
@@ -86,16 +93,15 @@ __aicore__ inline void MatMulStreamKActKernel(GM_ADDR aGM, GM_ADDR bGM, GM_ADDR 
 
     // 定义MMAD类型
     using BlockMmad = Block::BlockMmadBuilder<AType, LayoutA, BType, LayoutB, OutType, LayoutC, BiasType, LayoutC,
-                                              L1TileShape, L0TileShape, BlockScheduler,
-                                              MatmulMultiBlockWithStreamK<MATMUL_L0C2OUT, FUSED_OP_TYPE>>;
+        L1TileShape, L0TileShape, BlockScheduler, MatmulMultiBlockWithStreamK<MATMUL_L0C2OUT, FUSED_OP_TYPE>>;
 
     // 定义Fusion类型
     using FusionOp = typename StreamKInternal::FusionOpSelector<FUSED_OP_TYPE, OutType>::type;
 
     // 定义BlockEpilogue类型: ADD/MUL用BlockEpilogueStreamKFusion, 其他用BlockEpilogueStreamK
     using DispatchPolicy = MatmulMultiBlockWithStreamK<MATMUL_L0C2OUT, FUSED_OP_TYPE>;
-    using BlockEpilogue = typename StreamKInternal::BlockEpilogueSelector<
-        FUSED_OP_TYPE, OutType, DispatchPolicy, INNER_PRECISE>::type;
+    using BlockEpilogue =
+        typename StreamKInternal::BlockEpilogueSelector<FUSED_OP_TYPE, OutType, DispatchPolicy, INNER_PRECISE>::type;
 
     // FusedEpilogue不再使用(融合已在BlockEpilogueStreamKFusion中完成)，保持Empty以兼容模板
     using FusedEpilogue = Block::BlockEpilogueEmpty;
@@ -105,14 +111,13 @@ __aicore__ inline void MatMulStreamKActKernel(GM_ADDR aGM, GM_ADDR bGM, GM_ADDR 
 
     // 定义Kernel类型
     using MatmulKernel = Kernel::KernelMatmulStreamK<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler,
-                                                     FUSED_OP_TYPE, OutType, FusedEpilogue>;
+        FUSED_OP_TYPE, OutType, FusedEpilogue>;
     using Params = typename MatmulKernel::Params;
-    Params params = {
-        {tilingData.m, tilingData.n, tilingData.k, batch}, // shape
+    Params params = {{tilingData.m, tilingData.n, tilingData.k, batch}, // shape
         {aGM, bGM, cGM, biasGM, nullptr, workspaceGM}, // gm addr
-        {cGM, workspaceGM, x3GM, (x3GM != nullptr && batch > 1 && batchX3 == 1), static_cast<uint64_t>(tilingData.m)}, // epilogue args
-        {&tilingData}
-    };
+        {cGM, workspaceGM, x3GM, (x3GM != nullptr && batch > 1 && batchX3 == 1),
+            static_cast<uint64_t>(tilingData.m)}, // epilogue args
+        {&tilingData}};
     MatmulKernel mm;
     mm(params);
 }

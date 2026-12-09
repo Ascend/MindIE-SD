@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -90,11 +102,11 @@ struct BatchMatMulV3TilingData {
     uint8_t mmadParam = 0;
     // NPU_ARCH==5102场景mmadParam含义为定点化计算使用的fixedShiftValue，其余场景为是否使能HF32的标志isHf32Flag
     uint8_t l1BufferNum = 0;
-    uint8_t ubDB = 1;         // ub默认不开db为1
-    uint8_t l0cDB = 1;        // ub默认不开db为1
-    uint32_t sliceM = 1;      // 非连续场景m轴
+    uint8_t ubDB = 1; // ub默认不开db为1
+    uint8_t l0cDB = 1; // ub默认不开db为1
+    uint32_t sliceM = 1; // 非连续场景m轴
     uint32_t srcNdStride = 1; // 非连续场景m轴stride
-    uint32_t innerBatch = 1;  // 非连续transpose场景内轴batch值
+    uint32_t innerBatch = 1; // 非连续transpose场景内轴batch值
     uint32_t iterBatchL1 = 1;
     uint32_t iterBatchL0 = 1;
     uint32_t broadcastAxisA = 4;
@@ -124,13 +136,13 @@ struct MatMulV3BasicTilingData {
     uint8_t mmadParam = 0;
     // NPU_ARCH==5102场景mmadParam含义为定点化计算使用的fixedShiftValue，其余场景为是否使能HF32的标志isHf32Flag
     uint8_t l1BufferNum = 0;
-    uint8_t l0cDB = 1;                                          // 默认不开db为1
-    uint8_t ubDB = 1;                                           // ub默认不开db为1
-    uint8_t fullLoad = 0;                                       // 0:非全载 1:A全载 2:B全载（FFN 透传给 kernel 分派）
+    uint8_t l0cDB = 1; // 默认不开db为1
+    uint8_t ubDB = 1; // ub默认不开db为1
+    uint8_t fullLoad = 0; // 0:非全载 1:A全载 2:B全载（FFN 透传给 kernel 分派）
     L2CacheMode l2CacheDisable = L2CacheMode::L2_CACHE_DEFAULT; // L2Cache默认使能
-    uint32_t sliceM;                                            // 非连续场景m轴
-    uint32_t srcNdStride;                                       // 非连续场景m轴stride
-    uint32_t innerBatch = 1;                                    // 非连续transpose场景内轴batch值
+    uint32_t sliceM; // 非连续场景m轴
+    uint32_t srcNdStride; // 非连续场景m轴stride
+    uint32_t innerBatch = 1; // 非连续transpose场景内轴batch值
 };
 #pragma pack(pop)
 

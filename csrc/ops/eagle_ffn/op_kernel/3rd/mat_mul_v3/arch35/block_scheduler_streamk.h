@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -22,9 +34,8 @@
 namespace Cmct {
 namespace Gemm {
 namespace Block {
-template <class ProblemShape_, class L1TileShape_, class L0TileShape_>
-class BlockSchedulerStreamKBuiltIn {
-public:
+template <class ProblemShape_, class L1TileShape_, class L0TileShape_> class BlockSchedulerStreamKBuiltIn {
+  public:
     int64_t usedCoreNum_{0};
     int64_t mTileNum_{0};
     int64_t nTileNum_{0};
@@ -69,14 +80,13 @@ public:
     using ProblemShape = ProblemShape_;
 
     struct Params {
-        const MatMulV3BasicTilingData* tilingData;
+        const MatMulV3BasicTilingData *tilingData;
     };
 
-public:
-    __aicore__ inline BlockSchedulerStreamKBuiltIn(const ProblemShape& shape, const Params& params, bool isFp32 = false,
-                                                   bool isNdFormat = true)
-        : isFp32_(isFp32), isNdFormat_(isNdFormat)
-    {
+  public:
+    __aicore__ inline BlockSchedulerStreamKBuiltIn(
+        const ProblemShape &shape, const Params &params, bool isFp32 = false, bool isNdFormat = true)
+        : isFp32_(isFp32), isNdFormat_(isNdFormat) {
         usedCoreNum_ = params.tilingData->usedCoreNum;
         m_ = shape.m;
         n_ = shape.n;
@@ -88,7 +98,7 @@ public:
         nL1_ = baseN_; // size of n in L1 & L0 & singlecore, per core use L1 once in stream k
 
         skKSingleCore_ = params.tilingData->skSingleCoreK; // size of k in singlecore
-        baseK_ = params.tilingData->baseK;                 // fix basek to 32, need to be adjusted by baseM, baseN, L0
+        baseK_ = params.tilingData->baseK; // fix basek to 32, need to be adjusted by baseM, baseN, L0
         kL1_ = params.tilingData->kL1;
 
         isHf32_ = params.tilingData->mmadParam;
@@ -113,18 +123,15 @@ public:
 
     __aicore__ inline Shape<int64_t, int64_t, int64_t, int64_t> GetTileL1Shape() { return {mL1_, nL1_, kL1_, 1}; }
 
-    __aicore__ inline Shape<int64_t, int64_t, int64_t, int64_t> GetMNKTileNum()
-    {
+    __aicore__ inline Shape<int64_t, int64_t, int64_t, int64_t> GetMNKTileNum() {
         return {mTileNum_, nTileNum_, skKTileNum_, batch_};
     }
 
-    __aicore__ inline int64_t GetCurKSingleCore(int64_t tileIdx)
-    {
+    __aicore__ inline int64_t GetCurKSingleCore(int64_t tileIdx) {
         return (CheckIsSkScene(tileIdx) ? skKSingleCore_ : k_);
     }
 
-    __aicore__ inline int64_t GetBlockNum(int64_t blockNum)
-    {
+    __aicore__ inline int64_t GetBlockNum(int64_t blockNum) {
         int64_t tilingBlockNum = 0;
         if (tileNum_ < blockNum) {
             tilingBlockNum = tileNum_;
@@ -136,8 +143,7 @@ public:
 
     __aicore__ inline Shape<int64_t, int64_t, int64_t, int64_t> GetTileL0Shape() { return {baseM_, baseN_, baseK_, 1}; }
 
-    __aicore__ inline BlockShape GetSingleCoreShape(int64_t tileIdx)
-    {
+    __aicore__ inline BlockShape GetSingleCoreShape(int64_t tileIdx) {
         UpdateMNTileIdx(tileIdx);
         int64_t tailL1M = m_ - (mTileNum_ - 1) * mL1_;
         int64_t tailL1N = n_ - (nTileNum_ - 1) * nL1_;
@@ -148,8 +154,7 @@ public:
         return {blkM, blkN, realSingleCoreK_, 0};
     }
 
-    __aicore__ inline void UpdateSplitKIdx(int64_t kOffset)
-    {
+    __aicore__ inline void UpdateSplitKIdx(int64_t kOffset) {
         if (isSplitSingleK_) {
             splitSingleKRound_ = realSingleCoreK_ / splitSingleK_;
             splitSingleKTail_ = realSingleCoreK_ % splitSingleK_ + splitSingleK_;
@@ -160,19 +165,16 @@ public:
         }
     }
 
-    __aicore__ inline BlockCoord GetSingleCoreCoord(int64_t tileIdx)
-    {
+    __aicore__ inline BlockCoord GetSingleCoreCoord(int64_t tileIdx) {
         UpdateMNTileIdx(tileIdx);
         return {mTileIdx_, nTileIdx_, kTileIdx_, bTileIdx_};
     }
 
-    __aicore__ inline bool CheckIsSkScene(int64_t tileIdx)
-    {
+    __aicore__ inline bool CheckIsSkScene(int64_t tileIdx) {
         return CeilDiv((tileIdx + 1), usedCoreNum_) == CeilDiv(tileNum_, usedCoreNum_); // true is sk, false is dp
     }
 
-    __aicore__ inline void UpdateMNTileIdx(int64_t tileIdx)
-    {
+    __aicore__ inline void UpdateMNTileIdx(int64_t tileIdx) {
         // judge now in dp loop (kTileNum = 1) or in sk loop
         curKTileNum_ = CheckIsSkScene(tileIdx) ? skKTileNum_ : 1;
         bTileIdx_ = tileIdx / (mTileNum_ * nTileNum_ * skKTileNum_);
@@ -207,7 +209,7 @@ public:
 
 template <class ProblemShape_, class L1TileShape_, class L0TileShape_, bool TransA_, bool TransB_>
 struct BlockSchedulerSelector<ProblemShape_, L1TileShape_, L0TileShape_, Cmct::Gemm::BuiltInStreamKScheduler, TransA_,
-                              TransB_> {
+    TransB_> {
     using SchedulerOp = BlockSchedulerStreamKBuiltIn<ProblemShape_, L1TileShape_, L0TileShape_>;
 };
 

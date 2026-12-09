@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -20,13 +32,12 @@
 
 namespace optiling {
 class MatMulBaseTiling {
-public:
-    MatMulBaseTiling(gert::TilingContext* context, MatMulTilingCfg& cfg) : context_(context), cfg_(cfg){};
+  public:
+    MatMulBaseTiling(gert::TilingContext *context, MatMulTilingCfg &cfg) : context_(context), cfg_(cfg) {};
 
-    virtual ~MatMulBaseTiling(){};
+    virtual ~MatMulBaseTiling() {};
 
-    ge::graphStatus DoTiling()
-    {
+    ge::graphStatus DoTiling() {
         auto ret = GetShapeAttrsInfo();
         if (ret != ge::GRAPH_SUCCESS) {
             return ret;
@@ -50,7 +61,7 @@ public:
         return ge::GRAPH_SUCCESS;
     }
 
-protected:
+  protected:
     // 1、获取额外INPUT/OUTPUT/ATTR信息
     virtual ge::graphStatus GetShapeAttrsInfo() = 0;
     // 2、判断是否在策略支持范围
@@ -68,9 +79,8 @@ protected:
     // 8、计算tiling, 保存结果
     virtual ge::graphStatus PostTiling() = 0;
     // 9、Dump Tiling数据
-    virtual void DumpTilingInfo()
-    {
-        auto buf = (uint32_t*)context_->GetRawTilingData()->GetData();
+    virtual void DumpTilingInfo() {
+        auto buf = (uint32_t *)context_->GetRawTilingData()->GetData();
         auto bufLen = context_->GetRawTilingData()->GetDataSize();
         std::ostringstream oss;
         oss << "Start to dump tiling info. tilingkey:" << GetTilingKey() << ", tiling data size:" << bufLen
@@ -85,8 +95,8 @@ protected:
         OP_LOGI(context_, "%s", oss.str().c_str());
     }
 
-protected:
-    gert::TilingContext* context_ = nullptr;
-    MatMulTilingCfg& cfg_;
+  protected:
+    gert::TilingContext *context_ = nullptr;
+    MatMulTilingCfg &cfg_;
 };
 } // namespace optiling

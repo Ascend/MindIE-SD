@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -26,9 +38,8 @@
 namespace Cmct {
 namespace Gemm {
 namespace Block {
-template <typename DataTypeOut_, typename MmDataTypeIn_, typename X3Type_ = MmDataTypeIn_>
-class FusionAdd {
-public:
+template <typename DataTypeOut_, typename MmDataTypeIn_, typename X3Type_ = MmDataTypeIn_> class FusionAdd {
+  public:
     using DataTypeOut = DataTypeOut_;
     static constexpr bool kRegBaseAct = false;
     using MmDataTypeIn = MmDataTypeIn_;
@@ -61,11 +72,10 @@ public:
     int64_t x3M_{0};
 
     template <class LocalTensor>
-    __aicore__ inline void Init(Params const& params, LocalTensor ubTensor, int64_t ubCalcM, int64_t ubCalcN,
-                                int64_t& ubOffset, int64_t& stageSize, uint64_t m = 0, bool needNdDma = false)
-    {
+    __aicore__ inline void Init(Params const &params, LocalTensor ubTensor, int64_t ubCalcM, int64_t ubCalcN,
+        int64_t &ubOffset, int64_t &stageSize, uint64_t m = 0, bool needNdDma = false) {
         static constexpr int64_t stageNum = highPrecision ? 3 : 2;
-        inputGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ X3Type*>(params.inputGmAddr));
+        inputGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ X3Type *>(params.inputGmAddr));
         int64_t lastUBSize = AscendC::TOTAL_UB_SIZE - ubOffset * sizeof(MmDataTypeIn);
         stageSize_ = AscendC::Std::min(
             static_cast<int64_t>(lastUBSize / stageNum / sizeof(MmDataTypeIn) / ubCalcN * ubCalcN), ubCalcM * ubCalcN);
@@ -94,13 +104,11 @@ public:
         stageSize = stageSize_;
     }
 
-    __aicore__ inline void operator()(const AscendC::LocalTensor<MmDataTypeIn>& srcLocal,
-                                      AscendC::LocalTensor<DataTypeOut>& outputLocal, int64_t offset, int64_t curAivM,
-                                      int64_t curAivN, int64_t strideN, int64_t stageSize)
-    {
+    __aicore__ inline void operator()(const AscendC::LocalTensor<MmDataTypeIn> &srcLocal,
+        AscendC::LocalTensor<DataTypeOut> &outputLocal, int64_t offset, int64_t curAivM, int64_t curAivN,
+        int64_t strideN, int64_t stageSize) {
         bool copyOk = Detail::CopyFusionX3<X3Type, X3Type>(inputLocal_, inputGlobal_, offset, curAivM, curAivN, strideN,
-                                                           stageSize, needNdDma_, fixp1v2_, x3BatchBroadcast_, x3M_,
-                                                           false);
+            stageSize, needNdDma_, fixp1v2_, x3BatchBroadcast_, x3M_, false);
         if (!copyOk) {
             return;
         }
@@ -117,8 +125,7 @@ public:
         AscendC::PipeBarrier<PIPE_V>();
     }
 
-    __host_aicore__ static Params InitParams(Arguments const& args, GM_ADDR /* workspaceGm */)
-    {
+    __host_aicore__ static Params InitParams(Arguments const &args, GM_ADDR /* workspaceGm */) {
         return {args.inputGmAddr, false, 0};
     }
 };

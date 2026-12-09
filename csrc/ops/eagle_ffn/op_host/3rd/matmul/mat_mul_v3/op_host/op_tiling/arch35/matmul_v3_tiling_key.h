@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -22,14 +34,13 @@ namespace matmul_v3_advanced {
 constexpr uint64_t DECIMAL_DIVISOR = 10UL;
 
 class MMTilingKey {
-public:
+  public:
     virtual uint64_t GetTilingKey() const = 0;
     virtual ~MMTilingKey() = default;
 };
 class MatMulV3TilingKey : public MMTilingKey {
-public:
-    MatMulV3TilingKey& SetTrans(bool aTrans, bool bTrans)
-    {
+  public:
+    MatMulV3TilingKey &SetTrans(bool aTrans, bool bTrans) {
         if (aTrans) {
             atrans_ = MatMulV3ATrans::A_TRANS;
         }
@@ -39,20 +50,17 @@ public:
         return *this;
     }
 
-    MatMulV3TilingKey& SetModel(MatMulV3Model model)
-    {
+    MatMulV3TilingKey &SetModel(MatMulV3Model model) {
         model_ = model;
         return *this;
     }
 
-    MatMulV3TilingKey& SetBatchModel(MatMulV3BatchModel batchModel)
-    {
+    MatMulV3TilingKey &SetBatchModel(MatMulV3BatchModel batchModel) {
         batchModel_ = batchModel;
         return *this;
     }
 
-    static uint64_t GetHexTilingKey(const uint64_t tilingkey)
-    {
+    static uint64_t GetHexTilingKey(const uint64_t tilingkey) {
         std::stringstream ss;
         ss << std::hex << std::uppercase << tilingkey;
         std::string tilingkey_str = ss.str();
@@ -60,8 +68,7 @@ public:
         return tilingkey_hex;
     }
 
-    static MatMulV3Model GetModel(const uint64_t tilingkey)
-    {
+    static MatMulV3Model GetModel(const uint64_t tilingkey) {
         uint64_t tilingkey_hex = GetHexTilingKey(tilingkey);
         constexpr uint64_t ModelDigit = 3;
         uint64_t divisor = 1;
@@ -71,8 +78,7 @@ public:
         return static_cast<MatMulV3Model>((tilingkey_hex / divisor) % DECIMAL_DIVISOR);
     }
 
-    static MatMulV3BatchModel GetBatchModel(const uint64_t tilingkey)
-    {
+    static MatMulV3BatchModel GetBatchModel(const uint64_t tilingkey) {
         uint64_t tilingkey_hex = GetHexTilingKey(tilingkey);
         constexpr uint64_t BachModelDigit = 2;
         uint64_t divisor = 1;
@@ -82,33 +88,29 @@ public:
         return static_cast<MatMulV3BatchModel>((tilingkey_hex / divisor) % DECIMAL_DIVISOR);
     }
 
-    MatMulV3TilingKey& SetApiLevel(MatMulV3ApiLevel apiLevel)
-    {
+    MatMulV3TilingKey &SetApiLevel(MatMulV3ApiLevel apiLevel) {
         apiLevel_ = apiLevel;
         return *this;
     }
 
-    static MatMulV3ApiLevel GetApiLevel(const uint64_t tilingkey)
-    {
+    static MatMulV3ApiLevel GetApiLevel(const uint64_t tilingkey) {
         uint64_t tilingkey_hex = GetHexTilingKey(tilingkey);
         return static_cast<MatMulV3ApiLevel>(tilingkey_hex % DECIMAL_DIVISOR);
     }
 
-    MatMulV3TilingKey& SetFullLoad(MatMulV3FullLoad fullLoad)
-    {
+    MatMulV3TilingKey &SetFullLoad(MatMulV3FullLoad fullLoad) {
         fullLoad_ = fullLoad;
         return *this;
     }
 
-    MatMulV3TilingKey& SetL0C2Out(MatMulV3L0C2Out out)
-    {
+    MatMulV3TilingKey &SetL0C2Out(MatMulV3L0C2Out out) {
         out_ = out;
         return *this;
     }
 
     uint64_t GetTilingKey() const override;
 
-protected:
+  protected:
     MatMulV3ATrans atrans_ = MatMulV3ATrans::A_NO_TRANS;
     MatMulV3BTrans btrans_ = MatMulV3BTrans::B_NO_TRANS;
     MatMulV3Model model_ = MatMulV3Model::BASIC;

@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -43,10 +55,9 @@ template <class ProblemShape, class BlockMmadBuilder, class BlockEpilogue, class
 class KernelMatmulWithoutQue;
 
 template <class ProblemShape_, class BlockMmadBuilder_, class BlockEpilogue_, class BlockScheduler_>
-class KernelMatmulWithoutQue<
-    ProblemShape_, BlockMmadBuilder_, BlockEpilogue_, BlockScheduler_,
+class KernelMatmulWithoutQue<ProblemShape_, BlockMmadBuilder_, BlockEpilogue_, BlockScheduler_,
     AscendC::Std::enable_if_t<AscendC::Std::is_same_v<BlockEpilogue_, Block::BlockEpilogueEmpty>>> {
-public:
+  public:
     __aicore__ inline KernelMatmulWithoutQue() {}
     __aicore__ inline ~KernelMatmulWithoutQue() {}
 
@@ -58,9 +69,9 @@ public:
     static constexpr bool transA = BlockMmadBuilder::transA;
     static constexpr bool transB = BlockMmadBuilder::transB;
     // schedulerOp
-    using BlockSchedulerOp = typename Block::BlockSchedulerSelector<
-        ProblemShape, typename BlockMmadBuilder::L1TileShape, typename BlockMmadBuilder::L0TileShape, BlockScheduler,
-        transA, transB>::SchedulerOp;
+    using BlockSchedulerOp =
+        typename Block::BlockSchedulerSelector<ProblemShape, typename BlockMmadBuilder::L1TileShape,
+            typename BlockMmadBuilder::L0TileShape, BlockScheduler, transA, transB>::SchedulerOp;
     // mmadOp
     using BlockMmadOp = typename BlockMmadBuilder::BlockMmadOp;
     using BlockMmadArguments = typename BlockMmadBuilder::Arguments;
@@ -110,38 +121,34 @@ public:
         Params() = default;
     };
 
-    __aicore__ inline static TupleShape ToShapeTuple(ProblemShape const& shape)
-    {
+    __aicore__ inline static TupleShape ToShapeTuple(ProblemShape const &shape) {
         return {shape.m, shape.n, shape.k, shape.b};
     }
 
-    __aicore__ inline void Init(Params const& params)
-    {
+    __aicore__ inline void Init(Params const &params) {
         problemShape_ = ToShapeTuple(params.problemShape);
         BlockMmadParams blockMmadParams_ = params.mmadParams;
         int64_t m = Get<MNK_M>(problemShape_);
         int64_t n = Get<MNK_N>(problemShape_);
         int64_t k = Get<MNK_K>(problemShape_);
         // Init GlobalTensor
-        aGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ AType*>(blockMmadParams_.aGmAddr));
-        bGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BType*>(blockMmadParams_.bGmAddr));
-        cGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ CType*>(blockMmadParams_.cGmAddr));
+        aGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ AType *>(blockMmadParams_.aGmAddr));
+        bGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BType *>(blockMmadParams_.bGmAddr));
+        cGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ CType *>(blockMmadParams_.cGmAddr));
         if (blockMmadParams_.biasGmAddr != nullptr) {
             isBias_ = true;
-            biasGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BiasType*>(blockMmadParams_.biasGmAddr));
+            biasGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BiasType *>(blockMmadParams_.biasGmAddr));
         }
     }
 
-    __aicore__ inline void UnsetHf32(bool isHf32)
-    {
+    __aicore__ inline void UnsetHf32(bool isHf32) {
         if (isHf32) {
             AscendC::SetHF32Mode(0);
             AscendC::SetHF32TransMode(0);
         }
     }
 
-    __host_aicore__ static Status CheckShape(ProblemShape const& shape)
-    {
+    __host_aicore__ static Status CheckShape(ProblemShape const &shape) {
         int64_t m = shape.m;
         int64_t n = shape.n;
         int64_t k = shape.k;
@@ -171,8 +178,7 @@ public:
         return Status::success;
     }
 
-    __host_aicore__ static Status CanImplement(Arguments const& args)
-    {
+    __host_aicore__ static Status CanImplement(Arguments const &args) {
         // Check shape in kernel
         CHECK_AND_RETURN(CheckShape(args.problemShape));
         // Check mmad args
@@ -181,8 +187,7 @@ public:
         return Status::success;
     }
 
-    __host_aicore__ static size_t GetWorkspaceSize(ProblemShape shape, int64_t blockNum)
-    {
+    __host_aicore__ static size_t GetWorkspaceSize(ProblemShape shape, int64_t blockNum) {
         size_t workSpaceSize = 0;
         // Calculate extra workspace size for mmad
         workSpaceSize += BlockMmadBuilder::GetWorkspaceSize();
@@ -190,16 +195,14 @@ public:
         return workSpaceSize;
     }
 
-    __host_aicore__ static Params InitParams(Arguments const& args, GM_ADDR workspace)
-    {
+    __host_aicore__ static Params InitParams(Arguments const &args, GM_ADDR workspace) {
         BlockMmadParams mmadParams = BlockMmadBuilder::InitParams(args.mmadArgs);
         // mmad params with epiligue takes workspaceGm as output
         Params params = {args.problemShape, mmadParams, {}, {}};
         return params;
     }
 
-    __aicore__ inline void operator()(Params const& params)
-    {
+    __aicore__ inline void operator()(Params const &params) {
         if ASCEND_IS_AIV {
             return;
         }
@@ -234,16 +237,16 @@ public:
         }
 #endif
         SetMMLayoutTransform(true);
-        blockMmadOp.template Init<BlockScheduler::FULL_LOAD_MODE>(
-            problemShape_, tileL1, tileL0, isBias_, bs.GetL1BuferNum_(), bs.GetL0cDB(), bs.GetNonContinuousParams(),
-            bs.isSplitSingleK_, static_cast<uint8_t>(bs.GetShiftValue()));
+        blockMmadOp.template Init<BlockScheduler::FULL_LOAD_MODE>(problemShape_, tileL1, tileL0, isBias_,
+            bs.GetL1BuferNum_(), bs.GetL0cDB(), bs.GetNonContinuousParams(), bs.isSplitSingleK_,
+            static_cast<uint8_t>(bs.GetShiftValue()));
         if constexpr (BlockMmadOp::DispatchPolicy::enableQuant) {
             blockMmadOp.CacheQuantScalar(LoadQuantScalarFromGm(params.mmadParams.quantScaleGmAddr));
         }
         // Process tiles in ping-pong mode
         if constexpr (BlockScheduler::FULL_LOAD_MODE == B_FULL_LOAD_MODE) {
-            blockMmadOp.template CopyInB1<BlockMmadBuilder::formatB>(bGlobal_, Get<MNK_N>(problemShape_),
-                                                                     Get<MNK_K>(problemShape_));
+            blockMmadOp.template CopyInB1<BlockMmadBuilder::formatB>(
+                bGlobal_, Get<MNK_N>(problemShape_), Get<MNK_K>(problemShape_));
             blockMmadOp.CopyInC1(biasGlobal_, Get<MNK_N>(problemShape_));
         } else if constexpr (BlockScheduler::FULL_LOAD_MODE == A_FULL_LOAD_MODE) {
             blockMmadOp.CopyInA1(aGlobal_, Get<MNK_M>(problemShape_), Get<MNK_K>(problemShape_));
@@ -268,10 +271,10 @@ public:
                             blockCoord = bs.GetSplitKBlockCoord(tileIdx);
                         }
                         // cal offset between blocks
-                        auto blockOffset = GetOffsetWithoutLayout<BlockCoord, TupleShape, BlockMmadBuilder::formatB,
-                                                                  BType>(
-                            blockCoord, problemShape_, transA, transB, isBias_, bs.GetNonContinuousParams(), blockShape,
-                            tileL1, bs.GetSplitOffset(), bs.GetTailParams(), bs.isSplitSingleK_);
+                        auto blockOffset =
+                            GetOffsetWithoutLayout<BlockCoord, TupleShape, BlockMmadBuilder::formatB, BType>(blockCoord,
+                                problemShape_, transA, transB, isBias_, bs.GetNonContinuousParams(), blockShape, tileL1,
+                                bs.GetSplitOffset(), bs.GetTailParams(), bs.isSplitSingleK_);
                         if (Get<0>(blockShape) <= 0 || Get<1>(blockShape) <= 0) {
 #if __NPU_ARCH__ != 5102
                             UnsetHf32(isHf32);

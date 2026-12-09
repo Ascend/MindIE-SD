@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -75,49 +87,36 @@ struct MatmulShape {
     int64_t b;
 };
 
-__aicore__ inline uint64_t LoadQuantScalarFromGm(GM_ADDR x3GmAddr)
-{
-    return *reinterpret_cast<__gm__ uint64_t*>(x3GmAddr);
+__aicore__ inline uint64_t LoadQuantScalarFromGm(GM_ADDR x3GmAddr) {
+    return *reinterpret_cast<__gm__ uint64_t *>(x3GmAddr);
 }
 
-__host_aicore__ inline int64_t CeilDiv(int64_t a, int64_t b)
-{
+__host_aicore__ inline int64_t CeilDiv(int64_t a, int64_t b) {
     if (b == 0) {
         return a;
     }
     return (a + b - 1) / b;
 }
 
-__host_aicore__ inline int64_t CeilAlign(int64_t a, int64_t b)
-{
+__host_aicore__ inline int64_t CeilAlign(int64_t a, int64_t b) {
     if (b == 0) {
         return a;
     }
     return (a + b - 1) / b * b;
 }
 
-template <typename T>
-__aicore__ inline T Max(T a, T b)
-{
-    return a > b ? a : b;
-}
+template <typename T> __aicore__ inline T Max(T a, T b) { return a > b ? a : b; }
 
-template <typename T>
-__aicore__ inline T Min(T a, T b)
-{
-    return a > b ? b : a;
-}
+template <typename T> __aicore__ inline T Min(T a, T b) { return a > b ? b : a; }
 
-__aicore__ inline uint64_t CeilDiv(uint64_t a, uint64_t b)
-{
+__aicore__ inline uint64_t CeilDiv(uint64_t a, uint64_t b) {
     if (b == 0) {
         return a;
     }
     return (a + b - 1) / b;
 }
 
-__aicore__ inline uint64_t Align(uint64_t a, uint64_t b)
-{
+__aicore__ inline uint64_t Align(uint64_t a, uint64_t b) {
     if (b == 0) {
         return a;
     }
@@ -127,8 +126,7 @@ __aicore__ inline uint64_t Align(uint64_t a, uint64_t b)
 /**
  * Get the aiv corenum from aic in different platforms
  */
-__aicore__ inline uint32_t GetAicAivTaskRation()
-{
+__aicore__ inline uint32_t GetAicAivTaskRation() {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 2201 || __NPU_ARCH__ == 3510)
     return 2U; // 2: aic:aiv = 1:2
 #else
@@ -136,19 +134,17 @@ __aicore__ inline uint32_t GetAicAivTaskRation()
 #endif
 }
 
-template <typename CType, typename AType>
-__aicore__ inline constexpr static bool IsQuantSenario()
-{
+template <typename CType, typename AType> __aicore__ inline constexpr static bool IsQuantSenario() {
     using L0cT = typename AscendC::GetMmDstType<AType>::Type;
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
     if constexpr (!AscendC::IsTypeOneOfV<AType, int8_t, hifloat8_t, fp8_e4m3fn_t, fp8_e5m2_t, fp4x2_e2m1_t,
-                                         fp4x2_e1m2_t> &&
-                  AscendC::IsTypeOneOfV<CType, half, bfloat16_t>) {
+                      fp4x2_e1m2_t> &&
+        AscendC::IsTypeOneOfV<CType, half, bfloat16_t>) {
         return false;
     }
     if constexpr (AscendC::IsTypeOneOfV<AType, hifloat8_t, fp8_e4m3fn_t, fp8_e5m2_t, fp4x2_e2m1_t, fp4x2_e1m2_t> &&
-                  AscendC::IsTypeOneOfV<CType, hifloat8_t, fp8_e4m3fn_t, fp8_e5m2_t, half, bfloat16_t, float,
-                                        fp4x2_e2m1_t, fp4x2_e1m2_t>) {
+        AscendC::IsTypeOneOfV<CType, hifloat8_t, fp8_e4m3fn_t, fp8_e5m2_t, half, bfloat16_t, float, fp4x2_e2m1_t,
+            fp4x2_e1m2_t>) {
         return true;
     }
     if constexpr (AscendC::IsSameTypeV<L0cT, int32_t> && AscendC::IsSameTypeV<CType, bfloat16_t>) {
@@ -163,8 +159,7 @@ __aicore__ inline constexpr static bool IsQuantSenario()
     return false;
 }
 
-__aicore__ inline void SetHf32Mode(bool hf32Flag, int32_t mode_flag)
-{
+__aicore__ inline void SetHf32Mode(bool hf32Flag, int32_t mode_flag) {
 #if __NPU_ARCH__ != 5102
     if ASCEND_IS_AIC {
         if (hf32Flag) {
@@ -175,31 +170,25 @@ __aicore__ inline void SetHf32Mode(bool hf32Flag, int32_t mode_flag)
 #endif
 }
 
-template <class T>
-struct is_static : AscendC::Std::bool_constant<std::is_empty<T>::value> {};
+template <class T> struct is_static : AscendC::Std::bool_constant<std::is_empty<T>::value> {};
 
-template <class T>
-constexpr bool is_static_v = is_static<AscendC::Std::remove_cvref_t<T>>::value;
+template <class T> constexpr bool is_static_v = is_static<AscendC::Std::remove_cvref_t<T>>::value;
 
-template <class T>
-struct all_static : AscendC::Std::bool_constant<is_static_v<T>> {};
+template <class T> struct all_static : AscendC::Std::bool_constant<is_static_v<T>> {};
 
 template <class... Ts>
 struct all_static<AscendC::Std::tuple<Ts...>> : AscendC::Std::bool_constant<(all_static<Ts>::value && ...)> {};
 
-template <class T>
-constexpr bool all_static_v = all_static<AscendC::Std::remove_cvref_t<T>>::value;
+template <class T> constexpr bool all_static_v = all_static<AscendC::Std::remove_cvref_t<T>>::value;
 
-template <typename Stride>
-struct is_2d_nz_c0_32_impl : AscendC::Std::false_type {};
+template <typename Stride> struct is_2d_nz_c0_32_impl : AscendC::Std::false_type {};
 
 template <typename T0, typename T1, typename U0, typename U1>
 struct is_2d_nz_c0_32_impl<AscendC::Std::tuple<AscendC::Std::tuple<T0, T1>, AscendC::Std::tuple<U0, U1>>>
     : AscendC::Std::bool_constant<AscendC::Std::is_same_v<T0, Cmct::Gemm::_32> &&
-                                  AscendC::Std::is_same_v<T1, Cmct::Gemm::_512> &&
-                                  AscendC::Std::is_same_v<U0, Cmct::Gemm::_1> && !is_static_v<U1>> {};
+          AscendC::Std::is_same_v<T1, Cmct::Gemm::_512> && AscendC::Std::is_same_v<U0, Cmct::Gemm::_1> &&
+          !is_static_v<U1>> {};
 
-template <class Stride>
-struct is_2d_nz_c0_32 : is_2d_nz_c0_32_impl<typename AscendC::Std::remove_cvref_t<Stride>> {};
+template <class Stride> struct is_2d_nz_c0_32 : is_2d_nz_c0_32_impl<typename AscendC::Std::remove_cvref_t<Stride>> {};
 } // namespace Gemm
 } // namespace Cmct

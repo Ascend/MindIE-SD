@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -33,16 +45,14 @@ namespace Gemm {
 namespace Block {
 
 // FusionOp 是否把 N 压缩为一半（swiglu single：每 32 列 -> 16 列）
-template <typename T, typename = void>
-struct FusionHalfWidthDetect : std::false_type {};
+template <typename T, typename = void> struct FusionHalfWidthDetect : std::false_type {};
 
 template <typename T>
-struct FusionHalfWidthDetect<T, std::void_t<decltype(T::HALF_WIDTH_OUT)>>
-    : std::bool_constant<T::HALF_WIDTH_OUT> {};
+struct FusionHalfWidthDetect<T, std::void_t<decltype(T::HALF_WIDTH_OUT)>> : std::bool_constant<T::HALF_WIDTH_OUT> {};
 
 template <typename L0TileShape_, typename DataTypeOut_, typename DataTypeIn_, typename FusionOp_>
 class BlockEpilogueElementwise {
-public:
+  public:
     using FusionArguments = typename FusionOp_::Arguments;
     using FusionParams = typename FusionOp_::Params;
 
@@ -72,8 +82,8 @@ public:
 
     // GM ADDR
     AscendC::LocalTensor<DataTypeIn> cLocal_{AscendC::TPosition::VECIN, 0, AscendC::TOTAL_UB_SIZE / sizeof(DataTypeIn)};
-    AscendC::LocalTensor<DataTypeIn> cLocalTmp_{AscendC::TPosition::VECIN, 0,
-                                                AscendC::TOTAL_UB_SIZE / sizeof(DataTypeIn)};
+    AscendC::LocalTensor<DataTypeIn> cLocalTmp_{
+        AscendC::TPosition::VECIN, 0, AscendC::TOTAL_UB_SIZE / sizeof(DataTypeIn)};
     AscendC::GlobalTensor<DataTypeOut> outputGlobal_;
     // vector核一次最多计算多少个元素
     int64_t stageSize_ = 0;
@@ -81,9 +91,8 @@ public:
     FusionOp fusionOp_;
     ProblemShape problemShape_;
 
-    __aicore__ inline void Init(Params const& params, int64_t l1M, int64_t l1N, ProblemShape& problemShape)
-    {
-        outputGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ DataTypeOut*>(params.outGmAddr));
+    __aicore__ inline void Init(Params const &params, int64_t l1M, int64_t l1N, ProblemShape &problemShape) {
+        outputGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ DataTypeOut *>(params.outGmAddr));
         problemShape_ = problemShape;
         int64_t l1NAlign = AlignBlock<DataTypeOut>(l1N);
         int64_t ubOffset = l1M * l1NAlign;
@@ -91,10 +100,8 @@ public:
         cLocalTmp_ = cLocal_[ubOffset].template ReinterpretCast<DataTypeIn>();
     }
 
-    __aicore__ inline AscendC::LocalTensor<DataTypeOut> DoFusionAndCast(int64_t stageOffset, int64_t offset,
-                                                                        int64_t blockShapeM, int64_t blockShapeN,
-                                                                        int64_t N, int64_t stageSize)
-    {
+    __aicore__ inline AscendC::LocalTensor<DataTypeOut> DoFusionAndCast(
+        int64_t stageOffset, int64_t offset, int64_t blockShapeM, int64_t blockShapeN, int64_t N, int64_t stageSize) {
         // Do fusionOp{add, mul, gelu} in ub:  (cLocal_[stageOffset], x3 or None) -> cLocal_
         if constexpr (FusionOp::kRegBaseAct && !AscendC::IsSameType<DataTypeOut, DataTypeIn>::value) {
             // RegBase 激活：VF 寄存器内完成激活 + Cast RINT，窄类型就地写回 cLocal_[stageOffset]
@@ -116,14 +123,12 @@ public:
         return outputLocal;
     }
 
-    __aicore__ inline void Run(BlockShape const& blockShape, int64_t dstOffset, int64_t flagId = 5)
-    {
+    __aicore__ inline void Run(BlockShape const &blockShape, int64_t dstOffset, int64_t flagId = 5) {
         // 默认1-2不再基于splitM区分, aiv 0~1分别搬运blockShapeM/2
         int64_t blockShapeM = Get<0>(blockShape);
         int64_t halfBlockShapeM = Cmct::Gemm::CeilDiv(blockShapeM, AscendC::GetTaskRation());
-        blockShapeM = ((static_cast<uint64_t>(blockShapeM) & 1UL) > 0UL) ?
-                          (halfBlockShapeM - AscendC::GetSubBlockIdx()) :
-                          halfBlockShapeM;
+        blockShapeM = ((static_cast<uint64_t>(blockShapeM) & 1UL) > 0UL) ? (halfBlockShapeM - AscendC::GetSubBlockIdx())
+                                                                         : halfBlockShapeM;
         if (blockShapeM <= 0) {
             // M 为奇数的 tail tile：subBlockIdx=1 分到 0 行，直接通知 AIC 并返回
             AscendC::CrossCoreSetFlag<AIC_SYNC_AIV_MODE_4, PIPE_MTE3>(flagId);
@@ -149,8 +154,8 @@ public:
             // Aiv1需要多偏移aiv0所处理的数据
             offset += AscendC::GetSubBlockIdx() * halfBlockShapeM * outN;
             stageSize = AscendC::Std::min(stageSize, inputSize - stageOffset);
-            AscendC::LocalTensor<DataTypeOut> outputLocal = DoFusionAndCast(stageOffset, offset, blockShapeM,
-                                                                            blockShapeN, N, stageSize);
+            AscendC::LocalTensor<DataTypeOut> outputLocal =
+                DoFusionAndCast(stageOffset, offset, blockShapeM, blockShapeN, N, stageSize);
 
             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(ZERO_FLAG);
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(ZERO_FLAG);
@@ -168,9 +173,8 @@ public:
                 }
             }
             AscendC::DataCopyExtParams copyParams{static_cast<uint16_t>(stageSize / blockShapeNAlign),
-                                                  static_cast<uint32_t>(writeWidth * sizeof(DataTypeOut)),
-                                                  0,
-                                                  static_cast<uint32_t>((outN - writeWidth) * sizeof(DataTypeOut)), 0};
+                static_cast<uint32_t>(writeWidth * sizeof(DataTypeOut)), 0,
+                static_cast<uint32_t>((outN - writeWidth) * sizeof(DataTypeOut)), 0};
             AscendC::DataCopyPad<DataTypeOut>(outputGlobal_[offset], outputLocal, copyParams);
             stageOffset += stageSize;
             loop++;
@@ -181,28 +185,24 @@ public:
     // GetTensor from ub from current AIV
     __aicore__ inline auto GetTensor() { return cLocal_; }
 
-    __aicore__ inline void operator()(BlockShape const& blockShape, int64_t dstOffset = 0, int64_t flagId = 5)
-    {
+    __aicore__ inline void operator()(BlockShape const &blockShape, int64_t dstOffset = 0, int64_t flagId = 5) {
         Run(blockShape, dstOffset, flagId);
         return;
     }
 
     // static init
-    __host_aicore__ static Params InitParams(Arguments const& args, GM_ADDR x3Gm)
-    {
+    __host_aicore__ static Params InitParams(Arguments const &args, GM_ADDR x3Gm) {
         FusionParams fusionParams = FusionOp::InitParams(args.fusionArgs, x3Gm);
         Params params = {args.outGmAddr, fusionParams};
         return params;
     }
 
-    __host_aicore__ static size_t GetWorkspaceSize(int64_t blockNum, int64_t l1M, int64_t l1N)
-    {
+    __host_aicore__ static size_t GetWorkspaceSize(int64_t blockNum, int64_t l1M, int64_t l1N) {
         // only quant kernel need workspace
         return 0;
     }
 
-    __host_aicore__ static Status CanImplement(Arguments const& args)
-    {
+    __host_aicore__ static Status CanImplement(Arguments const &args) {
         if (l0M * l0N * sizeof(DataTypeIn_) > AscendC::TOTAL_UB_SIZE) {
             return Status::l1L0ErrorExceedsLimit;
         }

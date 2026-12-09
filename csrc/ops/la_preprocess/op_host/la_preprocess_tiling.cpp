@@ -1,4 +1,16 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -22,21 +34,18 @@
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 
-
 using namespace std;
-
 
 namespace optiling {
 
-ge::graphStatus LaPreprocessTilingFunc(gert::TilingContext *context)
-{
+ge::graphStatus LaPreprocessTilingFunc(gert::TilingContext *context) {
     if (context == nullptr) {
         return ge::GRAPH_FAILED;
     }
 
-    const gert::StorageShape* qShape = context->GetInputShape(0);
-    const gert::StorageShape* kShape = context->GetInputShape(1);
-    const gert::StorageShape* vShape = context->GetInputShape(2);
+    const gert::StorageShape *qShape = context->GetInputShape(0);
+    const gert::StorageShape *kShape = context->GetInputShape(1);
+    const gert::StorageShape *vShape = context->GetInputShape(2);
 
     if (qShape == nullptr || kShape == nullptr || vShape == nullptr) {
         return ge::GRAPH_FAILED;
@@ -80,11 +89,10 @@ ge::graphStatus LaPreprocessTilingFunc(gert::TilingContext *context)
     context->SetBlockDim(aivecNum);
     context->SetTilingKey(tilingKey);
 
-    tiling.SaveToBuffer(context->GetRawTilingData()->GetData(),
-                        context->GetRawTilingData()->GetCapacity());
+    tiling.SaveToBuffer(context->GetRawTilingData()->GetData(), context->GetRawTilingData()->GetCapacity());
     context->GetRawTilingData()->SetDataSize(tiling.GetDataSize());
 
-    size_t* currentWorkspace = context->GetWorkspaceSizes(1);
+    size_t *currentWorkspace = context->GetWorkspaceSizes(1);
     if (currentWorkspace == nullptr) {
         return ge::GRAPH_FAILED;
     }
@@ -93,11 +101,7 @@ ge::graphStatus LaPreprocessTilingFunc(gert::TilingContext *context)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus TilingPrepareForLaPreprocess(gert::TilingParseContext* context)
-{
-    return ge::GRAPH_SUCCESS;
-}
-
+ge::graphStatus TilingPrepareForLaPreprocess(gert::TilingParseContext *context) { return ge::GRAPH_SUCCESS; }
 
 IMPL_OP_OPTILING(LaPreprocess)
     .Tiling(LaPreprocessTilingFunc)

@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -34,7 +46,7 @@ namespace Block {
 
 template <class WorkspaceType_, class OutType_, class DispatchPolicy_, int8_t INNER_PRECISE = 0>
 class BlockEpilogueStreamKGelu {
-public:
+  public:
     using BlockShape = Shape<int64_t, int64_t, int64_t, int64_t>;
     using BlockCoord = Coord<int64_t, int64_t, int64_t, int64_t>;
 
@@ -105,9 +117,8 @@ public:
     };
     CopyUb2GmParams copyUb2GmParams_;
 
-    __aicore__ inline void Init(Params const& params, BlockShape blockShapeInAiv, BlockShape tileL1ShapeInAiv,
-                                BlockCoord coordInAiv, uint64_t usedCoreNum, bool checkIsSkScene)
-    {
+    __aicore__ inline void Init(Params const &params, BlockShape blockShapeInAiv, BlockShape tileL1ShapeInAiv,
+        BlockCoord coordInAiv, uint64_t usedCoreNum, bool checkIsSkScene) {
         m_ = Get<MNK_M>(blockShapeInAiv);
         n_ = Get<MNK_N>(blockShapeInAiv);
         mL1_ = Get<MNK_M>(tileL1ShapeInAiv);
@@ -118,9 +129,9 @@ public:
         kCnt_ = Get<MNK_K>(coordInAiv);
         usedCoreNum_ = usedCoreNum;
         aivMte2Num_ = checkIsSkScene ? AscendC::GetTaskRation() : AscendC::BLOCK_CUBE;
-        cGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ OutType*>(params.cGmAddr));
-        workspaceGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ WorkspaceType*>(params.workspaceGmAddr));
-        x3Global_.SetGlobalBuffer(reinterpret_cast<__gm__ OutType*>(params.x3GmAddr));
+        cGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ OutType *>(params.cGmAddr));
+        workspaceGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ WorkspaceType *>(params.workspaceGmAddr));
+        x3Global_.SetGlobalBuffer(reinterpret_cast<__gm__ OutType *>(params.x3GmAddr));
         x3BatchBroadcast_ = params.x3BatchBroadcast;
         x3M_ = params.x3M;
         ICachePreLoad(NUM_TWO);
@@ -130,8 +141,7 @@ public:
         }
     }
 
-    __aicore__ inline void Run()
-    {
+    __aicore__ inline void Run() {
         UpdateAivBasicIndex();
         UpdateAivBasicBlock();
         for (uint64_t index = 0; index < aivMte2Num_; index++) {
@@ -143,23 +153,22 @@ public:
         }
     }
 
-    __aicore__ inline void RunFusion()
-    {
+    __aicore__ inline void RunFusion() {
         LocalTensor<float> ubAddTensor{AscendC::TPosition::VECIN, 0, AscendC::TOTAL_UB_SIZE};
         uint64_t paddedN = CeilAlign(aivParams_.curNL1InAiv, BLOCK_SIZE);
         uint64_t tilePaddedSize = copyGm2UbParams_.mBurst * paddedN;
 
         uint32_t wsRowBytes = static_cast<uint32_t>(aivParams_.curNL1InAiv * sizeof(float));
-        uint32_t wsSrcGap = static_cast<uint32_t>((aivParams_.curAlignedNInAiv - aivParams_.curNL1InAiv) *
-                                                  sizeof(float));
+        uint32_t wsSrcGap =
+            static_cast<uint32_t>((aivParams_.curAlignedNInAiv - aivParams_.curNL1InAiv) * sizeof(float));
         uint32_t wsDstGap = static_cast<uint32_t>(
             (paddedN * sizeof(float) - CeilAlign(aivParams_.curNL1InAiv * sizeof(float), DATABLOCK_SIZE)) /
             DATABLOCK_SIZE);
         uint64_t wsBaseGM = copyGm2UbParams_.offsetWorkspaceGM;
         for (uint64_t k = 0; k < copyGm2UbParams_.kCnt; ++k) {
             uint64_t gmOff = wsBaseGM + k * BLOCK_BASE_M * BLOCK_BASE_N;
-            DataCopyExtParams wsParams{static_cast<uint16_t>(copyGm2UbParams_.mBurst), wsRowBytes, wsSrcGap, wsDstGap,
-                                       0};
+            DataCopyExtParams wsParams{
+                static_cast<uint16_t>(copyGm2UbParams_.mBurst), wsRowBytes, wsSrcGap, wsDstGap, 0};
             DataCopyPad<float>(ubAddTensor[k * tilePaddedSize], workspaceGlobal_[gmOff], wsParams, {false, 0, 0, 0});
         }
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(FLAG_0);
@@ -175,8 +184,7 @@ public:
     // 归约后的完整 fp32 和（含 bias）已在 ubAddTensor[0..tilePaddedSize)。
     // gelu 链：mid=ubAddTensor[tilePaddedSize..2*)，out=ubAddTensor[2*..3*)
     // （分片缓冲已在 Add 归约中消费完毕，可复用）；bf16 结果写 3*tilePaddedSize 起。
-    __aicore__ inline void RunGelu(LocalTensor<float>& ubAddTensor, uint64_t paddedN, uint64_t tilePaddedSize)
-    {
+    __aicore__ inline void RunGelu(LocalTensor<float> &ubAddTensor, uint64_t paddedN, uint64_t tilePaddedSize) {
         AscendC::LocalTensor<float> ubMid = ubAddTensor[tilePaddedSize];
         AscendC::LocalTensor<float> ubOut = ubAddTensor[2 * tilePaddedSize];
         AscendC::PipeBarrier<PIPE_V>();
@@ -191,8 +199,7 @@ public:
         AscendC::Mul(ubOut, ubOut, ubAddTensor, tilePaddedSize);
         AscendC::PipeBarrier<PIPE_V>();
 
-        AscendC::LocalTensor<OutType> ubResult =
-            ubAddTensor[3 * tilePaddedSize].template ReinterpretCast<OutType>();
+        AscendC::LocalTensor<OutType> ubResult = ubAddTensor[3 * tilePaddedSize].template ReinterpretCast<OutType>();
         AscendC::Cast(ubResult, ubOut, AscendC::RoundMode::CAST_RINT, tilePaddedSize);
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(FLAG_0);
@@ -200,21 +207,18 @@ public:
         WriteResultToGm(ubResult, paddedN);
     }
 
-    template <typename SrcTensor>
-    __aicore__ inline void WriteResultToGm(SrcTensor& srcTensor, uint64_t paddedN)
-    {
+    template <typename SrcTensor> __aicore__ inline void WriteResultToGm(SrcTensor &srcTensor, uint64_t paddedN) {
         uint32_t outRowBytes = static_cast<uint32_t>(aivParams_.curNL1InAiv * sizeof(OutType));
         uint32_t outSrcGap = static_cast<uint32_t>(
             (paddedN * sizeof(OutType) - CeilAlign(aivParams_.curNL1InAiv * sizeof(OutType), DATABLOCK_SIZE)) /
             DATABLOCK_SIZE);
         uint32_t outDstGap = static_cast<uint32_t>((n_ - aivParams_.curNL1InAiv) * sizeof(OutType));
-        DataCopyExtParams outParams{static_cast<uint16_t>(copyUb2GmParams_.mLength), outRowBytes, outSrcGap, outDstGap,
-                                    0};
+        DataCopyExtParams outParams{
+            static_cast<uint16_t>(copyUb2GmParams_.mLength), outRowBytes, outSrcGap, outDstGap, 0};
         DataCopyPad<OutType>(cGlobal_[copyUb2GmParams_.offsetCGm], srcTensor, outParams);
     }
 
-    __aicore__ inline void UpdateAivBasicBlock()
-    {
+    __aicore__ inline void UpdateAivBasicBlock() {
         if (round_ < NUM_TWO) {
             aivParams_.curNL1InAiv = aivParams_.nCntIndex != (nCnt_ - 1) ? nL1_ : (n_ - (nCnt_ - 1) * nL1_);
             aivParams_.curML1InAiv = aivParams_.mCntIndex != (mCnt_ - 1) ? mL1_ : (m_ - (mCnt_ - 1) * mL1_);
@@ -227,14 +231,13 @@ public:
         }
     }
 
-    __aicore__ inline void UpdateAivBasicIndex()
-    {
+    __aicore__ inline void UpdateAivBasicIndex() {
         uint64_t newBlockIdx = AscendC::GetBlockIdx() / (AscendC::GetTaskRation() * kCnt_);
         aivParams_.kCntIndex = AscendC::GetBlockIdx() % (AscendC::GetTaskRation() * kCnt_);
         aivParams_.indexParams = newBlockIdx;
         aivParams_.bCntIndex = newBlockIdx / (mCnt_ * nCnt_);
-        uint64_t mnIndex = (aivParams_.indexParams + (bCnt_ * mCnt_ * nCnt_ - bCnt_ * mCnt_ * nCnt_ % usedCoreNum_)) %
-                           (mCnt_ * nCnt_);
+        uint64_t mnIndex =
+            (aivParams_.indexParams + (bCnt_ * mCnt_ * nCnt_ - bCnt_ * mCnt_ * nCnt_ % usedCoreNum_)) % (mCnt_ * nCnt_);
         uint64_t mainWindow = AscendC::Std::min(MAIN_WINDOW, mCnt_);
         uint64_t mainRow = mainWindow == 0 ? 0 : mCnt_ / mainWindow - 1UL;
         uint64_t rowIdx = mainWindow == 0 ? 0 : mnIndex / nCnt_ / mainWindow;
@@ -253,10 +256,9 @@ public:
         }
     }
 
-    __aicore__ inline void UpdateAivParams(uint64_t index)
-    {
+    __aicore__ inline void UpdateAivParams(uint64_t index) {
         mBurstBase_ = CeilAlign(CeilDiv(aivParams_.curML1InAiv, kCnt_ * AscendC::GetTaskRation()),
-                                CeilDiv(UB2GM_SRCGAP_UNIT, aivParams_.curAlignedNInAiv));
+            CeilDiv(UB2GM_SRCGAP_UNIT, aivParams_.curAlignedNInAiv));
         uint64_t mBurstCnt = CeilDiv(aivParams_.curML1InAiv, mBurstBase_);
         uint64_t mBurstTail = aivParams_.curML1InAiv - (mBurstCnt - 1) * mBurstBase_;
 
@@ -270,12 +272,11 @@ public:
         copyGm2UbParams_.mBurst = CeilDiv(copyGm2UbParams_.mBurstOri, aivMte2Num_);
         // moving out to GM.
         copyUb2GmParams_.offsetCGm = aivParams_.nCntIndex * nL1_ + aivParams_.mCntIndex * mL1_ * n_ +
-                                     (aivParams_.kCntIndex * mBurstBase_ + copyGm2UbParams_.mBurst * index) * n_ +
-                                     aivParams_.bCntIndex * m_ * n_;
+            (aivParams_.kCntIndex * mBurstBase_ + copyGm2UbParams_.mBurst * index) * n_ +
+            aivParams_.bCntIndex * m_ * n_;
         // moving into UB.
         copyGm2UbParams_.offsetWorkspaceGM = aivParams_.indexParams * kCnt_ * BLOCK_BASE_M * BLOCK_BASE_N +
-                                             (aivParams_.kCntIndex * mBurstBase_ + copyGm2UbParams_.mBurst * index) *
-                                                 aivParams_.curAlignedNInAiv;
+            (aivParams_.kCntIndex * mBurstBase_ + copyGm2UbParams_.mBurst * index) * aivParams_.curAlignedNInAiv;
         uint64_t singleCnt = 1;
         if (index >= singleCnt) {
             copyGm2UbParams_.mBurst = 0;
@@ -287,7 +288,7 @@ public:
 
     __aicore__ inline void operator()() { Run(); }
 
-private:
+  private:
     constexpr static uint64_t NUM_TWO = 2UL;
     constexpr static uint64_t BLOCK_BASE_N = 256UL;
     constexpr static uint64_t BLOCK_BASE_M = 256UL;

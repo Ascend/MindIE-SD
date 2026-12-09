@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -25,9 +37,8 @@ static constexpr int32_t THIRD_DIM = 2;
 static constexpr uint16_t ZERO_FLAG = 0;
 
 template <typename DataTypeIn, typename DataTypeOut, typename LocalTensor>
-__aicore__ inline bool CopyFusionX3NdDma(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn>& inputGlobal,
-                                         int64_t curAivM, int64_t curAivNAlign, int64_t strideN, int64_t stageSize)
-{
+__aicore__ inline bool CopyFusionX3NdDma(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn> &inputGlobal,
+    int64_t curAivM, int64_t curAivNAlign, int64_t strideN, int64_t stageSize) {
     if (curAivNAlign <= 0 || curAivM <= 0 || strideN <= 0 || stageSize <= 0) {
         return false;
     }
@@ -53,11 +64,9 @@ __aicore__ inline bool CopyFusionX3NdDma(LocalTensor inputLocal, AscendC::Global
 }
 
 template <typename DataTypeIn, typename LocalTensor>
-__aicore__ inline void CopyFusionX3Broadcast(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn>& inputGlobal,
-                                             int64_t offset, int64_t strideN, int64_t curAivNAlign, int64_t stageSize,
-                                             int64_t x3M, uint32_t blockLen, uint32_t srcStride, uint32_t dstStride,
-                                             const AscendC::DataCopyPadExtParams<DataTypeIn>& padParams)
-{
+__aicore__ inline void CopyFusionX3Broadcast(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn> &inputGlobal,
+    int64_t offset, int64_t strideN, int64_t curAivNAlign, int64_t stageSize, int64_t x3M, uint32_t blockLen,
+    uint32_t srcStride, uint32_t dstStride, const AscendC::DataCopyPadExtParams<DataTypeIn> &padParams) {
     if (curAivNAlign <= 0 || strideN <= 0 || x3M <= 0 || stageSize <= 0) {
         return;
     }
@@ -75,18 +84,16 @@ __aicore__ inline void CopyFusionX3Broadcast(LocalTensor inputLocal, AscendC::Gl
 }
 
 template <typename DataTypeIn, typename DataTypeOut, typename LocalTensor>
-__aicore__ inline bool CopyFusionX3Aligned(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn>& inputGlobal,
-                                           int64_t offset, int64_t curAivM, int64_t curAivN, int64_t strideN,
-                                           int64_t stageSize, bool needNdDma, int64_t curAivNAlign, uint32_t dstStride,
-                                           bool x3BatchBroadcast, int64_t x3M, bool enablePad,
-                                           bool enableMte3Mte2Sync = true)
-{
+__aicore__ inline bool CopyFusionX3Aligned(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn> &inputGlobal,
+    int64_t offset, int64_t curAivM, int64_t curAivN, int64_t strideN, int64_t stageSize, bool needNdDma,
+    int64_t curAivNAlign, uint32_t dstStride, bool x3BatchBroadcast, int64_t x3M, bool enablePad,
+    bool enableMte3Mte2Sync = true) {
     if (curAivNAlign <= 0 || curAivN <= 0 || strideN <= 0 || stageSize <= 0) {
         return false;
     }
     if (needNdDma) {
-        return CopyFusionX3NdDma<DataTypeIn, DataTypeOut>(inputLocal, inputGlobal, curAivM, curAivNAlign, strideN,
-                                                          stageSize);
+        return CopyFusionX3NdDma<DataTypeIn, DataTypeOut>(
+            inputLocal, inputGlobal, curAivM, curAivNAlign, strideN, stageSize);
     }
 
     if (enableMte3Mte2Sync) {
@@ -102,24 +109,20 @@ __aicore__ inline bool CopyFusionX3Aligned(LocalTensor inputLocal, AscendC::Glob
         AscendC::DataCopyPad(inputLocal, inputGlobal[offset], copyParams, padParams);
     } else {
         CopyFusionX3Broadcast(inputLocal, inputGlobal, offset, strideN, curAivNAlign, stageSize, x3M, blockLen,
-                              srcStride, dstStride, padParams);
+            srcStride, dstStride, padParams);
     }
     return true;
 }
 
 template <typename DataTypeIn, typename DataTypeOut, typename LocalTensor>
-__aicore__ inline bool CopyFusionX3(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn>& inputGlobal,
-                                    int64_t offset, int64_t curAivM, int64_t curAivN, int64_t strideN,
-                                    int64_t stageSize, bool needNdDma, bool fixp1v2, bool x3BatchBroadcast, int64_t x3M,
-                                    bool enablePad)
-{
+__aicore__ inline bool CopyFusionX3(LocalTensor inputLocal, AscendC::GlobalTensor<DataTypeIn> &inputGlobal,
+    int64_t offset, int64_t curAivM, int64_t curAivN, int64_t strideN, int64_t stageSize, bool needNdDma, bool fixp1v2,
+    bool x3BatchBroadcast, int64_t x3M, bool enablePad) {
     int64_t curAivNAlign = fixp1v2 ? CeilAlign(curAivN, AscendC::BLOCK_CUBE) : AlignBlock<DataTypeIn>(curAivN);
-    uint32_t dstStride = fixp1v2 ?
-                             static_cast<uint32_t>((curAivNAlign - curAivN) * sizeof(DataTypeOut) / UB_ALIGN_SIZE) :
-                             0;
+    uint32_t dstStride =
+        fixp1v2 ? static_cast<uint32_t>((curAivNAlign - curAivN) * sizeof(DataTypeOut) / UB_ALIGN_SIZE) : 0;
     return CopyFusionX3Aligned<DataTypeIn, DataTypeOut>(inputLocal, inputGlobal, offset, curAivM, curAivN, strideN,
-                                                        stageSize, needNdDma, curAivNAlign, dstStride, x3BatchBroadcast,
-                                                        x3M, enablePad);
+        stageSize, needNdDma, curAivNAlign, dstStride, x3BatchBroadcast, x3M, enablePad);
 }
 } // namespace Detail
 } // namespace Block

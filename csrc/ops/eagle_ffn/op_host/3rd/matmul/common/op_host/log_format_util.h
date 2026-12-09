@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 #pragma once
 
@@ -18,8 +30,7 @@ namespace Ops {
 namespace NN {
 constexpr std::size_t FORMAT_STRING_BUFFER_SIZE = 1024U;
 
-inline std::string FormatString(const char* format, ...)
-{
+inline std::string FormatString(const char *format, ...) {
     char buffer[FORMAT_STRING_BUFFER_SIZE] = {};
     va_list args;
     va_start(args, format);
@@ -31,10 +42,9 @@ inline std::string FormatString(const char* format, ...)
     return std::string(buffer);
 }
 
-inline const char* BoolToString(bool value) { return value ? "true" : "false"; }
+inline const char *BoolToString(bool value) { return value ? "true" : "false"; }
 
-inline std::string StripEnclosingSquareBrackets(const char* value)
-{
+inline std::string StripEnclosingSquareBrackets(const char *value) {
     if (value == nullptr) {
         return {};
     }

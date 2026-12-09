@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -31,7 +43,7 @@ constexpr int64_t FP32_SPLIT_K_BASE2 = 8192;
 
 template <class ProblemShape_, class L1TileShape_, class L0TileShape_, int64_t FullLoadMode_ = 0>
 class BlockSchedulerAswtBuiltIn {
-public:
+  public:
     int64_t mTileNum_{0};
     int64_t nTileNum_{0};
     int64_t kTileNum_{0};
@@ -95,14 +107,13 @@ public:
     using ProblemShape = ProblemShape_;
 
     struct Params {
-        const MatMulV3BasicTilingData* tilingData;
+        const MatMulV3BasicTilingData *tilingData;
     };
 
-public:
-    __aicore__ inline BlockSchedulerAswtBuiltIn(const ProblemShape& shape, int64_t blockIdx, int64_t blockNum,
-                                                const Params& params, bool isFp32 = false, bool isNdFormat = true)
-        : blockIdx_(blockIdx), blockNum_(blockNum), isFp32_(isFp32), isNdFormat_(isNdFormat)
-    {
+  public:
+    __aicore__ inline BlockSchedulerAswtBuiltIn(const ProblemShape &shape, int64_t blockIdx, int64_t blockNum,
+        const Params &params, bool isFp32 = false, bool isNdFormat = true)
+        : blockIdx_(blockIdx), blockNum_(blockNum), isFp32_(isFp32), isNdFormat_(isNdFormat) {
         k_ = shape.k;
         batch_ = AscendC::Std::max(shape.b, 1L);
         innerBatch_ = params.tilingData->innerBatch;
@@ -174,25 +185,21 @@ public:
 
     __aicore__ inline bool GetUbDB() { return ubDB_ > 1; }
 
-    __aicore__ inline bool GetAL2CacheDisable()
-    {
-        return (l2CacheDisable_ == L2CacheMode::ALL_L2_CACHE_DISABLE ||
-                l2CacheDisable_ == L2CacheMode::A_L2_CACHE_DISABLE);
+    __aicore__ inline bool GetAL2CacheDisable() {
+        return (
+            l2CacheDisable_ == L2CacheMode::ALL_L2_CACHE_DISABLE || l2CacheDisable_ == L2CacheMode::A_L2_CACHE_DISABLE);
     }
 
-    __aicore__ inline bool GetBL2CacheDisable()
-    {
-        return (l2CacheDisable_ == L2CacheMode::ALL_L2_CACHE_DISABLE ||
-                l2CacheDisable_ == L2CacheMode::B_L2_CACHE_DISABLE);
+    __aicore__ inline bool GetBL2CacheDisable() {
+        return (
+            l2CacheDisable_ == L2CacheMode::ALL_L2_CACHE_DISABLE || l2CacheDisable_ == L2CacheMode::B_L2_CACHE_DISABLE);
     }
 
-    __aicore__ inline Shape<int64_t, int64_t, int64_t> GetNonContinuousParams()
-    {
+    __aicore__ inline Shape<int64_t, int64_t, int64_t> GetNonContinuousParams() {
         return {sliceM_, srcNdStride_, innerBatch_};
     }
 
-    __aicore__ inline Shape<int64_t, int64_t, int64_t, int64_t> GetTailParams()
-    {
+    __aicore__ inline Shape<int64_t, int64_t, int64_t, int64_t> GetTailParams() {
         return {mL1NormCnt_, mL1TailMain_, nL1NormCnt_, nL1TailMain_};
     }
 
@@ -200,8 +207,7 @@ public:
 
     __aicore__ inline Shape<int64_t, int64_t, int64_t, int64_t> GetTileL0Shape() { return {baseM_, baseN_, baseK_, 1}; }
 
-    __aicore__ inline int64_t GetBlockNum(ProblemShape shape, int64_t blockNum)
-    {
+    __aicore__ inline int64_t GetBlockNum(ProblemShape shape, int64_t blockNum) {
         int64_t tilingBlockNum = 0;
         if (tileNum_ * batch_ < blockNum) {
             tilingBlockNum = tileNum_ * batch_;
@@ -211,8 +217,7 @@ public:
         return tilingBlockNum;
     }
 
-    __aicore__ inline BlockShape GetBlockShape(int64_t tileIdx)
-    {
+    __aicore__ inline BlockShape GetBlockShape(int64_t tileIdx) {
         UpdateMNTileIdx(tileIdx);
         int64_t blkM = mL1_;
         int64_t blkN = nL1_;
@@ -243,9 +248,8 @@ public:
     }
 
     template <CubeFormat LayoutB = CubeFormat::ND, bool TransB_ = false, class B_T>
-    __aicore__ inline BlockL1L0Shape GetBlockShape(int64_t tileIdx, int64_t mOffset, int64_t nOffset,
-                                                   int64_t kOffset = 0)
-    {
+    __aicore__ inline BlockL1L0Shape GetBlockShape(
+        int64_t tileIdx, int64_t mOffset, int64_t nOffset, int64_t kOffset = 0) {
         UpdateMNTileIdx(tileIdx);
         int64_t blkM = mL1_;
         int64_t blkN = nL1_;
@@ -297,8 +301,7 @@ public:
         return {splitBlkM, splitBlkN, blkK_, batch_, mL0, nL0};
     }
 
-    __aicore__ inline BlockCoord GetBlockCoord(int tileIdx)
-    {
+    __aicore__ inline BlockCoord GetBlockCoord(int tileIdx) {
         UpdateMNTileIdx(tileIdx);
         int64_t batchIdx = 0;
         if (batch_ > 1) {
@@ -321,8 +324,7 @@ public:
         return {mOffset, nOffset, mOffsetNonContiguous, batchIdx};
     }
 
-    __aicore__ inline BlockCoord GetSingleBlockCoord(int tileIdx)
-    {
+    __aicore__ inline BlockCoord GetSingleBlockCoord(int tileIdx) {
         UpdateMNTileIdx(tileIdx);
         int64_t batchIdx = 0;
         if (batch_ > 1) {
@@ -334,8 +336,7 @@ public:
         return {mTileIdx_, nTileIdx_, mOffsetNonContiguous, batchIdx};
     }
 
-    __aicore__ inline BlockCoord GetSplitKBlockCoord(int tileIdx)
-    {
+    __aicore__ inline BlockCoord GetSplitKBlockCoord(int tileIdx) {
         UpdateMNTileIdx(tileIdx);
         int64_t batchIdx = 0;
         if (batch_ > 1) {
@@ -356,9 +357,8 @@ public:
 
     __aicore__ inline Shape<int64_t, int64_t> GetSplitOffset() { return {mSplitOffset_, nSplitOffset_}; }
 
-private:
-    __aicore__ inline void UpdateMNTileIdx(int64_t tmpIdx)
-    {
+  private:
+    __aicore__ inline void UpdateMNTileIdx(int64_t tmpIdx) {
         if (lastTileIdx_ == tmpIdx) {
             return;
         }
@@ -386,19 +386,19 @@ private:
 
 template <class ProblemShape_, class L1TileShape_, class L0TileShape_, bool TransA_, bool TransB_>
 struct BlockSchedulerSelector<ProblemShape_, L1TileShape_, L0TileShape_, Cmct::Gemm::BuiltInAswtScheduler<>, TransA_,
-                              TransB_> {
+    TransB_> {
     using SchedulerOp = BlockSchedulerAswtBuiltIn<ProblemShape_, L1TileShape_, L0TileShape_>;
 };
 
 template <class ProblemShape_, class L1TileShape_, class L0TileShape_, bool TransA_, bool TransB_>
 struct BlockSchedulerSelector<ProblemShape_, L1TileShape_, L0TileShape_,
-                              Cmct::Gemm::BuiltInAswtScheduler<B_FULL_LOAD_MODE>, TransA_, TransB_> {
+    Cmct::Gemm::BuiltInAswtScheduler<B_FULL_LOAD_MODE>, TransA_, TransB_> {
     using SchedulerOp = BlockSchedulerAswtBuiltIn<ProblemShape_, L1TileShape_, L0TileShape_, B_FULL_LOAD_MODE>;
 };
 
 template <class ProblemShape_, class L1TileShape_, class L0TileShape_, bool TransA_, bool TransB_>
 struct BlockSchedulerSelector<ProblemShape_, L1TileShape_, L0TileShape_,
-                              Cmct::Gemm::BuiltInAswtScheduler<A_FULL_LOAD_MODE>, TransA_, TransB_> {
+    Cmct::Gemm::BuiltInAswtScheduler<A_FULL_LOAD_MODE>, TransA_, TransB_> {
     using SchedulerOp = BlockSchedulerAswtBuiltIn<ProblemShape_, L1TileShape_, L0TileShape_, A_FULL_LOAD_MODE>;
 };
 

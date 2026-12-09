@@ -1,3 +1,15 @@
+/**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
 #ifndef COMM_ARGS_H
 #define COMM_ARGS_H
 #include <cstdint>
@@ -17,7 +29,7 @@ constexpr int64_t UB_SINGLE_PING_PONG_ADD_SIZE_MAX = UB_SINGLE_DMA_SIZE_MAX / 2;
 constexpr int UB_ALIGN_SIZE = 32;
 constexpr int64_t MAGIC_ALIGN_COUNT = UB_ALIGN_SIZE / sizeof(int32_t);
 
-constexpr uint8_t COMM_NUM = 2;  // Size of communication domain
+constexpr uint8_t COMM_NUM = 2; // Size of communication domain
 constexpr uint8_t COMM_EP_IDX = 0;
 constexpr uint8_t COMM_TP_IDX = 1;
 
@@ -37,19 +49,13 @@ constexpr static int64_t COMPARE_ALIGN_SIZE = 256;
 constexpr static int64_t UB_SINGLE_TOTAL_SIZE_MAX = 192 * 1024;
 constexpr static int64_t START_OFFSET_FOR_SHARE = 512;
 
-enum Op : int {
-    COPYONLY = -1,
-    ADD = 0,
-    MUL = 1,
-    MAX = 2,
-    MIN = 3
-};
+enum Op : int { COPYONLY = -1, ADD = 0, MUL = 1, MAX = 2, MIN = 3 };
 
 struct CommArgs {
-    int rank = 0;           // attr rank_id, global rank
+    int rank = 0; // attr rank_id, global rank
     int localRank = -1;
     int rankSize = 0; // global rank size
-    int localRankSize = -1;  // This parameter refers to the number of cards interconnected in fullmesh
+    int localRankSize = -1; // This parameter refers to the number of cards interconnected in fullmesh
     uint32_t extraFlag = 0; // 32 bit map, the specific meaning of each bit is above in this file
     int testFlag = 0;
     // Buffer obtained from initialization, all allreduce is the same parameter
@@ -59,11 +65,11 @@ struct CommArgs {
      * eg: The value of sendCountMatrix[1] corresponds to the [0][1] of the two-dimensional array,
      *     indicating the number of data that card 0 needs to send to card 1
      */
-    int64_t sendCountMatrix[CAM_MAX_RANK_SIZE * CAM_MAX_RANK_SIZE] = {};  // for all2allvc
+    int64_t sendCountMatrix[CAM_MAX_RANK_SIZE * CAM_MAX_RANK_SIZE] = {}; // for all2allvc
     int64_t sendCounts[CAM_MAX_RANK_SIZE] = {}; // for all2allv
-    int64_t sdispls[CAM_MAX_RANK_SIZE] = {};    // for all2allv
-    int64_t recvCounts[CAM_MAX_RANK_SIZE] = {};  // for all2allv
-    int64_t rdispls[CAM_MAX_RANK_SIZE] = {};     // for all2allv
+    int64_t sdispls[CAM_MAX_RANK_SIZE] = {}; // for all2allv
+    int64_t recvCounts[CAM_MAX_RANK_SIZE] = {}; // for all2allv
+    int64_t rdispls[CAM_MAX_RANK_SIZE] = {}; // for all2allv
     int64_t batchSize;
     int64_t hiddenSize;
     int64_t topk;

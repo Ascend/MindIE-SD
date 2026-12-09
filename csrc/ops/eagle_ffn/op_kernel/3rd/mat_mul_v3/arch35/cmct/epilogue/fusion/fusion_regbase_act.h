@@ -1,17 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
- * This program is free software and you can redistribute it and/or modify it under the terms and conditions of
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
- * You may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -34,9 +40,7 @@ using namespace AscendC::Reg;
 
 // ---- gelu(erf)：y = 0.5*x*(1+erf(x/√2)) ----
 template <typename DstT>
-__simd_callee__ inline void GeluErfChunkB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t off,
-                                            MaskReg mask)
-{
+__simd_callee__ inline void GeluErfChunkB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t off, MaskReg mask) {
     static constexpr CastTrait castB32ToB16 = {
         RegLayout::ZERO, SatMode::NO_SAT, MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
     // erf Pade 系数
@@ -52,44 +56,42 @@ __simd_callee__ inline void GeluErfChunkB16(__ubuf__ DstT *dstUb, __ubuf__ float
     RegTensor<float> yReg;
     RegTensor<DstT> dstVreg;
     LoadAlign<float>(srcVreg, srcUb + off);
-        Muls(yReg, srcVreg, 0.70710678118654752f, mask); // t = x/√2
-        Mins(clipReg, yReg, 3.92f, mask);
-        Maxs(clipReg, clipReg, -3.92f, mask);
-        Mul(x2Reg, clipReg, clipReg, mask);
-        Muls(pqReg, x2Reg, P5, mask);
-        Adds(pqReg, pqReg, P4, mask);
-        Mul(pqReg, pqReg, x2Reg, mask);
-        Adds(pqReg, pqReg, P3, mask);
-        Mul(pqReg, pqReg, x2Reg, mask);
-        Adds(pqReg, pqReg, P2, mask);
-        Mul(pqReg, pqReg, x2Reg, mask);
-        Adds(pqReg, pqReg, P1, mask);
-        Mul(pqReg, pqReg, x2Reg, mask);
-        Adds(pqReg, pqReg, P0, mask);
-        Mul(pqReg, pqReg, clipReg, mask); // P(x)
-        Adds(yReg, x2Reg, Q4, mask); // Q(x2) Horner 起点
-        Mul(yReg, yReg, x2Reg, mask);
-        Adds(yReg, yReg, Q3, mask);
-        Mul(yReg, yReg, x2Reg, mask);
-        Adds(yReg, yReg, Q2, mask);
-        Mul(yReg, yReg, x2Reg, mask);
-        Adds(yReg, yReg, Q1, mask);
-        Mul(yReg, yReg, x2Reg, mask);
-        Adds(yReg, yReg, Q0, mask); // Q(x2)
-        Div(yReg, pqReg, yReg, mask); // erf(t)
-        Adds(yReg, yReg, 1.0f, mask);
-        Muls(yReg, yReg, 0.5f, mask);
-        Mul(yReg, yReg, srcVreg, mask); // y = 0.5*x*(1+erf)
-        Cast<DstT, float, castB32ToB16>(dstVreg, yReg, mask);
+    Muls(yReg, srcVreg, 0.70710678118654752f, mask); // t = x/√2
+    Mins(clipReg, yReg, 3.92f, mask);
+    Maxs(clipReg, clipReg, -3.92f, mask);
+    Mul(x2Reg, clipReg, clipReg, mask);
+    Muls(pqReg, x2Reg, P5, mask);
+    Adds(pqReg, pqReg, P4, mask);
+    Mul(pqReg, pqReg, x2Reg, mask);
+    Adds(pqReg, pqReg, P3, mask);
+    Mul(pqReg, pqReg, x2Reg, mask);
+    Adds(pqReg, pqReg, P2, mask);
+    Mul(pqReg, pqReg, x2Reg, mask);
+    Adds(pqReg, pqReg, P1, mask);
+    Mul(pqReg, pqReg, x2Reg, mask);
+    Adds(pqReg, pqReg, P0, mask);
+    Mul(pqReg, pqReg, clipReg, mask); // P(x)
+    Adds(yReg, x2Reg, Q4, mask); // Q(x2) Horner 起点
+    Mul(yReg, yReg, x2Reg, mask);
+    Adds(yReg, yReg, Q3, mask);
+    Mul(yReg, yReg, x2Reg, mask);
+    Adds(yReg, yReg, Q2, mask);
+    Mul(yReg, yReg, x2Reg, mask);
+    Adds(yReg, yReg, Q1, mask);
+    Mul(yReg, yReg, x2Reg, mask);
+    Adds(yReg, yReg, Q0, mask); // Q(x2)
+    Div(yReg, pqReg, yReg, mask); // erf(t)
+    Adds(yReg, yReg, 1.0f, mask);
+    Muls(yReg, yReg, 0.5f, mask);
+    Mul(yReg, yReg, srcVreg, mask); // y = 0.5*x*(1+erf)
+    Cast<DstT, float, castB32ToB16>(dstVreg, yReg, mask);
     StoreAlign<DstT, StoreDist::DIST_PACK_B32>(dstUb + off, dstVreg, mask);
 }
 
 // 双 chunk 体：两套独立寄存器组、手工交错发射。单 chunk 内 P/Q 两条 Horner 链本已并行，
 // 双 chunk 后共 4 条无依赖链，掩盖 VF 乘加延迟（串行链延迟是 erf-Pade 的 ALU 瓶颈主因）。
 template <typename DstT>
-__simd_callee__ inline void GeluErfChunk2B16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t off,
-                                             MaskReg mask)
-{
+__simd_callee__ inline void GeluErfChunk2B16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t off, MaskReg mask) {
     static constexpr CastTrait castB32ToB16 = {
         RegLayout::ZERO, SatMode::NO_SAT, MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
     static constexpr uint32_t E = static_cast<uint32_t>(AscendC::GetVecLen() / sizeof(float));
@@ -176,8 +178,7 @@ __simd_callee__ inline void GeluErfChunk2B16(__ubuf__ DstT *dstUb, __ubuf__ floa
 }
 
 template <typename DstT>
-__simd_vf__ inline void RegGeluErfB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t count)
-{
+__simd_vf__ inline void RegGeluErfB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t count) {
     static constexpr uint32_t E = static_cast<uint32_t>(AscendC::GetVecLen() / sizeof(float));
     const uint32_t fullLoops = count / E;
     uint32_t tailRemain = count % E;
@@ -200,8 +201,7 @@ __simd_vf__ inline void RegGeluErfB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcU
 
 // ---- silu：y = x/(1+e^-x) ----
 template <typename DstT>
-__simd_vf__ inline void RegSiluB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t count)
-{
+__simd_vf__ inline void RegSiluB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t count) {
     static constexpr CastTrait castB32ToB16 = {
         RegLayout::ZERO, SatMode::NO_SAT, MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
     static constexpr uint32_t E = static_cast<uint32_t>(AscendC::GetVecLen() / sizeof(float));
@@ -226,9 +226,8 @@ __simd_vf__ inline void RegSiluB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, 
 
 // ---- swiglu 单 matmul：行布局 [g(cols/2) | u(cols/2)]，y = silu(g)*u，输出半宽 ----
 template <typename DstT>
-__simd_vf__ inline void RegSwigluSingleB16(__ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t rows,
-                                           uint32_t colsPadded)
-{
+__simd_vf__ inline void RegSwigluSingleB16(
+    __ubuf__ DstT *dstUb, __ubuf__ float *srcUb, uint32_t rows, uint32_t colsPadded) {
     static constexpr CastTrait castB32ToB16 = {
         RegLayout::ZERO, SatMode::NO_SAT, MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
     static constexpr uint32_t E = static_cast<uint32_t>(AscendC::GetVecLen() / sizeof(float));
@@ -245,9 +244,9 @@ __simd_vf__ inline void RegSwigluSingleB16(__ubuf__ DstT *dstUb, __ubuf__ float 
             const uint32_t off = i * E;
             const uint32_t remain = (halfW - off > E) ? E : (halfW - off);
             uint32_t tailRemain = remain;
-        MaskReg mask = UpdateMask<float>(tailRemain); // 尾块精确截断，StoreAlign 不越界
-            LoadAlign<float>(gVreg, srcRow + off);             // gate 前半
-            LoadAlign<float>(uVreg, srcRow + halfW + off);     // up 后半
+            MaskReg mask = UpdateMask<float>(tailRemain); // 尾块精确截断，StoreAlign 不越界
+            LoadAlign<float>(gVreg, srcRow + off); // gate 前半
+            LoadAlign<float>(uVreg, srcRow + halfW + off); // up 后半
             Muls(tReg, gVreg, -1.0f, mask);
             Exp(tReg, tReg, mask);
             Adds(tReg, tReg, 1.0f, mask);

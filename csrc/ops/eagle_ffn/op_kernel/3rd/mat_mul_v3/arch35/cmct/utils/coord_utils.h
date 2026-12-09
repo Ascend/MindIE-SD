@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -30,10 +42,8 @@ using TupleL1L0Shape = AscendC::Shape<int64_t, int64_t, int64_t, int64_t, int64_
 
 template <class BlockCoord_, class ProblemShape_, class ATensorType_, class BTensorType_, class CTensorType_>
 __aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t> GetOffset(BlockCoord_ blockCoord,
-                                                                      ProblemShape_ problemShape, ATensorType_ aTensor,
-                                                                      BTensorType_ bTensor, CTensorType_ cTensor,
-                                                                      bool transA, bool transB)
-{
+    ProblemShape_ problemShape, ATensorType_ aTensor, BTensorType_ bTensor, CTensorType_ cTensor, bool transA,
+    bool transB) {
     int64_t m = Get<MNK_M>(problemShape);
     int64_t n = Get<MNK_N>(problemShape);
     int64_t k = Get<MNK_K>(problemShape);
@@ -60,10 +70,10 @@ __aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t> GetOffset(BlockCoord
 }
 
 template <class BlockCoord, class ProblemShape>
-__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetForNDLayout(
-    BlockCoord blockCoord, ProblemShape problemShape, bool transA, bool transB, bool isBias,
-    AscendC::Shape<int64_t, int64_t, int64_t> nonContinuousParams, TupleL1L0Shape& blockShape, bool isSplitSingleK = 0)
-{
+__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetForNDLayout(BlockCoord blockCoord,
+    ProblemShape problemShape, bool transA, bool transB, bool isBias,
+    AscendC::Shape<int64_t, int64_t, int64_t> nonContinuousParams, TupleL1L0Shape &blockShape,
+    bool isSplitSingleK = 0) {
     int64_t m = Get<MNK_M>(problemShape);
     int64_t n = Get<MNK_N>(problemShape);
     int64_t k = Get<MNK_K>(problemShape);
@@ -106,12 +116,11 @@ __aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetFo
 }
 
 template <class BlockCoord, class ProblemShape, class B_T>
-__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetForNZLayout(
-    BlockCoord blockCoord, ProblemShape problemShape, bool transA, bool transB, bool isBias,
+__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetForNZLayout(BlockCoord blockCoord,
+    ProblemShape problemShape, bool transA, bool transB, bool isBias,
     AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tileL1 = {0, 0, 0, 0},
     AscendC::Shape<int64_t, int64_t> SplitOffset = {0, 0},
-    AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tailParams = {0, 0, 0, 0})
-{
+    AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tailParams = {0, 0, 0, 0}) {
     int64_t C0_SIZE = BLOCK_BYTE_SIZE / sizeof(B_T);
     int64_t m = Get<MNK_M>(problemShape);
     int64_t n = Get<MNK_N>(problemShape);
@@ -159,28 +168,26 @@ __aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetFo
 
 // GetOffsetWithoutLayout
 template <class BlockCoord, class ProblemShape, CubeFormat LayoutB = CubeFormat::ND, class B_T>
-__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetWithoutLayout(
-    BlockCoord blockCoord, ProblemShape problemShape, bool transA, bool transB, bool isBias,
-    AscendC::Shape<int64_t, int64_t, int64_t> nonContinuousParams, TupleL1L0Shape& blockShape,
+__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetWithoutLayout(BlockCoord blockCoord,
+    ProblemShape problemShape, bool transA, bool transB, bool isBias,
+    AscendC::Shape<int64_t, int64_t, int64_t> nonContinuousParams, TupleL1L0Shape &blockShape,
     AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tileL1 = {0, 0, 0, 0},
     AscendC::Shape<int64_t, int64_t> SplitOffset = {0, 0},
-    AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tailParams = {0, 0, 0, 0}, bool isSplitSingleK = 0)
-{
+    AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tailParams = {0, 0, 0, 0}, bool isSplitSingleK = 0) {
     if constexpr (LayoutB == CubeFormat::ND) {
-        return GetOffsetForNDLayout(blockCoord, problemShape, transA, transB, isBias, nonContinuousParams, blockShape,
-                                    isSplitSingleK);
+        return GetOffsetForNDLayout(
+            blockCoord, problemShape, transA, transB, isBias, nonContinuousParams, blockShape, isSplitSingleK);
     } else {
-        return GetOffsetForNZLayout<BlockCoord, ProblemShape, B_T>(blockCoord, problemShape, transA, transB, isBias,
-                                                                   tileL1, SplitOffset, tailParams);
+        return GetOffsetForNZLayout<BlockCoord, ProblemShape, B_T>(
+            blockCoord, problemShape, transA, transB, isBias, tileL1, SplitOffset, tailParams);
     }
 }
 
 // GetOffsetStreamK
 template <class BlockCoord_, class ProblemShape_, CubeFormat LayoutB = CubeFormat::ND, class B_T>
-__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetStreamK(
-    BlockCoord_ blockCoord, ProblemShape_ problemShape, AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tileL1,
-    int64_t kSingleCore, bool transA, bool transB, bool isBias, int64_t splitSingleK = 0, int64_t splitSingleKIdx = 0)
-{
+__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetStreamK(BlockCoord_ blockCoord,
+    ProblemShape_ problemShape, AscendC::Shape<int64_t, int64_t, int64_t, int64_t> tileL1, int64_t kSingleCore,
+    bool transA, bool transB, bool isBias, int64_t splitSingleK = 0, int64_t splitSingleKIdx = 0) {
     int64_t m = Get<MNK_M>(problemShape);
     int64_t n = Get<MNK_N>(problemShape);
     int64_t k = Get<MNK_K>(problemShape);
@@ -196,28 +203,27 @@ __aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetSt
 
     if (transA) {
         offsetA = Get<MNK_B>(blockCoord) * m * k + Get<MNK_M>(blockCoord) * mL1 +
-                  (Get<MNK_K>(blockCoord) * kSingleCore + kOffset) * m;
+            (Get<MNK_K>(blockCoord) * kSingleCore + kOffset) * m;
     } else {
         offsetA = Get<MNK_B>(blockCoord) * m * k + Get<MNK_M>(blockCoord) * mL1 * k +
-                  Get<MNK_K>(blockCoord) * kSingleCore + kOffset;
+            Get<MNK_K>(blockCoord) * kSingleCore + kOffset;
     }
     if constexpr (LayoutB == CubeFormat::ND) {
         if (transB) {
             offsetB = Get<MNK_B>(blockCoord) * n * k + Get<MNK_N>(blockCoord) * nL1 * k +
-                      Get<MNK_K>(blockCoord) * kSingleCore + kOffset;
+                Get<MNK_K>(blockCoord) * kSingleCore + kOffset;
         } else {
             offsetB = Get<MNK_B>(blockCoord) * n * k + Get<MNK_N>(blockCoord) * nL1 +
-                      (Get<MNK_K>(blockCoord) * kSingleCore + kOffset) * n;
+                (Get<MNK_K>(blockCoord) * kSingleCore + kOffset) * n;
         }
     } else {
         if (transB) {
             offsetB = Get<MNK_B>(blockCoord) * CeilAlign(n, C0_SIZE) * CeilAlign(k, C0_SIZE) +
-                      Get<MNK_N>(blockCoord) * nL1 * C0_SIZE +
-                      Get<MNK_K>(blockCoord) * kSingleCore * CeilAlign(n, OUTER_SIZE);
+                Get<MNK_N>(blockCoord) * nL1 * C0_SIZE +
+                Get<MNK_K>(blockCoord) * kSingleCore * CeilAlign(n, OUTER_SIZE);
         } else {
             offsetB = Get<MNK_B>(blockCoord) * CeilAlign(n, C0_SIZE) * CeilAlign(k, C0_SIZE) +
-                      Get<MNK_N>(blockCoord) * nL1 * CeilAlign(k, C0_SIZE) +
-                      Get<MNK_K>(blockCoord) * kSingleCore * C0_SIZE;
+                Get<MNK_N>(blockCoord) * nL1 * CeilAlign(k, C0_SIZE) + Get<MNK_K>(blockCoord) * kSingleCore * C0_SIZE;
         }
     }
     if (isBias) {
@@ -229,10 +235,9 @@ __aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t, int64_t> GetOffsetSt
 
 // GetOffsetIterBatch
 template <class BlockCoord, class ProblemShape, class ATensorType, class BTensorType, class CTensorType>
-__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t> GetOffsetIterBatch(
-    BlockCoord blockCoord, ProblemShape problemShape, ATensorType aTensor, BTensorType bTensor, CTensorType cTensor,
-    int64_t innerBatch = 0, bool transB = false)
-{
+__aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t> GetOffsetIterBatch(BlockCoord blockCoord,
+    ProblemShape problemShape, ATensorType aTensor, BTensorType bTensor, CTensorType cTensor, int64_t innerBatch = 0,
+    bool transB = false) {
     int64_t m = Get<MNK_M>(problemShape);
     int64_t n = Get<MNK_N>(problemShape);
     int64_t k = Get<MNK_K>(problemShape);
@@ -254,37 +259,34 @@ __aicore__ inline AscendC::Coord<int64_t, int64_t, int64_t> GetOffsetIterBatch(
 
 template <bool isTransA_, bool isTransB_, CubeFormat layoutA_, CubeFormat layoutB_, CubeFormat layoutC_>
 class Coordinate {
-public:
+  public:
     __aicore__ inline Coordinate(int64_t m, int64_t n, int64_t k, int64_t l1M, int64_t l1N, int64_t l1K)
-        : m(m), n(n), k(k), l1M(l1M), l1N(l1N), l1K(l1K)
-    {}
+        : m(m), n(n), k(k), l1M(l1M), l1N(l1N), l1K(l1K) {}
 
     static constexpr bool isTransA = isTransA_;
     static constexpr bool isTransB = isTransB_;
     static constexpr CubeFormat layoutB = layoutB_;
 
-    __aicore__ inline int64_t GetAOffset(int64_t mTileIdx, int64_t kTileIdx, int64_t batchTileIdx = 0,
-                                         int64_t mSplitOffset = 0)
-    {
+    __aicore__ inline int64_t GetAOffset(
+        int64_t mTileIdx, int64_t kTileIdx, int64_t batchTileIdx = 0, int64_t mSplitOffset = 0) {
         if (isTransA) {
             return batchTileIdx * m * k + kTileIdx * l1K * m + (mTileIdx * l1M + mSplitOffset);
         }
         return batchTileIdx * m * k + (mTileIdx * l1M + mSplitOffset) * k + kTileIdx * l1K;
     }
 
-    __aicore__ inline int64_t GetBOffset(int64_t nTileIdx, int64_t kTileIdx, int64_t batchTileIdx = 0, int32_t c0 = 0,
-                                         int64_t nSplitOffset = 0)
-    {
+    __aicore__ inline int64_t GetBOffset(
+        int64_t nTileIdx, int64_t kTileIdx, int64_t batchTileIdx = 0, int32_t c0 = 0, int64_t nSplitOffset = 0) {
         if constexpr (layoutB == CubeFormat::NZ) {
             if (c0 == 0) {
                 return 0;
             }
             if (isTransB) {
                 return batchTileIdx * CeilAlign(n, OUTER_SIZE) * CeilAlign(k, c0) +
-                       (nTileIdx * l1N + nSplitOffset) * c0 + kTileIdx * l1K * CeilAlign(n, OUTER_SIZE);
+                    (nTileIdx * l1N + nSplitOffset) * c0 + kTileIdx * l1K * CeilAlign(n, OUTER_SIZE);
             }
             return batchTileIdx * CeilAlign(n, c0) * CeilAlign(k, OUTER_SIZE) + kTileIdx * l1K * c0 +
-                   (nTileIdx * l1N + nSplitOffset) * CeilAlign(k, OUTER_SIZE);
+                (nTileIdx * l1N + nSplitOffset) * CeilAlign(k, OUTER_SIZE);
         }
         if (isTransB) {
             return batchTileIdx * n * k + (nTileIdx * l1N + nSplitOffset) * k + kTileIdx * l1K;
@@ -293,21 +295,17 @@ public:
     }
 
     __aicore__ inline int64_t GetCOffset(int64_t mTileIdx, int64_t nTileIdx, int64_t batchTileIdx = 0,
-                                         int64_t mSplitOffset = 0, int64_t nSplitOffset = 0)
-    {
+        int64_t mSplitOffset = 0, int64_t nSplitOffset = 0) {
         return batchTileIdx * n * m + (mTileIdx * l1M + mSplitOffset) * n + (nTileIdx * l1N + nSplitOffset);
     }
 
-    __aicore__ inline int64_t GetBiasOffset(int64_t nTileIdx, int64_t nSplitOffset = 0)
-    {
+    __aicore__ inline int64_t GetBiasOffset(int64_t nTileIdx, int64_t nSplitOffset = 0) {
         return nTileIdx * l1N + nSplitOffset;
     }
 
     template <QuantBatchMatmul::QuantMode aQuantMode>
-    __aicore__ inline void CalOffsetOfAIV(
-        int64_t mOffset, int64_t nOffset,
-        AscendC::Std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>& offset)
-    {
+    __aicore__ inline void CalOffsetOfAIV(int64_t mOffset, int64_t nOffset,
+        AscendC::Std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t> &offset) {
         int64_t x1ScaleMOffset = mOffset;
         if constexpr (aQuantMode == QuantBatchMatmul::QuantMode::PERBLOCK_MODE) {
             x1ScaleMOffset = mOffset / PER_BLOCK_SIZE;
@@ -326,8 +324,7 @@ public:
 
     template <class AType>
     __aicore__ inline void CalOffset4Weight(
-        int64_t nOffset, AscendC::Std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>& offset)
-    {
+        int64_t nOffset, AscendC::Std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t> &offset) {
         if constexpr (layoutB == CubeFormat::NZ) {
             if constexpr (isTransB) {
                 int64_t c0Size = AscendC::IsSameType<AType, fp4x2_e2m1_t>::value ? C0_SIZE_B4 : C0_SIZE_B8;
@@ -347,21 +344,20 @@ public:
     template <QuantBatchMatmul::QuantMode aQuantMode, class AType, bool enableLoadBalance = false>
     __aicore__ inline AscendC::Std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t> GetQuantOffset(
         int64_t mTileIdx, int64_t nTileIdx, int64_t mSplitOffset = 0, int64_t nSplitOffset = 0,
-        const AscendC::Std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>& loadBalanceParam = {0u, 0u, 0u, 0u})
-    {
+        const AscendC::Std::tuple<uint32_t, uint32_t, uint32_t, uint32_t> &loadBalanceParam = {0u, 0u, 0u, 0u}) {
         int64_t mOffset = mTileIdx * l1M + mSplitOffset;
         int64_t nOffset = nTileIdx * l1N + nSplitOffset;
         if constexpr (enableLoadBalance) {
             if constexpr (!isTransA) {
                 if (mTileIdx > Get<IDX_M_BASE_NORM_CNT>(loadBalanceParam)) {
                     mOffset -= (mTileIdx - Get<IDX_M_BASE_NORM_CNT>(loadBalanceParam)) *
-                               (l1M - Get<IDX_M_BASE_TAIL_MAIN>(loadBalanceParam));
+                        (l1M - Get<IDX_M_BASE_TAIL_MAIN>(loadBalanceParam));
                 }
             }
             if constexpr (isTransB) {
                 if (nTileIdx > Get<IDX_N_BASE_NORM_CNT>(loadBalanceParam)) {
                     nOffset -= (nTileIdx - Get<IDX_N_BASE_NORM_CNT>(loadBalanceParam)) *
-                               (l1N - Get<IDX_N_BASE_TAIL_MAIN>(loadBalanceParam));
+                        (l1N - Get<IDX_N_BASE_TAIL_MAIN>(loadBalanceParam));
                 }
             }
         }
@@ -375,7 +371,7 @@ public:
 
         Get<5>(offset) = mOffset * n + nOffset; // 5: idx of y
         if constexpr (aQuantMode == QuantBatchMatmul::QuantMode::PERGROUP_MODE ||
-                      aQuantMode == QuantBatchMatmul::QuantMode::PERBLOCK_MODE) {
+            aQuantMode == QuantBatchMatmul::QuantMode::PERBLOCK_MODE) {
             if ASCEND_IS_AIV {
                 this->CalOffsetOfAIV<aQuantMode>(mOffset, nOffset, offset);
             }

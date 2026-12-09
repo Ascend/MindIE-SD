@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -34,59 +46,58 @@ enum class Status {
     l1kErrorL0kNotAlign,
     l1L0ErrorNotAlignInt8
 };
-constexpr const char* GetStatusString(Status status)
-{
+constexpr const char *GetStatusString(Status status) {
     switch (status) {
-        case Status::success:
-            return "Success.\n";
-        case Status::batchErrorExcceedsLimit:
-            return "[ERROR] batch cannot greater than int32 max val 2147483647.\n";
-        case Status::mnkErrorExceedsLimit:
-            return "[ERROR] mnk cannot greater than int32 max val 2147483647.\n";
-        case Status::mkErrorMatrixExceedsLimit:
-            return "[ERROR] mk matrix k cannot greater than 65535.\n";
-        case Status::kmErrorMatrixExceedsLimit:
-            return "[ERROR] km matrix m cannot greater than 65535.\n";
-        case Status::knErrorMatrixExceedsLimit:
-            return "[ERROR] kn matrix n cannot greater than 65535.\n";
-        case Status::nkErrorMatrixExceedsLimit:
-            return "[ERROR] nk matrix k cannot greater than 65535.\n";
-        case Status::bf16BiasErrorInvalidDataType:
-            return "[ERROR] bfloat16_t type is not supported for bias.\n";
-        case Status::tileShapeErrorExceedsLimit:
-            return "[ERROR] L1 or L0 tile shape error, mnk config exceed limit.\n";
-        case Status::l1L0ErrorExceedsLimit:
-            return "[ERROR] L1/L0 tile shape m can't greater than 128 and n can't grater than 256.\n";
-        case Status::l1L0ErrorNotAlign:
-            return "[ERROR] L1/L0 tile shape m/n/k should be an integral multiple of 16.\n";
-        case Status::l1MnL0MnErrorNotSame:
-            return "[ERROR] L1 tile shape m/n should be same with L0 tile shape m/n.\n";
-        case Status::l1kErrorSmallerL0k:
-            return "[ERROR] L1 tile shape k can't less than L0 tile shape k.\n";
-        case Status::l1kErrorL0kNotAlign:
-            return "[ERROR] L1 tile shape k should be an integral multiple of L0 tile shape k.\n";
-        case Status::l1L0ErrorNotAlignInt8:
-            return "[ERROR] L0 tile shape m/n should be an integral multiple of 32 for quant.\n";
-        default:
-            return "[ERROR] unknown error.\n";
+    case Status::success:
+        return "Success.\n";
+    case Status::batchErrorExcceedsLimit:
+        return "[ERROR] batch cannot greater than int32 max val 2147483647.\n";
+    case Status::mnkErrorExceedsLimit:
+        return "[ERROR] mnk cannot greater than int32 max val 2147483647.\n";
+    case Status::mkErrorMatrixExceedsLimit:
+        return "[ERROR] mk matrix k cannot greater than 65535.\n";
+    case Status::kmErrorMatrixExceedsLimit:
+        return "[ERROR] km matrix m cannot greater than 65535.\n";
+    case Status::knErrorMatrixExceedsLimit:
+        return "[ERROR] kn matrix n cannot greater than 65535.\n";
+    case Status::nkErrorMatrixExceedsLimit:
+        return "[ERROR] nk matrix k cannot greater than 65535.\n";
+    case Status::bf16BiasErrorInvalidDataType:
+        return "[ERROR] bfloat16_t type is not supported for bias.\n";
+    case Status::tileShapeErrorExceedsLimit:
+        return "[ERROR] L1 or L0 tile shape error, mnk config exceed limit.\n";
+    case Status::l1L0ErrorExceedsLimit:
+        return "[ERROR] L1/L0 tile shape m can't greater than 128 and n can't grater than 256.\n";
+    case Status::l1L0ErrorNotAlign:
+        return "[ERROR] L1/L0 tile shape m/n/k should be an integral multiple of 16.\n";
+    case Status::l1MnL0MnErrorNotSame:
+        return "[ERROR] L1 tile shape m/n should be same with L0 tile shape m/n.\n";
+    case Status::l1kErrorSmallerL0k:
+        return "[ERROR] L1 tile shape k can't less than L0 tile shape k.\n";
+    case Status::l1kErrorL0kNotAlign:
+        return "[ERROR] L1 tile shape k should be an integral multiple of L0 tile shape k.\n";
+    case Status::l1L0ErrorNotAlignInt8:
+        return "[ERROR] L0 tile shape m/n should be an integral multiple of 32 for quant.\n";
+    default:
+        return "[ERROR] unknown error.\n";
     }
 }
 
-#define CHECK_AND_RETURN(status)      \
-    do {                              \
-        Status ret = status;          \
+#define CHECK_AND_RETURN(status) \
+    do { \
+        Status ret = status; \
         if (ret != Status::success) { \
-            return ret;               \
-        }                             \
+            return ret; \
+        } \
     } while (0)
 
-#define CMCT_CHECK(status)                                                        \
-    do {                                                                          \
-        Status ret = status;                                                      \
-        if (ret != Status::success) {                                             \
+#define CMCT_CHECK(status) \
+    do { \
+        Status ret = status; \
+        if (ret != Status::success) { \
             std::cerr << "Got cmct error: " << GetStatusString(ret) << std::endl; \
-            return;                                                               \
-        }                                                                         \
+            return; \
+        } \
     } while (0)
 
 } // namespace Gemm

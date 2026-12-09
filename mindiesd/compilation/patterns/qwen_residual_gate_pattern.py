@@ -1,7 +1,14 @@
 #!/usr/bin/env python
 # coding=utf-8
-# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-# MindIE is licensed under Mulan PSL v2.
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 """Qwen-Image-only residual-gate fusion.
 
@@ -14,15 +21,11 @@ import torch
 
 from ..passes.register_pattern_to_pass import PatternBase
 
-npu_available = (
-    hasattr(torch, "npu")
-    and hasattr(torch.npu, "is_available")
-    and torch.npu.is_available()
-)
+npu_available = hasattr(torch, "npu") and hasattr(torch.npu, "is_available") and torch.npu.is_available()
 if npu_available:
     import torch_npu  # noqa: F401
 
-import mindiesd
+import mindiesd  # noqa: E402 - preserve optional torch_npu initialization order
 
 
 def _is_qwen_residual_gate_match(match) -> bool:
@@ -60,6 +63,7 @@ def create(dtype):
             return [residual, branch, gate]
 
         @staticmethod
+        # pylint: disable-next=arguments-differ
         def pattern(residual, branch, gate):
             def func(residual, branch, gate):
                 return residual + gate * branch
@@ -67,6 +71,7 @@ def create(dtype):
             return func(residual, branch, gate)
 
         @staticmethod
+        # pylint: disable-next=arguments-differ
         def replacement(residual, branch, gate):
             def func(residual, branch, gate):
                 return mindiesd.layers.qwen_residual_gate_add(residual, branch, gate)
