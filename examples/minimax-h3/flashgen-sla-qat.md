@@ -1,6 +1,6 @@
 # MiniMax-H3 4 步推理（FlashGen 在线 LoRA / SLA 与 QAT）
 
-本文档介绍 MiniMax-H3 的 4 步加速推理方案，包括 FlashGen 4 步在线 LoRA 推理以及面向 Ascend 950（A5）的 SLA（Sparse Linear Attention，稀疏线性注意力）与 QAT（Quantization-Aware Training，量化感知训练；原生 C7 W4A4）组合推理。
+本文档介绍 MiniMax-H3 的 4 步加速推理方案，包括 FlashGen 4 步在线 LoRA 推理以及面向 Ascend 950（A5）的 SLA（Sparse Linear Attention，稀疏线性注意力）与 QAT（Quantization-Aware Training，量化感知训练；原生 C7 W4A4）组合推理。SLA 可单独使用，推理步数与调度应匹配模型权重，不限于四步。
 
 基础环境准备、模型权重下载及 50 步基座推理请参考 [infer.md](./infer.md)。
 
@@ -8,7 +8,7 @@
 
 FlashGen 4 步权重为 native-layout LoRA 单文件（`key_format=minimax-h3-native`），通过 vLLM-Omni **运行时加载**，无需合并到基座。
 
-FL2VA 和 Ref2VA（R2VA）需要包含 [vLLM-Omni #10596](https://github.com/vllm-project/vllm-omni/pull/10596) 中 FlashGen 适配代码的版本。T2VA 和 FL2VA 共用基座。每个场景需加载该场景专用的 LoRA 文件。
+T2VA 和 FL2VA 共用基座。每个场景需加载该场景专用的 LoRA 文件。
 
 | 场景 | 基座目录（相对于 `MODEL_ROOT`） | 启动参数 `--task-type` | 请求中的 `extra_params.task` | 示例参考输入 |
 | ------ | ------ | ------ | ------ | ------ |
@@ -118,6 +118,14 @@ vllm serve "${MODEL}" \
 - `--lora-backend peft` 启用运行时 LoRA manager；native 布局由 LoRA 文件 metadata 自动识别，无需单独 backend。
 - 不支持 `--enable-cpu-offload` 或 `--enable-layerwise-offload`（普通逐层卸载）。
 
+若启用 DLO 后，服务在初始化阶段出现 `aclrtMallocHostWithCfg` 返回 `207001`，并伴随 `torch.OutOfMemoryError: allocate_host_memory_slowpath`，可在保留 `--enable-distributed-layerwise-offload` 的同时，追加以下参数：
+
+```bash
+--dlo-no-use-allgather
+```
+
+该参数关闭 DLO 权重重建的 AllGather，改为传输各 rank 的本地权重。
+
 ### 启动 FL2VA 或 Ref2VA 服务
 
 以 [Ascend 950PR 推荐无损（BF16）优化配置](./infer.md#311-推荐无损bf16优化配置) 为基础。先按场景设置以下变量，再将原启动命令中的 `--task-type fl2va` 替换为 `--task-type "${TASK_TYPE}"`，并在命令末尾追加 `--lora-backend peft --lora-path "${FLASHGEN_LORA}"`。
@@ -210,8 +218,9 @@ curl --fail-with-body -sS "${API_URL}" \
 | ------ | ------ | ------ |
 | `extra_params.task` | `t2va` / `fl2va` / `ref2va` | 必须与请求加载的 LoRA 对应 |
 | `num_inference_steps` | `4` | 调度包含 5 个边界点，对应 4 次去噪 |
+| `aspect_ratio` | 如 `16:9`；T2VA 必选 | T2VA 即使指定 `width`/`height` 也须显式提供；FL2VA 由输入图像确定，Ref2VA 可省略 |
 | `lora.scale` | `1.0` | 按原始强度应用 LoRA |
-| `flow_shift` / `audio_flow_shift` | 可省略 | 音视频调度由 LoRA 元数据提供 |
+| `flow_shift` / `audio_flow_shift` | 可省略 | T2VA v1 沿用基座的音视频 shift；FL2VA/Ref2VA v2 使用 LoRA 元数据中的 shift。四步 sigma 边界由各自 LoRA 的 `base_schedule` 提供 |
 
 ### T2VA RTF<1
 
@@ -263,39 +272,65 @@ curl -sS -D "$HDR_FILE" -X POST "${API_URL}" \
 
 ## SLA 与 QAT 推理
 
-本节面向 Ascend 950PR&950DT系列产品，介绍四步模型、原生 C7 W4A4 与 FP8 SLA 的组合推理。SLA 与 QAT 可分别启用：SLA 选择注意力后端，QAT 配置线性层的权重和激活量化。
+SLA 选择注意力后端，C7 配置线性层权重和激活的量化；两者可分别启用或组合使用。
 
 ### 环境要求
 
-- vLLM-Omni 需包含 [SLA 接入 #11089](https://github.com/vllm-project/vllm-omni/pull/11089) 与 [QAT/C7 接入 #11137](https://github.com/vllm-project/vllm-omni/pull/11137)。仅设置量化参数或安装 MindIE SD 不会自动补齐框架侧接入。
-- MindIE SD 需提供 `mindiesd.layers.SparseLinearAttention`；使用 FP8 SLA 时，还需支持 FP8 `BlockSparseAttention` 及其反量化 scale 参数，并安装配套 triton-ascend。
-- 原生 C7 使用支持 FP4 `npu_quant_matmul` 的 TorchNPU/CANN。每个量化线性层的本地 K 维必须能被 64 整除。
-- 示例使用八卡、USP8、Ring1、文本编码器 TP8 和 VAE tile 并行8，不开启 DLO、CPU offload 或普通逐层 offload。
+基础环境准备沿用 [infer.md](./infer.md#2-环境准备)。运行环境需提供相应的 SLA/C7 推理后端及配套算子：
 
-固定版本的 Ascend 950PR&950DT系列产品基础镜像可从 Quay 拉取：
-
-```bash
-docker pull --platform linux/arm64 \
-  quay.io/ascend/vllm-omni:nightly-20261125-574fb73-a5
-```
-
-该固定版本基础镜像尚不包含上述 SLA 与 QAT/C7 PR。使用前需引入 [SLA 接入 #11089](https://github.com/vllm-project/vllm-omni/pull/11089) 和 [QAT/C7 接入 #11137](https://github.com/vllm-project/vllm-omni/pull/11137)，并安装配套 MindIE SD。
+- SLA 使用 MindIE SD 的 `SparseLinearAttention`；FP8 模式还需量化 `BlockSparseAttention` 的 scale 接口与配套 triton-ascend。
+- 原生 C7 需要支持 FP4 `npu_quant_matmul` 的 TorchNPU/CANN，本地 K 维须能被 64 整除。
+- 下文使用 Ascend 950 四卡、纯 Ulysses（`ring=1`）和 VAE tile 并行；不同模式的文本编码器卸载及并行配置见启动示例。
 
 ### 准备离线合并的 transformer
 
-先使用权重交付方提供的合并工具准备完整的 BF16 transformer：
+基座目录沿用[模型权重](./infer.md#21-模型权重)小节下载的 MiniMax-H3 根目录。T2VA/FL2VA 使用其中的 `FL2VA/`，Ref2VA 使用 `Ref2VA/`。选择与任务匹配的权重：
 
-1. 选择任务对应的官方分区：T2VA/FL2VA 使用 `FL2VA`，Ref2VA 使用 `Ref2VA`。
-2. 合并该任务的四步 LoRA；若基座已包含该 LoRA，则跳过，避免重复合并。
-3. 若交付 QAT LoRA，将其按交付的 rank、alpha 和 merge scale 合并到匹配的四步基座。若交付完整 QAT transformer，则直接使用交付产物。
-4. SLA 的 `proj_l` 参数随最终 transformer 一起打包，并更新 safetensors 索引。若 SLA 训练同时修改了主干，最终主干的选择或合并方式应由权重交付方明确，不能只复制 `proj_l` 后视为完整 SLA 模型。
+| 模式 | 权重要求 | 加载方式 |
+| --- | --- | --- |
+| SLA | 完整 transformer，包含 SLA 所需的每层 `proj_l` 参数 | 将 `MODEL` 指向准备好的完整模型目录 |
+| C7 W4A4 | 架构与任务匹配的 BF16 transformer | 官方模型提供公共组件，`transformer_checkpoint` 指定合并后的 transformer |
+| W4A4 + FP8 SLA | 支持组合推理的 BF16 transformer，包含匹配的 SLA 投影 | 使用独立 transformer 加载配置，同时启用量化和 SLA |
 
-LoRA 合并与量化是两步操作。BF16 合并产物没有预先打包的 FP4 张量或离线 scale；原生 C7 在加载时编码权重，在每次线性层调用时编码激活，再执行 FP4 矩阵乘。`mxfp4_fake` 则是浮点 QDQ 参考路径，不能用来替代原生 FP4 执行。
-
-产物目录应为：
+SLA 模型目录沿用官方布局，保留文本编码器、tokenizer、processor 和音视频 VAE，使用包含 SLA 参数的完整 transformer。每层投影参数的 checkpoint 名称为：
 
 ```text
-h3-fl2va-merged/
+blocks.<层号>.attn.sla_module.proj_l.weight
+blocks.<层号>.attn.sla_module.proj_l.bias
+```
+
+SLA 推理需要主干与 `proj_l` 参数相匹配，不能仅添加任意投影参数。已合并的 transformer 可直接加载；使用 LoRA 时，应先完成离线合并，避免重复应用。模型的任务、量化配置和采样调度应保持一致。
+
+`transformer_checkpoint` 指向单个 native 分区的合并产物，需显式设置对应 `--task-type`，并提供下文要求的采样元数据。该路径不接受启动时或后续动态加载的 LoRA。H3 的原生 C7、伪量化参考和已序列化 MXFP4 路径同样要求先离线合并，文件适配器和内存张量适配器均受此限制；普通浮点 H3 的在线 LoRA 用法不受影响。
+
+对于前文 FlashGen native-layout 四步 LoRA，可使用同目录的 `merge_flashgen_lora.py` 离线合并。以下命令在仓库根目录执行，`MODEL_ROOT` 为[模型权重](./infer.md#21-模型权重)小节下载的 MiniMax-H3 根目录，`FLASHGEN_LORA` 为对应场景的四步 LoRA 文件：
+
+```bash
+export MERGED_DIR=/path/to/h3-fl2va-merged
+python examples/minimax-h3/merge_flashgen_lora.py \
+  --base "${MODEL_ROOT}/FL2VA" \
+  --adapter "${FLASHGEN_LORA}" \
+  --output "${MERGED_DIR}" \
+  --task fl2va
+export TRANSFORMER_DIR="${MERGED_DIR}/transformer"
+```
+
+| 场景 | `--base` | `--task` |
+| --- | --- | --- |
+| T2VA | `${MODEL_ROOT}/FL2VA` | `t2va` |
+| FL2VA | `${MODEL_ROOT}/FL2VA` | `fl2va` |
+| Ref2VA | `${MODEL_ROOT}/Ref2VA` | `ref2va` |
+
+各场景使用对应的 LoRA 和独立输出目录，输出目录须不存在。脚本生成 transformer 分片、索引、配置及父目录 `model_index.json`，写入四步调度与音视频 shift，并记录合并结果和 SHA-256。此脚本适用于 native-layout、grouped QKV、合并 scale 为 1 且调度为 `[1.0, 0.7, 0.4, 0.15, 0.0]` 的四步 LoRA。
+
+T2VA v1 LoRA 未声明的 `video_shift`、`audio_shift` 从所选基座 `model_index.json` 的 `_minimax_h3.sigma_shift_scales` 读取；已声明的值保持不变。FL2VA/Ref2VA v2 须在 LoRA 元数据中声明这两个值。缺少来源、数值无效或非正数时，脚本报错。Ref2VA v2 的全局 rank 为 128，`rank_overrides={"attn.qkv_proj":384}` 将主干及 token refiner 的 QKV rank 设为 384，其余层仍使用全局 rank；脚本按目标层校验 A/B 维度后合并。
+
+上述命令用于合并前文公开的 FlashGen 四步 LoRA，不进行量化或新增 SLA 投影。合并产物也可用于 C7 W4A4 量化推理；若未包含 SLA 投影参数，可设置 `zero_init=true`，由推理后端将缺失投影置零，以验证 SLA 投影初始化与算子执行链路，也可同时启用 C7 量化。零初始化投影仅用于链路验证。已有完整 transformer 时，无需重复执行 LoRA 合并。
+
+独立 transformer 的目录结构如下，文本编码器及音视频 VAE 仍由 `MODEL` 指定的官方模型提供：
+
+```text
+h3-qat-merged/
 ├── model_index.json
 └── transformer/
     ├── config.json
@@ -303,202 +338,247 @@ h3-fl2va-merged/
     └── model-*.safetensors
 ```
 
-`transformer/config.json` 的架构需与官方分区一致。父目录 `model_index.json` 的 `_minimax_h3` 需保留交付模型的 `partition`、`tasks`、`base_schedule` 和 `sigma_shift_scales`。例如，下面只适用于明确交付该调度的 FL2VA 四步模型：
+`config.json` 保持与目标分区兼容的架构。父目录 `model_index.json` 的 `_minimax_h3` 必须声明权重对应的 `partition`、`tasks`、有效的 `base_schedule`，以及有限正数的 `sigma_shift_scales.video` 和 `sigma_shift_scales.audio`，其余字段保持原样。T2VA 的任务为 `t2va`、分区为 `fl2va`；Ref2VA 的任务与分区均为 `ref2va`。量化排除清单须与模型对应的量化配置一致，解析规则见下文“配置原生 C7 W4A4”。
 
-```json
-{
-  "_minimax_h3": {
-    "partition": "fl2va",
-    "tasks": ["fl2va"],
-    "base_schedule": [1.0, 0.7, 0.4, 0.15, 0.0],
-    "sigma_shift_scales": {"video": 12.0, "audio": 3.0}
-  }
-}
-```
-
-请保留原 `model_index.json` 的其余字段，不要用上面的片段覆盖整个文件。T2VA 的任务声明应为 `t2va`；Ref2VA 的分区和任务均为 `ref2va`。仅把请求的 `num_inference_steps` 改成 `4`，不能替代四步权重及调度元数据。
-
-通过 `transformer_checkpoint` 指定此目录后，文本编码器、tokenizer 和音视频 VAE 仍从官方模型加载。该路径不接受启动时或请求时 LoRA：应删除服务的 `--lora-*` 参数，并且不在请求中发送 `lora` 字段。
+`transformer_checkpoint` 入口不允许省略 `base_schedule` 后回退到官方默认调度；上述合并脚本会写入四步调度。普通 50 步 SLA 按下文完整 `MODEL` 目录方式加载，沿用该模型的步数与调度，不套用四步合并产物的配置。
 
 ### 配置 SLA
 
-在运行推理服务的容器内设置下列变量：
+将启动服务使用的 `MODEL` 指向准备好的完整 SLA 模型分区目录（例如 `/path/to/h3-sla/FL2VA`），其中包含完整主干、匹配的 `proj_l` 及所需公共组件。通过 `--diffusion-attention-config` 配置注意力后端：主干 self-attention 使用 `SLA_ATTN`，token refiner 保持 `FLASH_ATTN`。配置如下：
 
 ```bash
-export ATTENTION_CONFIG='{
-  "default": {"backend": "FLASH_ATTN"},
-  "per_role": {
-    "self": {
-      "backend": "SLA_ATTN",
-      "sla": {
-        "topk": 0.05,
-        "blkq": 64,
-        "blkk": 64,
-        "feature_map": "softmax",
-        "precision": "fp8",
-        "zero_init": false
-      }
-    },
-    "minimax_h3.token_refiner": {"backend": "FLASH_ATTN"}
-  }
-}'
+  --diffusion-attention-config '{
+    "default":{"backend":"FLASH_ATTN"},
+    "per_role":{
+      "self":{"backend":"SLA_ATTN","sla":{
+        "topk":0.05,"blkq":64,"blkk":64,
+        "feature_map":"softmax","precision":"bf16","zero_init":false
+      }},
+      "minimax_h3.token_refiner":{"backend":"FLASH_ATTN"}
+    }
+  }'
 ```
 
-主干 self-attention 使用 SLA，token refiner 保留普通注意力。不要把全局默认后端直接设为 `SLA_ATTN`。`precision=fp8` 表示稀疏分支 Q/K/V 使用块缩放 E4M3；输入、输出及线性修正仍为 BF16。将其改为 `bf16` 可使用 BF16 稀疏分支，默认值也是 `bf16`。
+`precision` 默认为 `bf16`；设置为 `fp8` 可使能块缩放 E4M3 稀疏分支，输入、输出及线性修正仍使用 BF16。FP8 模式需要 MindIE SD 提供量化 `BlockSparseAttention` 及对应 scale 接口，并安装配套 triton-ascend；head dimension 须为 64 或 128。
 
-每个主干 block 需要以下参数，参数名是 checkpoint 中的 native 名称：
+SLA 仅接入 H3 主干的 `minimax_h3.dit` 角色。配置中的 `per_role.self` 仍有效，也可在 `per_role` 中使用精确键 `"minimax_h3.dit"`；H3 会处理旧式 `self` 调用的兼容。token refiner 保持普通注意力，不要将全局 `default` 后端改为 `SLA_ATTN`，也不要在去噪过程中切换注意力后端。
+
+加载已有投影参数时使用 `zero_init=false`，缺少参数会报错。`zero_init=true` 仅用于缺失投影时的链路检查，只将缺失参数置零，已有投影仍正常加载。块大小及特征映射应与权重配置一致；`topk=0.05` 表示稀疏分支名义保留 5% 的 KV 块，线性修正仍执行。当前实现仅支持本地注意力或纯 Ulysses（`ring=1`），不接受自定义 attention mask，以及导致 Q/KV 长度不一致的紧凑 reference-KV 配置。
+
+默认按有效序列的全部 KV 块选取 top-k，保留块数向下取整。若结果为零会报错，例如 `topk=0.05`、`blkk=64` 至少需要 1217 个有效 token。结构性尾部 padding 不参与选块、量化或线性修正。
+
+#### 可选：保护文本与音频前缀
+
+`protect_prefix_kv` 控制 SLA 稀疏分支是否强制保留文本与音频前缀的 KV 块，避免这些块被 top-k 筛选丢弃。这里的前缀指 H3 单次请求中打包排列的 token 序列，边界由模型提供，无需手工填写前缀长度。
+
+| 项目 | 说明 |
+| --- | --- |
+| 参数位置 | `--diffusion-attention-config` 中的 `per_role.self.sla.protect_prefix_kv`；使用精确角色 `per_role["minimax_h3.dit"].sla` 时同样有效 |
+| 类型与取值 | JSON 布尔值 `true` 或 `false`，不能写成字符串 `"true"`、`"false"` 或数字 |
+| 默认值 | `false`；省略该字段即关闭，选择 `SLA_ATTN` 不会自动开启 |
+| 生效时机 | 服务启动时配置，修改后需重启服务；不是生成请求中的参数 |
+| 适用对象 | MiniMax-H3 主干的 BF16/FP8 SLA，任务及布局限制见下文“适用范围” |
+
+##### 开启与关闭
+
+沿用本文的模型准备、并行配置和启动方式，将已有 `--diffusion-attention-config` 参数设置为以下内容。示例使用 BF16；使用 FP8 时，仅将 `precision` 改为 `"fp8"`，并满足 FP8 算子要求。
+
+```bash
+  --diffusion-attention-config '{
+    "default":{"backend":"FLASH_ATTN"},
+    "per_role":{
+      "self":{"backend":"SLA_ATTN","sla":{
+        "topk":0.05,"blkq":64,"blkk":64,
+        "feature_map":"softmax","precision":"bf16",
+        "zero_init":false,"protect_prefix_kv":true
+      }},
+      "minimax_h3.token_refiner":{"backend":"FLASH_ATTN"}
+    }
+  }'
+```
+
+关闭时将 `protect_prefix_kv` 改为 `false`，或删除该字段，保留其余配置。本文其余启动示例均未设置该字段，默认关闭前缀保护。Ref2VA（R2VA）暂不支持前缀保护，应保持 `protect_prefix_kv=false`。前缀保护不改变 `proj_l` 的加载方式，也不替代 `zero_init`：示例要求已有投影参数；缺少投影时的链路检查沿用前文 `zero_init=true` 的规则。
+
+##### 保护范围与选块规则
+
+启用后，所有 query 都可访问文本与音频前缀的 KV 块；跨前缀与视频边界的块整块保留。`topk` 仅作用于剩余视频 KV 块，存在剩余块时至少保留一块。尾部 padding 不参与选块。
+
+##### 适用范围
+
+仅对 MiniMax-H3 主干的 `SLA_ATTN` 生效。支持本地注意力或纯 Ulysses（`ring=1`），输入须为“非空前缀 + 单个目标视频尾段”，Q/K/V 有效长度相同。
+
+| 任务 | 使用条件 |
+| --- | --- |
+| T2VA | 满足上述单目标视频布局时可启用 |
+| FL2VA | 满足上述单目标视频布局时可启用 |
+| Ref2VA（R2VA） | 暂不支持前缀保护，保持 `protect_prefix_kv=false` |
+
+BF16 前缀保护要求 Ascend A5，head dimension 为 64 或 128；FP8 要求 head dimension 为 64 或 128，以及前文说明的 FP8 量化与稀疏算子接口。不支持 Ring/AllGather-KV、自定义 attention mask 或紧凑 reference-KV 复用。
+
+##### 验证与排查
+
+启用后首次命中保护选块时会记录类似日志，具体数字随输入变化：
 
 ```text
-blocks.<层号>.attn.sla_module.proj_l.weight
-blocks.<层号>.attn.sla_module.proj_l.bias
+SLA prefix KV protected: kv_blocks=100 protected_blocks=2 video_kept=4 kept_blocks=6
 ```
 
-正式 SLA 权重使用 `zero_init=false`，缺少参数应报错。仅检查推理链路时，可以使用不含 `proj_l` 的官方基座及四步合并权重，并将 `zero_init` 改为 `true`；缺失的投影会置零，已有投影仍正常加载。
+| 日志字段 | 含义 |
+| --- | --- |
+| `kv_blocks` | 有效 KV 块总数 |
+| `protected_blocks` | 强制保留块数，含跨前缀与视频边界的块 |
+| `video_kept` | 从剩余视频块中选取的块数 |
+| `kept_blocks` | 前缀保护块与选中视频块的总数 |
 
-`topk=0.05` 表示稀疏分支名义上保留 5% 的 KV 块，不等于测得整个模型达到 95% 稀疏率；线性修正分支仍执行。特征映射和块大小应与权重交付的推理配置一致。本路径使用 `ring=1`，不支持 Ring/AllGather-KV、任意 attention mask 或 reference-KV 复用等组合。
+用 `kept_blocks / kv_blocks` 核对块级保留比例。该日志采用首次命中打印，不要求每层、每步或每个请求重复出现；它表示已生成保护选块，还需结合 `Executed MindIE-SD SparseLinearAttention` 确认算子成功执行。FP8 还需检查 FP8 专用执行日志，完整请求的 HTTP 状态与解码检查见[发送请求与检查结果](#发送请求与检查结果)。
+
+| 报错或现象 | 检查与处理 |
+| --- | --- |
+| `sla.protect_prefix_kv must be a boolean.` | 使用 JSON 布尔值，不要加引号 |
+| `requires the packed H3 video layout` / `requires the target video start and grid` | 当前路径没有提供保护所需布局，检查模型及输入路径；不满足时关闭保护 |
+| `requires one target video tail` / `inconsistent packed video boundary` | 检查是否有多个视频段、非目标视频尾段或无效边界；不支持的参考布局应关闭保护 |
+| BF16 报 `requires Ascend A5 and head dimension 64 or 128`，或 FP8 算子接口缺失 | 检查设备、head dimension 及配套算子；依赖不满足时会报错，不会自动改成其他精度或普通注意力 |
+| 未看到保护日志 | 检查启动配置是否含 `protect_prefix_kv=true`、是否已重启服务并发送请求，以及首次命中的服务日志；仅看到通用 SLA 日志不能证明已开启保护 |
+
+SLA 不要求使用四步模型，推理步数及调度应与模型权重匹配。
 
 ### 配置原生 C7 W4A4
 
-将路径替换为容器内可访问的模型与合并产物：
+使用离线合并后的 BF16 transformer，准备方法见本节“准备离线合并的 transformer”。基座沿用[模型权重](./infer.md#21-模型权重)小节的模型目录，按任务设置 `--task-type fl2va` 或 `--task-type ref2va`。C7 在加载时编码权重、在线性层调用时编码激活，并使用原生 FP4 矩阵乘；需要支持 FP4 `npu_quant_matmul` 的 torch-npu/CANN，每个量化线性层的本地 K 维须能被 64 整除。
+
+量化配置如下。使用前，将 `ignored_layers` 替换为模型对应的量化排除清单；仅在无需排除任何层时保留空列表。若 checkpoint 已声明该清单，运行时配置必须与其一致。
+
+原生 C7 和伪量化参考模式均读取 checkpoint 的 `quantization_config`，兼容 `ignored_layers` 与 `modules_to_not_convert`。非空 `ignored_layers` 优先，否则使用别名；任一字段已声明、但两者均为空或 `null` 时，表示不排除任何层。两个字段均缺失时保留运行时清单。CLI 统一使用 `ignored_layers`，并与解析后的清单保持一致；不一致会在加载权重前报错。
 
 ```bash
-export MODEL_ROOT=/path/to/MiniMax-H3
-export MODEL="${MODEL_ROOT}/FL2VA"
-export TASK_TYPE=fl2va
-export TRANSFORMER_DIR=/path/to/h3-fl2va-merged/transformer
+export TRANSFORMER_DIR=/path/to/h3-qat-merged/transformer
+export QUANTIZATION_CONFIG='{
+  "transformer": {
+    "method": "mxfp4",
+    "mxfp4_recipe": "mxfp4_c7",
+    "ignored_layers": []
+  },
+  "default": null
+}'
 ```
 
-下面的示例仅量化主干 attention 和 MLP 线性层，保留输入输出、时间嵌入、AdaLN 与 token refiner 为 BF16。如果 checkpoint 定义了 `ignored_layers`，直接使用交付清单，运行时清单必须与其一致；没有清单时，使用以下显式示例策略，并由交付方确认是否适用于目标 QAT 权重：
+在启动命令中设置以下参数。已有 `--diffusion-quantization-config` 时替换原值；已有 `--additional-config` 时，将 `transformer_checkpoint` 合并到原配置中，保留其他字段，避免重复追加同名参数。
 
 ```bash
-export QUANTIZATION_CONFIG="$(python3 - <<'PY'
-import json
-import os
-from pathlib import Path
-
-config = json.loads((Path(os.environ["TRANSFORMER_DIR"]) / "config.json").read_text())
-disk_quant = config.get("quantization_config") or {}
-ignored = disk_quant.get("ignored_layers") if isinstance(disk_quant, dict) else None
-if ignored is None:
-    ignored = [
-        "time_embedder.proj_in", "time_embedder.proj_out",
-        "video_patch_proj", "audio_patch_proj", "condition_proj",
-        "final_layer.video_out", "final_layer.audio_out",
-        "final_layer.adaln_proj.linear",
-    ]
-    ignored += [f"blocks.{i}.adaln_proj.linear" for i in range(config.get("num_layers", 50))]
-    refiner_layers = config.get("token_refiner_num_layers", config.get("num_refiner_layers", 2))
-    ignored += [
-        f"token_refiner.blocks.{i}.{name}"
-        for i in range(refiner_layers)
-        for name in ("attn.qkv_proj", "attn.out_proj", "mlp.fc1", "mlp.fc2")
-    ]
-print(json.dumps({
-    "transformer": {
-        "method": "mxfp4",
-        "mxfp4_recipe": "mxfp4_c7",
-        "ignored_layers": ignored,
-    },
-    "default": None,
-}))
-PY
-)"
+  --diffusion-quantization-config "${QUANTIZATION_CONFIG}" \
+  --additional-config "{\"transformer_checkpoint\":\"${TRANSFORMER_DIR}\"}"
 ```
 
-`--diffusion-quantization-config` 的 CLI 配置同时接受 `method` 和 `quant_method`，两者是合法别名；本文统一使用 `method`，与前文示例保持一致。此约定仅针对 CLI 示例，不要求修改 checkpoint 中的 `quantization_config.quant_method` 字段。
+与在线 MXFP4 配置相同，删除 `--enable-distributed-layerwise-offload` 及其相关 `--dlo-*` 参数，不启用运行时 LoRA、DiT 的 CPU offload 或普通逐层 offload。单独卸载文本编码器与卸载量化 DiT 是不同配置；下方 C7 示例使用文本编码器 TP4，不启用卸载。C7 使用 BF16 合并权重，不接受 FP16 权重或激活、预序列化 MX 权重或 W4A8 fallback。`method` 与 `quant_method` 均为合法 CLI 键名；本示例统一使用 `method`。
 
-`mxfp4_recipe=mxfp4_c7` 是显式选择训练匹配的 C7 规则，不能只写 `method=mxfp4` 就认为等价。该原生路径要求浮点合并权重，不接受预序列化低比特权重或 W4A8 fallback。SLA 的 `proj_l` 保持浮点，不参与线性层 W4A4 量化。
+使用 C7 编码规则时，应显式设置 `mxfp4_recipe=mxfp4_c7`，仅设置 `method=mxfp4` 不等价。`mxfp4_fake` 为浮点 QDQ 参考路径，不是原生 FP4 执行。
 
-### 启动组合推理服务
+checkpoint 未声明 recipe 时保留显式选择的 C7；声明不同 `mxfp4_recipe` 时会报错，不会静默切换算法。只有训练侧的伪量化标记并不会自动启用 C7。C7 保持 `mxfp4_scale_alg=0`，且 `w4a8_fallback_layers`、`w4a8_fallback_steps` 均为空，不与 OCP/UOS 的缩放配置混用。
 
-在容器内、设置完上述变量后执行。此示例不修改镜像源码，不启用运行时 LoRA 或 DLO：
+如需显式关闭 H3 transformer 量化，将启动命令中已有的 `--diffusion-quantization-config` 替换为以下配置；没有该参数时再添加，避免重复：
 
 ```bash
+  --diffusion-quantization-config '{"transformer":null,"default":null}'
+```
+
+该配置不同于省略量化参数：省略时仍允许按 checkpoint 元数据自动识别量化方式；显式关闭时，若 checkpoint 声明了冲突的运行时量化策略，会报错而不是静默使用 BF16。同时加载 FL2VA 与 Ref2VA 时，禁用配置对两个 DiT 生效，各自的 checkpoint 元数据均需满足要求。
+
+使用与量化及 SLA 配置匹配的完整模型，同时应用上述 C7 量化配置与 SLA 注意力配置，并将 SLA 的 `precision` 改为 `fp8`。该组合的线性层使用 W4A4，SLA 稀疏分支使用 FP8，`proj_l` 线性修正保持 BF16。
+
+### 启动推理服务
+
+以下为 Ascend 950 四卡 BF16 SLA 的完整启动示例，使用 `FL2VA/` 分区提供 T2VA/FL2VA 服务。先完成前文环境与权重准备，再将 `MODEL` 替换为完整模型分区目录。此配置采用纯 Ulysses，并仅对文本编码器启用 rank-local 逐层卸载，不启用 DLO。
+
+```bash
+export MODEL=/path/to/h3-sla/FL2VA
 export PORT=9098
+export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 export VLLM_OMNI_VIDEO_SYNC_TIMEOUT=4000
-export PYTHONDONTWRITEBYTECODE=1
+export VLLM_OMNI_DLO_DP_WAVE_TIMEOUT=3600
+export VLLM_OMNI_ASYNC_OUTPUT_TIMEOUT=3600
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_NPU_SOCKET_PORT_RANGE=auto
 export HCCL_ALGO=mesh
 
-python -m vllm_omni.entrypoints.cli.main serve "${MODEL}" \
+vllm serve "${MODEL}" \
   --omni \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port "${PORT}" \
   --trust-remote-code \
-  --task-type "${TASK_TYPE}" \
-  --num-gpus 8 \
-  --usp 8 \
+  --task-type fl2va \
+  --num-gpus 4 \
+  --usp 4 \
   --ring 1 \
-  --text-encoder-tp-size 8 \
+  --text-encoder-tp-size 1 \
   --vae-parallel-mode tile \
   --vae-use-tiling \
-  --vae-patch-parallel-size 8 \
-  --diffusion-attention-config "${ATTENTION_CONFIG}" \
-  --diffusion-quantization-config "${QUANTIZATION_CONFIG}" \
-  --additional-config "{\"transformer_checkpoint\":\"${TRANSFORMER_DIR}\"}" \
+  --vae-patch-parallel-size 4 \
   --init-timeout 1800 \
-  --stage-init-timeout 1800
+  --stage-init-timeout 1800 \
+  --diffusion-offload-config '{
+    "mode":"layer","components":["text_encoder"],
+    "layer_options":{"text_encoder":{"weight_transfer":"rank-local"}}
+  }' \
+  --diffusion-attention-config '{
+    "default":{"backend":"FLASH_ATTN"},
+    "per_role":{
+      "self":{"backend":"SLA_ATTN","sla":{
+        "topk":0.05,"blkq":64,"blkk":64,
+        "feature_map":"softmax","precision":"bf16","zero_init":false
+      }},
+      "minimax_h3.token_refiner":{"backend":"FLASH_ATTN"}
+    }
+  }'
 ```
 
-如需单独启用一个特性，在启动前替换对应变量：
+FP8 SLA 将上述 `precision` 改为 `fp8`。使用 C7 时，按下表调整同一启动命令，并设置前文的 `TRANSFORMER_DIR` 和 `QUANTIZATION_CONFIG`；不要叠加其他小节的 INT8、MXFP8、DLO 或在线 LoRA 参数。
 
-| 模式 | `ATTENTION_CONFIG` | `QUANTIZATION_CONFIG` |
-| --- | --- | --- |
-| SLA，不量化线性层 | 保留 SLA 配置 | `{"default":null}`，并使用浮点 checkpoint |
-| 原生 C7 W4A4，不使用 SLA | `{"default":{"backend":"FLASH_ATTN"}}`，checkpoint 不含 SLA 投影 | 保留 C7 配置 |
-| 原生 W4A4 + FP8 SLA | 保留 `precision=fp8` 的 SLA 配置 | 保留 C7 配置 |
+| 模式 | `MODEL` | 注意力配置 | 其他启动参数 |
+| --- | --- | --- | --- |
+| C7 W4A4 | `${MODEL_ROOT}/FL2VA` | `'{"default":{"backend":"FLASH_ATTN"}}'` | 删除 `--diffusion-offload-config`，将 `--text-encoder-tp-size` 改为 `4`，追加下方两项参数 |
+| C7 W4A4 + FP8 SLA | `${MODEL_ROOT}/FL2VA` | 保留 SLA 配置并设置 `precision=fp8`；独立 transformer 须包含匹配的投影，或显式使用 `zero_init=true` 检查链路 | 删除 `--diffusion-offload-config`，将 `--text-encoder-tp-size` 改为 `4`，追加下方两项参数 |
 
-Ref2VA 启动时，将 `MODEL` 改为 `${MODEL_ROOT}/Ref2VA`、`TASK_TYPE` 改为 `ref2va`，并使用对应 Ref2VA 合并产物。T2VA 仍使用 `FL2VA` 分区和 `TASK_TYPE=fl2va`，但 transformer 及其元数据应对应 T2VA 四步权重。
+```bash
+  --diffusion-quantization-config "${QUANTIZATION_CONFIG}" \
+  --additional-config "{\"transformer_checkpoint\":\"${TRANSFORMER_DIR}\"}"
+```
 
-### 发送四步请求与检查结果
+Ref2VA 使用 `Ref2VA/` 分区及对应 transformer，并将 `--task-type` 改为 `ref2va`。
 
-服务前台保持运行，在另一个容器终端设置相同的 `PORT`，先检查服务状态：
+### 发送请求与检查结果
+
+服务就绪后，在另一终端发送以下 15 秒 T2VA 请求。`PORT` 与启动服务时保持一致；示例使用 50 步、固定种子和 1344×768 分辨率，将响应头与音视频分别保存。
 
 ```bash
 export PORT=9098
 export API_URL="http://127.0.0.1:${PORT}/v1/videos/sync"
-curl --fail -sS "http://127.0.0.1:${PORT}/health"
+export PROMPT="A locked-off cinematic view of a calm lake at sunset. Fine ripples cross the water, reflecting orange clouds and a dark line of trees. Quiet water laps against the shore. No subtitles or added on-screen text."
+
+curl --fail-with-body -sS -D response.headers -X POST "${API_URL}" \
+  -F "prompt=${PROMPT}" \
+  -F 'width=1344' \
+  -F 'height=768' \
+  -F 'aspect_ratio=16:9' \
+  -F 'fps=24' \
+  -F 'num_frames=360' \
+  -F 'num_inference_steps=50' \
+  -F 'flow_shift=12.0' \
+  -F 'seed=42' \
+  -F 'extra_params={"task":"t2va","duration":15.0,"audio_flow_shift":3.0,"preencode_mp4":true}' \
+  -o output.mp4
 ```
 
-FL2VA 示例上传首帧图像，不发送 `lora` 字段：
+FL2VA 与 Ref2VA 沿用[发送请求](./infer.md#4-发送请求)中的对应示例，传入参考图像、视频或音频。采用离线合并权重时，删除启动命令中的 `--lora-*` 参数，并从请求中移除 `lora` 字段。
+
+仅在使用四步蒸馏权重时，将 `num_inference_steps` 改为 `4`，并使用权重对应的 `flow_shift`、`audio_flow_shift` 和采样调度。普通 SLA 权重沿用其自身的步数及调度；视频时长与采样步数独立设置。
+
+SLA 实际执行后，日志包含 `Executed MindIE-SD SparseLinearAttention`；原生 C7 实际执行后，日志包含 `Executed native C7 MXFP4 W4A4 npu_quant_matmul`。组合推理应同时出现两条记录。检查 `response.headers` 中的 HTTP 状态为 `200`，并使用 FFmpeg 完整解码检查音视频输出：
 
 ```bash
-export FIRST_FRAME=/path/to/first_frame.png
-curl --fail-with-body -sS "${API_URL}" \
-  --form-string 'prompt=镜头缓慢向前推进，保留首帧构图，背景有轻微风声。' \
-  -F 'width=1344' -F 'height=768' -F 'aspect_ratio=16:9' \
-  -F 'fps=24' -F 'num_inference_steps=4' -F 'seed=42' \
-  -F 'flow_shift=12.0' -F 'audio_flow_shift=3.0' \
-  -F 'extra_params={"task":"fl2va","duration":4.0,"frame_indices":[0],"preencode_mp4":true}' \
-  -F "input_references=@${FIRST_FRAME};type=image/png" \
-  -o fl2va_w4a4_fp8_sla.mp4
+ffmpeg -v error -xerror -i output.mp4 -map 0:v:0 -map 0:a:0 -f null -
 ```
 
-T2VA 使用该任务的合并产物启动服务后，删除 `input_references`，将 `extra_params` 改为：
-
-```json
-{"task":"t2va","duration":4.0,"preencode_mp4":true}
-```
-
-Ref2VA 使用其独立服务，上传参考图像，并将 `extra_params` 改为：
-
-```json
-{"task":"ref2va","duration":4.0,"preencode_mp4":true}
-```
-
-示例的音视频 shift 需与目标四步权重的元数据一致。确认请求 HTTP 200 后，使用已安装的 FFmpeg 完整解码输出：
-
-```bash
-ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels \
-  -of json fl2va_w4a4_fp8_sla.mp4
-ffmpeg -v error -xerror -i fl2va_w4a4_fp8_sla.mp4 \
-  -map 0:v:0 -map 0:a:0 -f null -
-```
-
-服务日志应出现 `Executed MindIE-SD SparseLinearAttention` 和 `Executed native C7 MXFP4 W4A4 npu_quant_matmul`。这两条日志在首次成功执行对应路径后打印；仅有 `mxfp4` 配置字符串或服务就绪信息不能证明两个后端都已执行。测试结束后，在服务前台终端按 `Ctrl+C` 停止服务。
-
-本节的 W4A4F8 指线性层 W4A4 与 SLA 稀疏分支 FP8 的组合，线性修正及其他保留模块仍使用 BF16。`proj=0`、普通四步 LoRA 或合成算子用例可以检查功能链路，但不能替代正式 QAT/SLA 权重的效果验证。
+验证 FP8 SLA 时，还需确认日志包含 `Executed MindIE-SD FP8 SparseLinearAttention sparse branch; linear correction is BF16`；通用 SLA 日志不能单独证明使用了 FP8。启用前缀保护时应额外出现 `SLA prefix KV protected`，其中记录 `kv_blocks`、`protected_blocks`、`video_kept` 和 `kept_blocks`，可据此核对实际选块比例。
