@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -30,11 +42,9 @@ namespace Block {
  * @param [in] CType: type of matrix C
  * @return Return true if all matrix types are F16, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsF16F16F16()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsF16F16F16() {
     return AscendC::IsSameType<typename AType::T, half>::value && AscendC::IsSameType<typename BType::T, half>::value &&
-           AscendC::IsSameType<typename CType::T, half>::value;
+        AscendC::IsSameType<typename CType::T, half>::value;
 }
 
 /**
@@ -44,11 +54,9 @@ __aicore__ inline constexpr bool IsF16F16F16()
  * @param [in] CType: type of matrix C
  * @return Return true if matrix A and B are F16 and matrix C is F32, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsF16F16F32()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsF16F16F32() {
     return AscendC::IsSameType<typename AType::T, half>::value && AscendC::IsSameType<typename BType::T, half>::value &&
-           AscendC::IsSameType<typename CType::T, float>::value;
+        AscendC::IsSameType<typename CType::T, float>::value;
 }
 
 /**
@@ -58,12 +66,10 @@ __aicore__ inline constexpr bool IsF16F16F32()
  * @param [in] CType: type of matrix C
  * @return Return true if all matrix types are Bf16, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsBf16Bf16Bf16()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsBf16Bf16Bf16() {
     return AscendC::IsSameType<typename AType::T, bfloat16_t>::value &&
-           AscendC::IsSameType<typename BType::T, bfloat16_t>::value &&
-           AscendC::IsSameType<typename CType::T, bfloat16_t>::value;
+        AscendC::IsSameType<typename BType::T, bfloat16_t>::value &&
+        AscendC::IsSameType<typename CType::T, bfloat16_t>::value;
 }
 
 /**
@@ -73,12 +79,10 @@ __aicore__ inline constexpr bool IsBf16Bf16Bf16()
  * @param [in] CType: type of matrix C
  * @return Return true if matrix A and B are Bf16 and matrix C is F32, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsBf16Bf16F32()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsBf16Bf16F32() {
     return AscendC::IsSameType<typename AType::T, bfloat16_t>::value &&
-           AscendC::IsSameType<typename BType::T, bfloat16_t>::value &&
-           AscendC::IsSameType<typename CType::T, float>::value;
+        AscendC::IsSameType<typename BType::T, bfloat16_t>::value &&
+        AscendC::IsSameType<typename CType::T, float>::value;
 }
 
 /**
@@ -88,11 +92,9 @@ __aicore__ inline constexpr bool IsBf16Bf16F32()
  * @param [in] CType: type of matrix C
  * @return Return true if matrix A and B are F16/Bf16 and matrix C is F16/Bf16/F32, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsF16OrBf16AB()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsF16OrBf16AB() {
     return IsF16F16F16<AType, BType, CType>() || IsF16F16F32<AType, BType, CType>() ||
-           IsBf16Bf16Bf16<AType, BType, CType>() || IsBf16Bf16F32<AType, BType, CType>();
+        IsBf16Bf16Bf16<AType, BType, CType>() || IsBf16Bf16F32<AType, BType, CType>();
 }
 
 /**
@@ -102,11 +104,9 @@ __aicore__ inline constexpr bool IsF16OrBf16AB()
  * @param [in] CType: type of matrix C
  * @return Return true if all matrix types are F32, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsF32F32F32()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsF32F32F32() {
     return AscendC::IsSameType<typename AType::T, float>::value &&
-           AscendC::IsSameType<typename BType::T, float>::value && AscendC::IsSameType<typename CType::T, float>::value;
+        AscendC::IsSameType<typename BType::T, float>::value && AscendC::IsSameType<typename CType::T, float>::value;
 }
 
 /**
@@ -116,12 +116,9 @@ __aicore__ inline constexpr bool IsF32F32F32()
  * @param [in] CType: type of matrix C
  * @return Return true if matrix A and B are I8 and matrix C is I32, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsI8I8I32()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsI8I8I32() {
     return AscendC::IsSameType<typename AType::T, int8_t>::value &&
-           AscendC::IsSameType<typename BType::T, int8_t>::value &&
-           AscendC::IsSameType<typename CType::T, int32_t>::value;
+        AscendC::IsSameType<typename BType::T, int8_t>::value && AscendC::IsSameType<typename CType::T, int32_t>::value;
 }
 
 /**
@@ -129,12 +126,10 @@ __aicore__ inline constexpr bool IsI8I8I32()
  * @param [in] MatmulType: matrix type
  * @return Return true if the matrix type is F8, otherwise false
  */
-template <class MatmulType>
-__aicore__ inline constexpr bool IsF8()
-{
+template <class MatmulType> __aicore__ inline constexpr bool IsF8() {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
     return AscendC::IsSameType<typename MatmulType::T, fp8_e5m2_t>::value ||
-           AscendC::IsSameType<typename MatmulType::T, fp8_e4m3fn_t>::value;
+        AscendC::IsSameType<typename MatmulType::T, fp8_e4m3fn_t>::value;
 #else
     return false;
 #endif
@@ -147,9 +142,7 @@ __aicore__ inline constexpr bool IsF8()
  * @param [in] CType: type of matrix C
  * @return Return true if matrix A and B are Fp8 and matrix C is F32, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsFp8Fp8F32()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsFp8Fp8F32() {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
     return IsF8<AType>() && IsF8<BType>() && AscendC::IsSameType<typename CType::T, float>::value;
 #else
@@ -164,13 +157,11 @@ __aicore__ inline constexpr bool IsFp8Fp8F32()
  * @param [in] CType: type of matrix C
  * @return Return true if matrix A and B are HIF8 and matrix C is F32, otherwise false
  */
-template <class AType, class BType, class CType>
-__aicore__ inline constexpr bool IsHIF8HIF8F32()
-{
+template <class AType, class BType, class CType> __aicore__ inline constexpr bool IsHIF8HIF8F32() {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
     return AscendC::IsSameType<typename AType::T, hifloat8_t>::value &&
-           AscendC::IsSameType<typename BType::T, hifloat8_t>::value &&
-           AscendC::IsSameType<typename CType::T, float>::value;
+        AscendC::IsSameType<typename BType::T, hifloat8_t>::value &&
+        AscendC::IsSameType<typename CType::T, float>::value;
 #else
     return false;
 #endif
@@ -181,12 +172,10 @@ __aicore__ inline constexpr bool IsHIF8HIF8F32()
  * @param [in] L1TileShape: L1TileShape type
  * @return Return the Kb value
  */
-template <class L1TileShape>
-__aicore__ inline constexpr auto GetL1Kb()
-{
+template <class L1TileShape> __aicore__ inline constexpr auto GetL1Kb() {
     static_assert(AscendC::Std::tuple_size_v<L1TileShape> >= 3, "L1TileShape must have at least 3 elements"); // 3: mnk
     if constexpr (AscendC::Std::tuple_size_v < L1TileShape >> 3) { // 3: MNKaKb Kb index
-        return GetIntegralConstant<3, L1TileShape>();              // 3: MNKaKb Kb index
+        return GetIntegralConstant<3, L1TileShape>(); // 3: MNKaKb Kb index
     } else {
         return GetIntegralConstant<MNK_K, L1TileShape>();
     }
@@ -202,8 +191,7 @@ __aicore__ inline constexpr auto GetL1Kb()
  * @return Return true if L1TileShape and L0TileShape are valid, otherwise false
  */
 template <class AType, class BType, class L1TileShape, class L0TileShape, int l1BufferNum = DOUBLE_BUFFER_COUNT>
-__aicore__ inline constexpr bool IsTileShapeValid()
-{
+__aicore__ inline constexpr bool IsTileShapeValid() {
     constexpr auto l1M = GetIntegralConstant<MNK_M, L1TileShape>();
     constexpr auto l1N = GetIntegralConstant<MNK_N, L1TileShape>();
     constexpr auto l1Ka = GetIntegralConstant<MNK_K, L1TileShape>();
@@ -215,23 +203,23 @@ __aicore__ inline constexpr bool IsTileShapeValid()
 
     // Check L1 buffer L0 buffer
     if constexpr ((l1M * l1Ka * sizeof(typename AType::T) + l1N * l1Kb * sizeof(typename BType::T)) * l1BufferNum >
-                  L1_SIZE) {
+        L1_SIZE) {
         return false;
     }
     if constexpr (l0M * l0K * sizeof(typename AType::T) > L0A_SIZE ||
-                  l0N * l0K * sizeof(typename BType::T) > L0B_SIZE ||
-                  l0M * l0N * sizeof(typename AscendC::GetMmDstType<typename AType::T>::Type) > L0C_SIZE) {
+        l0N * l0K * sizeof(typename BType::T) > L0B_SIZE ||
+        l0M * l0N * sizeof(typename AscendC::GetMmDstType<typename AType::T>::Type) > L0C_SIZE) {
         return false;
     }
     // Check align
     if constexpr (!(l1M % MATMUL_MNK_ALIGN == 0 && l1N % MATMUL_MNK_ALIGN == 0 && l1Ka % MATMUL_MNK_ALIGN == 0 &&
-                    l1Kb % MATMUL_MNK_ALIGN == 0) ||
-                  !(l0M % MATMUL_MNK_ALIGN == 0 && l0N % MATMUL_MNK_ALIGN == 0 && l0K % MATMUL_MNK_ALIGN == 0)) {
+                      l1Kb % MATMUL_MNK_ALIGN == 0) ||
+        !(l0M % MATMUL_MNK_ALIGN == 0 && l0N % MATMUL_MNK_ALIGN == 0 && l0K % MATMUL_MNK_ALIGN == 0)) {
         return false;
     }
     // Check L1 L0 shape
     return l1M == l0M && l1N == l0N && (l1Ka >= l0K && (l0K == 0 || l1Ka % l0K == 0)) &&
-           (l1Kb >= l0K && (l0K == 0 || l1Kb % l0K == 0));
+        (l1Kb >= l0K && (l0K == 0 || l1Kb % l0K == 0));
 }
 
 /**

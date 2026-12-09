@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -26,41 +38,36 @@ constexpr uint64_t WINDOW_LEN = 4UL;
 
 // Base template definition for BlockSchedulerSelector
 template <class ProblemShape, class L1TileShape, class L0TileShape, class BlockScheduler = void, bool TransA = false,
-          bool TransB = false, class AType = void>
+    bool TransB = false, class AType = void>
 struct BlockSchedulerSelector;
 
-__aicore__ inline int64_t GetPerBlockNum(int64_t coreNum, int64_t mTileNum, int64_t nTileNum, int64_t b = 1)
-{
+__aicore__ inline int64_t GetPerBlockNum(int64_t coreNum, int64_t mTileNum, int64_t nTileNum, int64_t b = 1) {
     int64_t perCoreBlockNum = Cmct::Gemm::CeilDiv(mTileNum * nTileNum * b, coreNum);
     return perCoreBlockNum;
 }
 
-__aicore__ inline bool IsMTail(int64_t mTileIdx, int64_t mTileNum)
-{
+__aicore__ inline bool IsMTail(int64_t mTileIdx, int64_t mTileNum) {
     if ((mTileIdx - (mTileNum - 1)) % mTileNum == 0) {
         return true;
     }
     return false;
 }
 
-__aicore__ inline bool IsNTail(int64_t nTileIdx, int64_t nTileNum)
-{
+__aicore__ inline bool IsNTail(int64_t nTileIdx, int64_t nTileNum) {
     if (nTileIdx == (nTileNum - 1)) {
         return true;
     }
     return false;
 }
 
-__aicore__ inline bool IsKTail(int64_t kTileIdx, int64_t kTileNum)
-{
+__aicore__ inline bool IsKTail(int64_t kTileIdx, int64_t kTileNum) {
     if (kTileIdx == (kTileNum - 1)) {
         return true;
     }
     return false;
 }
 
-__aicore__ inline int64_t GetTailNum(int64_t totalNum, int64_t normalNum)
-{
+__aicore__ inline int64_t GetTailNum(int64_t totalNum, int64_t normalNum) {
     if (normalNum == 0) {
         return 0;
     }
@@ -70,8 +77,7 @@ __aicore__ inline int64_t GetTailNum(int64_t totalNum, int64_t normalNum)
     return totalNum % normalNum;
 }
 
-__aicore__ inline int64_t MMLcm(int64_t m, int64_t n)
-{
+__aicore__ inline int64_t MMLcm(int64_t m, int64_t n) {
     if (m == 0 || n == 0) {
         return 0;
     }
@@ -88,8 +94,7 @@ __aicore__ inline int64_t MMLcm(int64_t m, int64_t n)
 
 #ifndef __NPU_ARCH__
 // device -> kernel -> scheduler
-static int64_t DoGetBlockNum(int64_t l1M, int64_t l1N, const MatmulShape& shape)
-{
+static int64_t DoGetBlockNum(int64_t l1M, int64_t l1N, const MatmulShape &shape) {
     int maxCoreNum = GetCoreNum();
     int64_t mTotalCnt = Cmct::Gemm::CeilDiv(shape.m, l1M);
     int64_t nTotalCnt = Cmct::Gemm::CeilDiv(shape.n, l1N);
@@ -107,9 +112,8 @@ static int64_t DoGetBlockNum(int64_t l1M, int64_t l1N, const MatmulShape& shape)
 #endif
 
 template <class ProblemShape_>
-__host_aicore__ static Status DoCheckArgs(const ProblemShape_& shape, int64_t l1M, int64_t l1N, int64_t l1K,
-                                          int64_t l0M, int64_t l0N, int64_t l0K)
-{
+__host_aicore__ static Status DoCheckArgs(
+    const ProblemShape_ &shape, int64_t l1M, int64_t l1N, int64_t l1K, int64_t l0M, int64_t l0N, int64_t l0K) {
     if (l1M > 128 || l0M > 128 || l1N > 256 || l0N > 256) { // 128,256: input limit
         return Status::l1L0ErrorExceedsLimit;
     }

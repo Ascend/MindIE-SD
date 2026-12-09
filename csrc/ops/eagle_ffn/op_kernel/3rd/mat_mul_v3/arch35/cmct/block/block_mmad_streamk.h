@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -23,25 +35,24 @@ namespace Cmct {
 namespace Gemm {
 namespace Block {
 template <class DispatchPolicy_, class L1TileShape_, class L0TileShape_, class AType_, class BType_, class CType_,
-          class BiasType_, class TileCopy_>
-class BlockMmad<
-    DispatchPolicy_, L1TileShape_, L0TileShape_, AType_, BType_, CType_, BiasType_, TileCopy_,
+    class BiasType_, class TileCopy_>
+class BlockMmad<DispatchPolicy_, L1TileShape_, L0TileShape_, AType_, BType_, CType_, BiasType_, TileCopy_,
     AscendC::Std::enable_if_t<
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ON_THE_FLY>, DispatchPolicy_> ||
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ND_FIXPIPE_1_2>, DispatchPolicy_> ||
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ON_THE_FLY, OP_TYPE_RELU>,
-                                   DispatchPolicy_> ||
+            DispatchPolicy_> ||
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ND_FIXPIPE_1_2, OP_TYPE_RELU>,
-                                   DispatchPolicy_> ||
+            DispatchPolicy_> ||
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ON_THE_FLY, OP_TYPE_ADD>,
-                                   DispatchPolicy_> ||
+            DispatchPolicy_> ||
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ND_FIXPIPE_1_2, OP_TYPE_ADD>,
-                                   DispatchPolicy_> ||
+            DispatchPolicy_> ||
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ON_THE_FLY, OP_TYPE_MUL>,
-                                   DispatchPolicy_> ||
+            DispatchPolicy_> ||
         AscendC::Std::is_base_of_v<MatmulMultiBlockWithStreamK<MatMulL0C2Out::ND_FIXPIPE_1_2, OP_TYPE_MUL>,
-                                   DispatchPolicy_>>> {
-public:
+            DispatchPolicy_>>> {
+  public:
     using AType = AType_;
     using BType = BType_;
     using CType = CType_;
@@ -80,8 +91,7 @@ public:
     uint64_t abL1LoopCnt_{0};
     uint64_t l0PingPong_{0};
 
-    __aicore__ inline BlockMmad()
-    {
+    __aicore__ inline BlockMmad() {
         AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(ZERO_FLAG);
         AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(FIRST_FLAG);
         AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(SECOND_FLAG);
@@ -94,8 +104,7 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(FIRST_FLAG);
     }
 
-    __aicore__ inline ~BlockMmad()
-    {
+    __aicore__ inline ~BlockMmad() {
         AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(ZERO_FLAG);
         AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(FIRST_FLAG);
         AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(SECOND_FLAG);
@@ -108,10 +117,9 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(FIRST_FLAG);
     }
 
-public:
-    __aicore__ inline void Init(const TupleShape& shape, const TupleShape& tileL1, const TupleShape& tileL0,
-                                bool isBias, bool isSplitSingleK = false)
-    {
+  public:
+    __aicore__ inline void Init(const TupleShape &shape, const TupleShape &tileL1, const TupleShape &tileL0,
+        bool isBias, bool isSplitSingleK = false) {
         m_ = Get<DIMENSION_M>(shape);
         n_ = Get<DIMENSION_N>(shape);
         k_ = Get<DIMENSION_K>(shape);
@@ -136,9 +144,8 @@ public:
         abL1LoopCnt_ = 0;
     }
     // For FP32: L1 copy needs no modification
-    __aicore__ inline void CopyInA1(const AscendC::GlobalTensor<A_T>& aGlobal,
-                                    const AscendC::LocalTensor<A_T>& al1Local, uint64_t curML1, uint64_t curKL1)
-    {
+    __aicore__ inline void CopyInA1(const AscendC::GlobalTensor<A_T> &aGlobal,
+        const AscendC::LocalTensor<A_T> &al1Local, uint64_t curML1, uint64_t curKL1) {
         AscendC::Nd2NzParams nd2nzParams;
         nd2nzParams.ndNum = 1;
         uint64_t nDim = AType::isTrans ? curKL1 : curML1;
@@ -155,9 +162,8 @@ public:
     }
 
     template <CubeFormat LayoutB = CubeFormat::ND>
-    __aicore__ inline void CopyInB1(const AscendC::GlobalTensor<B_T>& bGlobal,
-                                    const AscendC::LocalTensor<B_T>& bl1Local, uint64_t curNL1, uint64_t curKL1)
-    {
+    __aicore__ inline void CopyInB1(const AscendC::GlobalTensor<B_T> &bGlobal,
+        const AscendC::LocalTensor<B_T> &bl1Local, uint64_t curNL1, uint64_t curKL1) {
         if constexpr (LayoutB == CubeFormat::ND) {
             AscendC::Nd2NzParams nd2nzParams;
             nd2nzParams.ndNum = 1;
@@ -179,26 +185,24 @@ public:
             uint64_t nkDim = BType::isTrans ? n_ : k_;
             dataCopyParams.blockCount = Cmct::Gemm::CeilDiv(dDim, C0_SIZE);
             dataCopyParams.blockLen = Cmct::Gemm::Align(nDim, AscendC::BLOCK_CUBE) * C0_BYTE_SIZE;
-            dataCopyParams.srcStride = (Cmct::Gemm::Align(nkDim, AscendC::BLOCK_CUBE) -
-                                        Cmct::Gemm::Align(nDim, AscendC::BLOCK_CUBE)) *
-                                       C0_BYTE_SIZE;
+            dataCopyParams.srcStride =
+                (Cmct::Gemm::Align(nkDim, AscendC::BLOCK_CUBE) - Cmct::Gemm::Align(nDim, AscendC::BLOCK_CUBE)) *
+                C0_BYTE_SIZE;
             dataCopyParams.dstStride = 0;
             AscendC::DataCopyPadExtParams<B_T> padParams{false, 0, 0, 0};
             AscendC::DataCopyPad(bl1Local, bGlobal, dataCopyParams, padParams);
         }
     }
 
-    __aicore__ inline void CopyInC1(const AscendC::GlobalTensor<Bias_T>& biasGlobal,
-                                    const AscendC::LocalTensor<Bias_T>& cl1Local, uint64_t curNL1)
-    {
+    __aicore__ inline void CopyInC1(const AscendC::GlobalTensor<Bias_T> &biasGlobal,
+        const AscendC::LocalTensor<Bias_T> &cl1Local, uint64_t curNL1) {
         AscendC::DataCopyPadParams padParams;
         AscendC::DataCopyParams biasParam{1, static_cast<uint16_t>(curNL1 * sizeof(Bias_T)), 0, 0};
         AscendC::DataCopyPad(cl1Local, biasGlobal, biasParam, padParams);
     }
 
-    __aicore__ inline void CopyInC2(const AscendC::LocalTensor<Bias_T>& BiasL1Local,
-                                    const AscendC::LocalTensor<float>& biasBt, uint64_t nl1Align, bool needBias)
-    {
+    __aicore__ inline void CopyInC2(const AscendC::LocalTensor<Bias_T> &BiasL1Local,
+        const AscendC::LocalTensor<float> &biasBt, uint64_t nl1Align, bool needBias) {
         if (!needBias) {
             return;
         }
@@ -210,9 +214,8 @@ public:
         AscendC::DataCopy(biasBt, BiasL1Local, biasParam);
     }
 
-    __aicore__ inline void CopyInA2(const AscendC::LocalTensor<A_T>& a2Local, const AscendC::LocalTensor<A_T>& al1Local,
-                                    uint64_t curML1, uint64_t curKL1, uint64_t kL0)
-    {
+    __aicore__ inline void CopyInA2(const AscendC::LocalTensor<A_T> &a2Local, const AscendC::LocalTensor<A_T> &al1Local,
+        uint64_t curML1, uint64_t curKL1, uint64_t kL0) {
         if constexpr (!AType::isTrans) {
             // (M, K) use LoadData2D
             AscendC::LoadData2DParamsV2 loadDataParams;
@@ -256,9 +259,8 @@ public:
         }
     }
 
-    __aicore__ inline void CopyInB2(const AscendC::LocalTensor<B_T>& b2Local, const AscendC::LocalTensor<B_T>& bl1Local,
-                                    uint64_t curNL1, uint64_t curKL1, uint64_t kL0)
-    {
+    __aicore__ inline void CopyInB2(const AscendC::LocalTensor<B_T> &b2Local, const AscendC::LocalTensor<B_T> &bl1Local,
+        uint64_t curNL1, uint64_t curKL1, uint64_t kL0) {
         if constexpr (BType::isTrans) {
             // (N, K) use LoadData2D
             AscendC::LoadData2DParamsV2 loadDataParams;
@@ -301,11 +303,9 @@ public:
         }
     }
 
-    __aicore__ inline void CopyOut(const AscendC::GlobalTensor<C_T>& cGlobal,
-                                   const AscendC::GlobalTensor<float>& workspaceGlobal,
-                                   const AscendC::LocalTensor<float>& c1Local, uint64_t baseM, uint64_t baseN,
-                                   bool checkIsSkScene)
-    {
+    __aicore__ inline void CopyOut(const AscendC::GlobalTensor<C_T> &cGlobal,
+        const AscendC::GlobalTensor<float> &workspaceGlobal, const AscendC::LocalTensor<float> &c1Local, uint64_t baseM,
+        uint64_t baseN, bool checkIsSkScene) {
         if (isSplitSingleK_) {
             PipeBarrier<PIPE_FIX>();
             if (!isFirstSplitK_) {
@@ -350,11 +350,9 @@ public:
 
     template <CubeFormat LayoutB = CubeFormat::ND>
     __aicore__ inline void operator()(AscendC::GlobalTensor<C_T> cGlobal, AscendC::GlobalTensor<A_T> aGlobal,
-                                      AscendC::GlobalTensor<B_T> bGlobal, AscendC::GlobalTensor<Bias_T> biasGlobal,
-                                      AscendC::GlobalTensor<float> workspaceGlobal, TupleShape tileShape,
-                                      int64_t kCntIndex, bool checkIsSkScene, uint64_t blkK = 0,
-                                      bool isFirstSplitK = false, bool isEndSplitK = false)
-    {
+        AscendC::GlobalTensor<B_T> bGlobal, AscendC::GlobalTensor<Bias_T> biasGlobal,
+        AscendC::GlobalTensor<float> workspaceGlobal, TupleShape tileShape, int64_t kCntIndex, bool checkIsSkScene,
+        uint64_t blkK = 0, bool isFirstSplitK = false, bool isEndSplitK = false) {
         // mL1_ == ml0, nL1_ == nl0
         uint64_t curML1 = Get<0>(tileShape);
         uint64_t curNL1 = Get<1>(tileShape);
@@ -417,7 +415,7 @@ public:
 
                 // copy bias to biastable
                 CopyInC2(BiasL1Local[nL1_ * l1BufId], biasBt_[nL1_ * BiasBufId], nl1Align,
-                         NeedBias(iter0, iter1, kCntIndex));
+                    NeedBias(iter0, iter1, kCntIndex));
 
                 uint64_t offsetBl1 = BType::isTrans ? iter1 * baseK_ * nl1Align : iter1 * baseK_ * C0_SIZE;
                 CopyInB2(l0bLocal_[l0Offset], bl1Local[offsetBl1], curNL1, curKL1, curK0);
@@ -425,11 +423,11 @@ public:
                 AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(l0PingPong_ & 0x1);
                 AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(l0PingPong_ & 0x1);
                 mmadParams.k = curK0;
-                mmadParams.unitFlag = (iter0 + 1 == curKL1Iter && iter1 + 1 == kL0Iter) ? FINAL_ACCUMULATION :
-                                                                                          NON_FINAL_ACCUMULATION;
+                mmadParams.unitFlag =
+                    (iter0 + 1 == curKL1Iter && iter1 + 1 == kL0Iter) ? FINAL_ACCUMULATION : NON_FINAL_ACCUMULATION;
                 if (isSplitSingleK_) {
-                    mmadParams.cmatrixInitVal = (iter0 == 0 && iter1 == 0 &&
-                                                 (!isBias_ || (isBias_ && !(kCntIndex == 0 && isFirstSplitK_))));
+                    mmadParams.cmatrixInitVal =
+                        (iter0 == 0 && iter1 == 0 && (!isBias_ || (isBias_ && !(kCntIndex == 0 && isFirstSplitK_))));
                 } else {
                     mmadParams.cmatrixInitVal = (iter0 == 0 && iter1 == 0 && (!isBias_ || (isBias_ && kCntIndex != 0)));
                 }
@@ -437,7 +435,7 @@ public:
                 if (NeedBias(iter0, iter1, kCntIndex)) {
                     mmadParams.cmatrixSource = true;
                     AscendC::Mmad(c1Local_, l0aLocal_[l0Offset], l0bLocal_[l0Offset],
-                                  biasBt_[nL1_ * (abL1LoopCnt_ & 0x1)], mmadParams);
+                        biasBt_[nL1_ * (abL1LoopCnt_ & 0x1)], mmadParams);
                 } else {
                     mmadParams.cmatrixSource = false;
                     AscendC::Mmad(c1Local_, l0aLocal_[l0Offset], l0bLocal_[l0Offset], mmadParams);
@@ -455,8 +453,7 @@ public:
         }
     }
 
-    __aicore__ inline bool NeedBias(uint64_t kIter0, uint64_t kIter1, int64_t kCntIndex)
-    {
+    __aicore__ inline bool NeedBias(uint64_t kIter0, uint64_t kIter1, int64_t kCntIndex) {
         if (isSplitSingleK_) {
             return isBias_ && kIter0 == 0 && kIter1 == 0 && kCntIndex == 0 && isFirstSplitK_;
         } else {
@@ -464,7 +461,7 @@ public:
         }
     }
 
-private:
+  private:
     constexpr static uint16_t L1_EVENT_ID_OFFSET = 4;
     constexpr static uint16_t DIMENSION_M = 0;
     constexpr static uint16_t DIMENSION_N = 1;

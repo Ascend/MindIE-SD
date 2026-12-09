@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -31,10 +43,10 @@ namespace Tile {
  */
 template <class OutputType, class InputType>
 struct Copy<Arch::DAV3510, CopyOutSplitMWithParams, void, OutputType, InputType,
-            AscendC::Std::enable_if_t<PosIsUB<OutputType::pos>() && IsNDOrAlign<OutputType>() &&       // UB ND/ND_ALIGN
-                                      !IsQuantSenario<typename OutputType::T, typename InputType::T>() // no quant
-                                      > > {
-public:
+    AscendC::Std::enable_if_t<PosIsUB<OutputType::pos>() && IsNDOrAlign<OutputType>() && // UB ND/ND_ALIGN
+        !IsQuantSenario<typename OutputType::T, typename InputType::T>() // no quant
+        >> {
+  public:
     using DstT = typename OutputType::T;
     using SrcT = typename AscendC::GetMmDstType<typename InputType::T>::Type;
 
@@ -53,10 +65,9 @@ public:
      * @param [in] orgKc: original Kc value
      * @param [in] id: block id, default is 0
      */
-    __aicore__ inline void operator()(const AscendC::LocalTensor<DstT>& dstLocal, const AscendC::LocalTensor<SrcT>& src,
-                                      int32_t curRow, int32_t curCol, int32_t l0CTileH, int32_t l0CTileW, int32_t baseM,
-                                      int32_t baseN, int32_t orgM, int32_t orgN, int32_t orgKc, uint8_t id = 0)
-    {
+    __aicore__ inline void operator()(const AscendC::LocalTensor<DstT> &dstLocal, const AscendC::LocalTensor<SrcT> &src,
+        int32_t curRow, int32_t curCol, int32_t l0CTileH, int32_t l0CTileW, int32_t baseM, int32_t baseN, int32_t orgM,
+        int32_t orgN, int32_t orgKc, uint8_t id = 0) {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
         l0CTileH = AscendC::Align(l0CTileH, 2); // 2 means SplitM scenario aligned to 2
         uint32_t dimN = orgKc != 0 ? orgKc : orgN;
@@ -65,9 +76,9 @@ public:
             dimN = AscendC::Ceil(dimN, blockCount) * blockCount;
         }
         auto stride = dimN;
-        int64_t dstOffset = static_cast<int64_t>(static_cast<int64_t>(static_cast<int64_t>(curRow * baseM) * stride) >>
-                                                 1) +
-                            static_cast<int64_t>(curCol * baseN);
+        int64_t dstOffset =
+            static_cast<int64_t>(static_cast<int64_t>(static_cast<int64_t>(curRow * baseM) * stride) >> 1) +
+            static_cast<int64_t>(curCol * baseN);
 
         AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR> params;
         params.nSize = static_cast<uint16_t>(l0CTileW);
@@ -104,10 +115,10 @@ public:
  */
 template <class OutputType, class InputType>
 struct Copy<Arch::DAV3510, CopyOutSplitMWithParams, void, OutputType, InputType,
-            AscendC::Std::enable_if_t<PosIsUB<OutputType::pos>() && IsNz<OutputType>() &&              // UB NZ
-                                      !IsQuantSenario<typename OutputType::T, typename InputType::T>() // no quant
-                                      > > {
-public:
+    AscendC::Std::enable_if_t<PosIsUB<OutputType::pos>() && IsNz<OutputType>() && // UB NZ
+        !IsQuantSenario<typename OutputType::T, typename InputType::T>() // no quant
+        >> {
+  public:
     using DstT = typename OutputType::T;
     using SrcT = typename AscendC::GetMmDstType<typename InputType::T>::Type;
 
@@ -127,14 +138,13 @@ public:
      * @param [in] id: block id, default is 0
      * @note Calculate the destination offset, set up copy parameters, and perform the data copy using Fixpipe
      */
-    __aicore__ inline void operator()(const AscendC::LocalTensor<DstT>& dst, const AscendC::LocalTensor<SrcT>& src,
-                                      int curRow, int curCol, int32_t l0CTileH, int32_t l0CTileW, int32_t baseM,
-                                      int32_t baseN, int orgM, int orgN, int orgKc, uint8_t id = 0)
-    {
+    __aicore__ inline void operator()(const AscendC::LocalTensor<DstT> &dst, const AscendC::LocalTensor<SrcT> &src,
+        int curRow, int curCol, int32_t l0CTileH, int32_t l0CTileW, int32_t baseM, int32_t baseN, int orgM, int orgN,
+        int orgKc, uint8_t id = 0) {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
         uint32_t stride = static_cast<uint32_t>(orgM * AscendC::BLOCK_CUBE);
-        int64_t dstOffset = static_cast<int64_t>(curCol * baseN) * orgM +
-                            static_cast<int64_t>(curRow * baseM) * AscendC::BLOCK_CUBE;
+        int64_t dstOffset =
+            static_cast<int64_t>(curCol * baseN) * orgM + static_cast<int64_t>(curRow * baseM) * AscendC::BLOCK_CUBE;
         dstOffset = dstOffset >> 1; // splitM or splitN
 
         AscendC::FixpipeParamsC310<AscendC::CO2Layout::NZ> params;
@@ -169,10 +179,10 @@ public:
  */
 template <class OutputType, class InputType>
 struct Copy<Arch::DAV3510, CopyOutSplitMWithParams, void, OutputType, InputType,
-            AscendC::Std::enable_if_t<PosIsUB<OutputType::pos>() && IsNDOrAlign<OutputType>() &&      // UB ND/ND_ALIGN
-                                      IsQuantSenario<typename OutputType::T, typename InputType::T>() // quant
-                                      > > {
-public:
+    AscendC::Std::enable_if_t<PosIsUB<OutputType::pos>() && IsNDOrAlign<OutputType>() && // UB ND/ND_ALIGN
+        IsQuantSenario<typename OutputType::T, typename InputType::T>() // quant
+        >> {
+  public:
     using DstT = typename OutputType::T;
     using SrcT = typename AscendC::GetMmDstType<typename InputType::T>::Type;
 
@@ -191,10 +201,9 @@ public:
      * @param [in] orgKc: original Kc value
      * @param [in] id: block id, default is 0
      */
-    __aicore__ inline void operator()(const AscendC::LocalTensor<DstT>& dst, const AscendC::LocalTensor<SrcT>& src,
-                                      int32_t curRow, int32_t curCol, int32_t l0CTileH, int32_t l0CTileW, int32_t baseM,
-                                      int32_t baseN, int32_t orgM, int32_t orgN, int32_t orgKc, uint8_t id = 0)
-    {
+    __aicore__ inline void operator()(const AscendC::LocalTensor<DstT> &dst, const AscendC::LocalTensor<SrcT> &src,
+        int32_t curRow, int32_t curCol, int32_t l0CTileH, int32_t l0CTileW, int32_t baseM, int32_t baseN, int32_t orgM,
+        int32_t orgN, int32_t orgKc, uint8_t id = 0) {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
         l0CTileH = AscendC::Align(l0CTileH, 2); // 2 means SplitM scenario aligned to 2
         uint32_t stride = l0CTileW;
@@ -203,8 +212,8 @@ public:
         AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR> params;
         params.nSize = static_cast<uint16_t>(l0CTileW);
         if constexpr (OutputType::format == CubeFormat::ND_ALIGN) {
-            params.nSize = AscendC::Ceil(static_cast<uint64_t>(params.nSize), static_cast<uint64_t>(blockCount)) *
-                           blockCount;
+            params.nSize =
+                AscendC::Ceil(static_cast<uint64_t>(params.nSize), static_cast<uint64_t>(blockCount)) * blockCount;
             stride = AscendC::Ceil(static_cast<uint64_t>(stride), static_cast<uint64_t>(blockCount)) * blockCount;
         }
         params.mSize = static_cast<uint16_t>(l0CTileH);

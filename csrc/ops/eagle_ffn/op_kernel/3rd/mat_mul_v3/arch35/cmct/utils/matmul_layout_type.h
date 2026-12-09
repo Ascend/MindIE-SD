@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -21,31 +33,26 @@
 namespace Cmct {
 namespace Gemm {
 
-template <typename LAYOUT, typename TYPE, AscendC::TPosition POSITION>
-struct MatmulLayoutType {
+template <typename LAYOUT, typename TYPE, AscendC::TPosition POSITION> struct MatmulLayoutType {
     using layout = LAYOUT;
     using T = TYPE;
     constexpr static AscendC::TPosition pos = POSITION;
 };
 
-template <typename T, typename = void>
-struct IsMatmulLayoutType : AscendC::Std::false_type {};
+template <typename T, typename = void> struct IsMatmulLayoutType : AscendC::Std::false_type {};
 
 template <typename T>
 struct IsMatmulLayoutType<T, std::void_t<typename T::layout, typename T::T, decltype(T::pos)>>
     : AscendC::Std::true_type {};
 
-template <typename T>
-constexpr bool IsMatmulLayoutTypeV = IsMatmulLayoutType<T>::value;
+template <typename T> constexpr bool IsMatmulLayoutTypeV = IsMatmulLayoutType<T>::value;
 
-template <class LayoutT>
-struct ToMatmulType {
+template <class LayoutT> struct ToMatmulType {
     using Type = AscendC::MatmulType<LayoutT::pos, TagToFormat<typename LayoutT::layout>::format, typename LayoutT::T,
-                                     TagToTrans<typename LayoutT::layout>::value>;
+        TagToTrans<typename LayoutT::layout>::value>;
 };
 
-template <class LayoutT>
-using ToMatmulTypeT = typename ToMatmulType<LayoutT>::Type;
+template <class LayoutT> using ToMatmulTypeT = typename ToMatmulType<LayoutT>::Type;
 
 } // namespace Gemm
 } // namespace Cmct

@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -50,16 +62,16 @@ using Cmct::Gemm::CreateTensor;
 using Cmct::Gemm::Get;
 
 template <TPosition Position, CubeFormat Format, typename Type, bool IsTrans = false,
-          LayoutMode Layout = LayoutMode::NONE, bool IbShare = false>
+    LayoutMode Layout = LayoutMode::NONE, bool IbShare = false>
 struct MatmulL1GmType : AscendC::MatmulType<Position, Format, Type, IsTrans, Layout, IbShare> {
     constexpr static TPosition srcPos = TPosition::GM;
 };
 
 template <uint64_t AivNum, class L1TileShape_, class L0TileShape_, class AType_, class BType_, class CType_,
-          class BiasType_, class TileCopy_, class TileMmad_>
+    class BiasType_, class TileCopy_, class TileMmad_>
 class BlockMmad<MmadAPrefetchBAntiquantScmc<AivNum>, L1TileShape_, L0TileShape_, AType_, BType_, CType_, BiasType_,
-                TileCopy_, TileMmad_> {
-public:
+    TileCopy_, TileMmad_> {
+  public:
     using L1TileShape = L1TileShape_;
     using L0TileShape = L0TileShape_;
     using AType = AType_;
@@ -100,37 +112,35 @@ public:
         uint64_t aPreloadSize;
         uint64_t xSize;
         uint64_t kSize;
-        const TCubeTiling* matmulTiling;
+        const TCubeTiling *matmulTiling;
     };
 
     template <typename ProblemShape, typename Tiling>
-    __aicore__ inline static Params ToUnderlyingArguments(const ProblemShape& problemShape, const Arguments& args,
-                                                          Tiling const* tiling)
-    {
+    __aicore__ inline static Params ToUnderlyingArguments(
+        const ProblemShape &problemShape, const Arguments &args, Tiling const *tiling) {
         auto baseM = static_cast<uint32_t>(tiling->matmulTiling.baseM);
         auto baseN = static_cast<uint32_t>(tiling->matmulTiling.baseN);
         auto baseK = static_cast<uint32_t>(tiling->matmulTiling.baseK);
         auto stepKa = static_cast<uint32_t>(tiling->matmulTiling.stepKa);
         auto stepKb = static_cast<uint32_t>(tiling->matmulTiling.stepKb);
         return {.ptrA = args.ptrA,
-                .ptrC = args.ptrC,
-                .ptrBias = args.ptrBias,
-                .layoutA = args.layoutA,
-                .layoutC = args.layoutC,
-                .layoutBias = args.layoutBias,
-                .tileShapeL1 = AscendC::MakeShape(baseM, baseN, stepKa * baseK, stepKb * baseK),
-                .tileShapeL0 = AscendC::MakeShape(baseM, baseN, baseK),
-                .isBias = bool(tiling->matmulTiling.isBias),
-                .aPreloadSize = tiling->aPreloadSize,
-                .xSize = tiling->mSize * tiling->kSize,
-                .kSize = tiling->kSize,
-                .matmulTiling = &(tiling->matmulTiling)};
+            .ptrC = args.ptrC,
+            .ptrBias = args.ptrBias,
+            .layoutA = args.layoutA,
+            .layoutC = args.layoutC,
+            .layoutBias = args.layoutBias,
+            .tileShapeL1 = AscendC::MakeShape(baseM, baseN, stepKa * baseK, stepKb * baseK),
+            .tileShapeL0 = AscendC::MakeShape(baseM, baseN, baseK),
+            .isBias = bool(tiling->matmulTiling.isBias),
+            .aPreloadSize = tiling->aPreloadSize,
+            .xSize = tiling->mSize * tiling->kSize,
+            .kSize = tiling->kSize,
+            .matmulTiling = &(tiling->matmulTiling)};
     }
 
     template <class TensorA, class TensorBias, class TensorC, class Shape>
-    __aicore__ inline void operator()(const TensorA& tensorA, const TensorBias& tensorBias, const TensorC& tensorC,
-                                      const Shape& actualShape, [[maybe_unused]] const Params& params)
-    {
+    __aicore__ inline void operator()(const TensorA &tensorA, const TensorBias &tensorBias, const TensorC &tensorC,
+        const Shape &actualShape, [[maybe_unused]] const Params &params) {
         mL1Len_ = Get<0>(actualShape);
         nL1Len_ = Get<1>(actualShape);
         for (uint64_t kLoopIdx = 0; kLoopIdx < kTileCount_; kLoopIdx++, cvLoopIdx_++) {
@@ -150,8 +160,7 @@ public:
     }
 
     __aicore__ inline BlockMmad() = delete;
-    __aicore__ inline BlockMmad(const Params& params)
-    {
+    __aicore__ inline BlockMmad(const Params &params) {
         kSize_ = params.kSize;
         isBias_ = params.isBias;
         // (1) y 数据类型为 int8 时，quantScale需要预留一份空间
@@ -169,8 +178,8 @@ public:
         weightF16L1DbOffset_ = L1_SIZE * KB_ELEM<half> - weightL1Space;
         uint64_t aF16L1Offset = weightL1Space + biasL1Space; // A要跳过WeightL1_P0 + Bias_P0
         if (isBias_) {
-            uint64_t aF16L1Space = L1_SIZE * KB_ELEM<ElementA> -
-                                   DOUBLE_BUFFER_NUM * aF16L1Offset; // L1上A可占据剩余空间
+            uint64_t aF16L1Space =
+                L1_SIZE * KB_ELEM<ElementA> - DOUBLE_BUFFER_NUM * aF16L1Offset; // L1上A可占据剩余空间
             aF16L1DbOffset_ = aF16L1Space >> 1;
             if constexpr (IsSameType<ElementBias, float>::value) {
                 biasL1_ = CreateTensor<BiasL1TensorTrait>((weightL1Space >> 1) * sizeof(ElementBias));
@@ -208,9 +217,7 @@ public:
         weightF16L1_ = CreateTensor<BL1TensorTrait>(0);
     }
 
-    template <typename TensorA>
-    __aicore__ inline static void PreloadA(const TensorA& tensorA, const Params& params)
-    {
+    template <typename TensorA> __aicore__ inline static void PreloadA(const TensorA &tensorA, const Params &params) {
         uint64_t xOffset = AscendC::GetBlockIdx() * params.aPreloadSize;
         if (params.aPreloadSize == 0 || xOffset >= params.xSize) {
             return;
@@ -219,7 +226,7 @@ public:
         AscendC::DataCopyExtParams param;
         param.blockCount = 1;
         param.blockLen = (xOffset + params.aPreloadSize > params.xSize ? params.xSize - xOffset : params.aPreloadSize) *
-                         sizeof(ElementA);
+            sizeof(ElementA);
         param.srcStride = 0;
         param.dstStride = 0;
 
@@ -236,8 +243,7 @@ public:
         PipeBarrier<PIPE_MTE2>();
     }
 
-    __aicore__ inline ~BlockMmad()
-    {
+    __aicore__ inline ~BlockMmad() {
         // 考虑到只循环一次时， 只需要同步wait第0块缓存。 不止1次时， 2个同步块都需要wait
         if (cvLoopIdx_ > 1 && al1DbNum_ > SINGLE_BUFFER_NUM) {
             WaitFlag<HardEvent::MTE1_MTE2>(EVENT_IDS_MTE1_TO_MTE2[cvLoopIdx_ & 1]);
@@ -248,16 +254,14 @@ public:
         }
     }
 
-private:
-    __aicore__ inline void SetMTE1ToMTE2(uint64_t cvLoopIdx)
-    {
+  private:
+    __aicore__ inline void SetMTE1ToMTE2(uint64_t cvLoopIdx) {
         if (al1DbNum_ > SINGLE_BUFFER_NUM) {
             SetFlag<HardEvent::MTE1_MTE2>(EVENT_IDS_MTE1_TO_MTE2[cvLoopIdx_ & 1]);
         }
     }
 
-    __aicore__ inline uint64_t CheckMaxSpace()
-    {
+    __aicore__ inline uint64_t CheckMaxSpace() {
         uint64_t maxSpace = aL1MaxHalfCount_ * kbL1Size_ * CeilAlign(mL1Len_, static_cast<uint64_t>(BLOCK_CUBE));
         if (kbL1Size_ > 0 && kSize_ % kbL1Size_ == 0 && !A_TRANS && maxSpace <= aF16L1DbOffset_) {
             return maxSpace;
@@ -266,9 +270,8 @@ private:
     }
 
     template <typename TensorA, typename TensorBias>
-    __aicore__ inline void CopyAAndBiasGmToL1(const TensorA& tensorA, const TensorBias& tensorBias, int64_t kaGmOffset,
-                                              int64_t kbL1RealSize, int64_t biasRealN, uint64_t cvLoopIdx)
-    {
+    __aicore__ inline void CopyAAndBiasGmToL1(const TensorA &tensorA, const TensorBias &tensorBias, int64_t kaGmOffset,
+        int64_t kbL1RealSize, int64_t biasRealN, uint64_t cvLoopIdx) {
         if (al1DbNum_ > SINGLE_BUFFER_NUM) {
             AscendC::Nd2NzParams nd2nzParams;
             nd2nzParams.ndNum = 1;
@@ -315,9 +318,7 @@ private:
         WaitFlag<HardEvent::MTE2_MTE1>(0);
     }
 
-    template <typename TensorA>
-    __aicore__ inline void CopyAGmToL1SingleBuffer(const TensorA& tensorA)
-    {
+    template <typename TensorA> __aicore__ inline void CopyAGmToL1SingleBuffer(const TensorA &tensorA) {
         AscendC::Nd2NzParams nd2nzParams;
         uint64_t maxSpace = CheckMaxSpace();
 
@@ -329,8 +330,8 @@ private:
             nd2nzParams.srcNdMatrixStride = 2 * nd2nzParams.dValue;
             nd2nzParams.dstNzC0Stride = CeilAlign(nd2nzParams.nValue, static_cast<uint16_t>(BLOCK_CUBE));
             nd2nzParams.dstNzNStride = 1;
-            nd2nzParams.dstNzMatrixStride = nd2nzParams.dstNzC0Stride *
-                                            CeilAlign(nd2nzParams.dValue, static_cast<uint32_t>(BLOCK_CUBE));
+            nd2nzParams.dstNzMatrixStride =
+                nd2nzParams.dstNzC0Stride * CeilAlign(nd2nzParams.dValue, static_cast<uint32_t>(BLOCK_CUBE));
 
             LocalTensor<ElementA> tmpAF16L1;
             tmpAF16L1.address_ = aF16L1_.address_;
@@ -365,12 +366,11 @@ private:
         }
     }
 
-    __aicore__ inline void LaunchMatmul(int64_t kbOffset, uint64_t kbL1RealSize, uint64_t nSize)
-    {
+    __aicore__ inline void LaunchMatmul(int64_t kbOffset, uint64_t kbL1RealSize, uint64_t nSize) {
         mmObj_.SetOrgShape(CeilAlign(mL1Len_, static_cast<uint64_t>(BLOCK_CUBE)),
-                           CeilAlign(nL1Len_, static_cast<uint64_t>(BLOCK_CUBE)),
-                           CeilAlign(kbL1RealSize, static_cast<uint64_t>(BLOCK_CUBE)),
-                           CeilAlign(kbL1RealSize, static_cast<uint64_t>(BLOCK_CUBE)), nSize);
+            CeilAlign(nL1Len_, static_cast<uint64_t>(BLOCK_CUBE)),
+            CeilAlign(kbL1RealSize, static_cast<uint64_t>(BLOCK_CUBE)),
+            CeilAlign(kbL1RealSize, static_cast<uint64_t>(BLOCK_CUBE)), nSize);
         LocalTensor<ElementA> tmpAF16L1;
         tmpAF16L1.address_ = aF16L1_.address_;
         if (al1DbNum_ == SINGLE_BUFFER_NUM) {
@@ -387,10 +387,10 @@ private:
                 //      |A0:0~128KB  |A1:128KB~256KB|
                 // 第5块（block = 5），在A1中偏移为3（blockOffset = 3），块内偏移量为m * (3 * k)
                 mmObj_.SetTensorA(tmpAF16L1[(cvLoopIdx_ & 1) * aF16L1DbOffset_ +
-                                            CeilAlign(mL1Len_, static_cast<uint64_t>(BLOCK_CUBE)) *
-                                                // 2块block
-                                                (static_cast<uint64_t>(kbOffset) / (kbL1Size_ * 2) * kbL1Size_)],
-                                  A_TRANS);
+                                      CeilAlign(mL1Len_, static_cast<uint64_t>(BLOCK_CUBE)) *
+                                          // 2块block
+                                          (static_cast<uint64_t>(kbOffset) / (kbL1Size_ * 2) * kbL1Size_)],
+                    A_TRANS);
             } else {
                 mmObj_.SetTensorA(tmpAF16L1[CeilAlign(mL1Len_, static_cast<uint64_t>(BLOCK_CUBE)) * kbOffset], A_TRANS);
             }
@@ -412,40 +412,34 @@ private:
         mmObj_.Iterate(kbOffset != 0);
     }
 
-    __aicore__ inline void WaitAivToAic()
-    {
+    __aicore__ inline void WaitAivToAic() {
         if constexpr (AIV_NUM == 2) {
             CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIC_AIV_FLAG + FLAG_ID_MAX);
         }
         CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIC_AIV_FLAG);
     }
 
-    __aicore__ inline void SetAicToAiv()
-    {
+    __aicore__ inline void SetAicToAiv() {
         if constexpr (AIV_NUM == 2) {
             CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG + FLAG_ID_MAX);
         }
         CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG);
     }
 
-    __aicore__ inline void ClearAFullLoadFlag()
-    {
+    __aicore__ inline void ClearAFullLoadFlag() {
         if (al1DbNum_ == SINGLE_BUFFER_NUM) {
             SetFlag<HardEvent::MTE1_MTE2>(EVENT_IDS_MTE1_TO_MTE2[0]);
             WaitFlag<HardEvent::MTE1_MTE2>(EVENT_IDS_MTE1_TO_MTE2[0]);
         }
     }
 
-    template <class TensorC>
-    __aicore__ inline void GetTensorC(const TensorC& tensorC)
-    {
+    template <class TensorC> __aicore__ inline void GetTensorC(const TensorC &tensorC) {
         GlobalTensor<ElementC> tmpTensorC;
         tmpTensorC.address_ = tensorC.address_;
         mmObj_.GetTensorC(tmpTensorC);
     }
 
-    __aicore__ inline void WaitMTE1ToMTE2(uint64_t cvLoopIdx)
-    {
+    __aicore__ inline void WaitMTE1ToMTE2(uint64_t cvLoopIdx) {
         // 单buffer时保证了A一次全载不需要Wait，Double buffer时首次使用不需要Wait
         if (al1DbNum_ > SINGLE_BUFFER_NUM && cvLoopIdx_ >= DOUBLE_BUFFER_NUM) {
             WaitFlag<HardEvent::MTE1_MTE2>(EVENT_IDS_MTE1_TO_MTE2[cvLoopIdx_ & 1]);
@@ -477,18 +471,16 @@ private:
     uint64_t cvLoopIdx_ = 0;
 
     using MatmulImplType = AscendC::MatmulImpl<MatmulL1GmType<TPosition::TSCM, CubeFormat::NZ, ElementA, A_TRANS>,
-                                               MatmulL1GmType<TPosition::TSCM, CubeFormat::NZ, ElementA, B_TRANS>,
-                                               AscendC::MatmulType<TPosition::GM, CubeFormat::ND, ElementC>,
-                                               AscendC::MatmulType<TPosition::TSCM, CubeFormat::ND, ElementBias>,
-                                               CFG_MDL>;
+        MatmulL1GmType<TPosition::TSCM, CubeFormat::NZ, ElementA, B_TRANS>,
+        AscendC::MatmulType<TPosition::GM, CubeFormat::ND, ElementC>,
+        AscendC::MatmulType<TPosition::TSCM, CubeFormat::ND, ElementBias>, CFG_MDL>;
     MatmulImplType mmObj_;
     // (n1,k1,k0,n0)
     using BL1TensorTrait = typename TensorTraitL1<IsZn2D<LayoutB>::value, ElementA, AscendC::TPosition::B1>::Type;
     AscendC::LocalTensor<BL1TensorTrait> weightF16L1_;
     using AL1TensorTrait = typename TensorTraitL1<!A_TRANS, ElementA, AscendC::TPosition::A1>::Type;
     LocalTensor<AL1TensorTrait> aF16L1_;
-    using BiasL1TensorTrait = AscendC::TensorTrait<
-        ElementBias, AscendC::TPosition::C1,
+    using BiasL1TensorTrait = AscendC::TensorTrait<ElementBias, AscendC::TPosition::C1,
         AscendC::Layout<AscendC::Shape<uint64_t>, AscendC::Stride<Cmct::Gemm::_1>>>;
     AscendC::LocalTensor<BiasL1TensorTrait> biasL1_;
 };

@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -44,10 +56,9 @@ template <class ProblemShape, class BlockMmadBuilder, class BlockEpilogue, class
 class KernelMatmulMixWithoutQue;
 
 template <class ProblemShape_, class BlockMmadBuilder_, class BlockEpilogue_, class BlockScheduler_>
-class KernelMatmulMixWithoutQue<
-    ProblemShape_, BlockMmadBuilder_, BlockEpilogue_, BlockScheduler_,
+class KernelMatmulMixWithoutQue<ProblemShape_, BlockMmadBuilder_, BlockEpilogue_, BlockScheduler_,
     AscendC::Std::enable_if_t<!AscendC::Std::is_same_v<BlockEpilogue_, Block::BlockEpilogueEmpty>>> {
-public:
+  public:
     // CV SYNC FLAG
     const static uint16_t AIC_SYNC_AIV_MODE_4 = 4;
     const static int16_t AIV_SYNC_AIC_FLAG = 5;
@@ -66,9 +77,9 @@ public:
     static constexpr bool transA = BlockMmadBuilder::transA;
     static constexpr bool transB = BlockMmadBuilder::transB;
     // schedulerOp
-    using BlockSchedulerOp = typename Block::BlockSchedulerSelector<
-        ProblemShape, typename BlockMmadBuilder::L1TileShape, typename BlockMmadBuilder::L0TileShape, BlockScheduler,
-        transA, transB>::SchedulerOp;
+    using BlockSchedulerOp =
+        typename Block::BlockSchedulerSelector<ProblemShape, typename BlockMmadBuilder::L1TileShape,
+            typename BlockMmadBuilder::L0TileShape, BlockScheduler, transA, transB>::SchedulerOp;
     // mmadOp
     using BlockMmadOp = typename BlockMmadBuilder::BlockMmadOp;
     using BlockMmadArguments = typename BlockMmadBuilder::Arguments;
@@ -116,54 +127,47 @@ public:
         Params() = default;
     };
 
-    __aicore__ inline static TupleShape ToShapeTuple(ProblemShape const& shape)
-    {
+    __aicore__ inline static TupleShape ToShapeTuple(ProblemShape const &shape) {
         return {shape.m, shape.n, shape.k, shape.b};
     }
 
-    __aicore__ inline void RunEpilogue(BlockEpilogue& epilogueOp, const TupleL1L0Shape& blockShape, int64_t offsetC,
-                                       int64_t flagId)
-    {
+    __aicore__ inline void RunEpilogue(
+        BlockEpilogue &epilogueOp, const TupleL1L0Shape &blockShape, int64_t offsetC, int64_t flagId) {
         BlockShape epilogueShape = {Get<MNK_M0>(blockShape), Get<MNK_N0>(blockShape), 1, 1};
         epilogueOp(epilogueShape, offsetC, flagId);
     }
 
-    __aicore__ inline void RunMmad(BlockMmadOp& blockMmadOp, BlockEpilogue& epilogueOp,
-                                   const TupleL1L0Shape& blockShape, int64_t offsetA, int64_t offsetB, int64_t offsetC,
-                                   int64_t offsetBias, uint64_t mOffset, uint64_t nOffset, uint64_t blkK = 0,
-                                   bool isFirstSplitK = false, bool isEndSplitK = false)
-    {
+    __aicore__ inline void RunMmad(BlockMmadOp &blockMmadOp, BlockEpilogue &epilogueOp,
+        const TupleL1L0Shape &blockShape, int64_t offsetA, int64_t offsetB, int64_t offsetC, int64_t offsetBias,
+        uint64_t mOffset, uint64_t nOffset, uint64_t blkK = 0, bool isFirstSplitK = false, bool isEndSplitK = false) {
         auto cLocal = epilogueOp.GetTensor();
-        blockMmadOp.template operator()<AscendC::LocalTensor<CType>, BlockMmadBuilder::formatB>(
-            cLocal, aGlobal_[offsetA], bGlobal_[offsetB], biasGlobal_[offsetBias], blockShape, mOffset, nOffset, false,
-            true, blkK, isFirstSplitK, isEndSplitK);
+        blockMmadOp.template operator()<AscendC::LocalTensor<CType>, BlockMmadBuilder::formatB>(cLocal,
+            aGlobal_[offsetA], bGlobal_[offsetB], biasGlobal_[offsetBias], blockShape, mOffset, nOffset, false, true,
+            blkK, isFirstSplitK, isEndSplitK);
     }
 
-    __aicore__ inline void Init(Params const& params)
-    {
+    __aicore__ inline void Init(Params const &params) {
         problemShape_ = ToShapeTuple(params.problemShape);
         BlockMmadParams blockMmadParams_ = params.mmadParams;
         // Init GlobalTensor
-        aGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ AType*>(blockMmadParams_.aGmAddr));
-        bGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BType*>(blockMmadParams_.bGmAddr));
-        cGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ CType*>(blockMmadParams_.cGmAddr));
+        aGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ AType *>(blockMmadParams_.aGmAddr));
+        bGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BType *>(blockMmadParams_.bGmAddr));
+        cGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ CType *>(blockMmadParams_.cGmAddr));
         // Support bias
         if (blockMmadParams_.biasGmAddr != nullptr) {
             isBias_ = true;
-            biasGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BiasType*>(blockMmadParams_.biasGmAddr));
+            biasGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ BiasType *>(blockMmadParams_.biasGmAddr));
         }
     }
 
-    __aicore__ inline void UnsetHf32(bool isHf32)
-    {
+    __aicore__ inline void UnsetHf32(bool isHf32) {
         if (isHf32) {
             AscendC::SetHF32Mode(0);
             AscendC::SetHF32TransMode(0);
         }
     }
 
-    __aicore__ inline void ProcessAicSync(bool enableCVSync, int64_t count, int64_t countId)
-    {
+    __aicore__ inline void ProcessAicSync(bool enableCVSync, int64_t count, int64_t countId) {
         if (enableCVSync) {
             // AIV0 wait AIC FixPipe
             countId = count / COUNT_ID_MAX % COUNT_FLAG;
@@ -178,15 +182,13 @@ public:
     // 一个 tile），必须改用按 slot 的专用 done-flag，直接隔 tile 跳过等待会因 set/wait
     // 队列错位覆写 AIV 正在读的帧（注意单 tile/核的 shape 测不到该路径）。
 
-    __aicore__ inline void ProcessAicMmad(BlockMmadOp& blockMmadOp, BlockEpilogue& epilogueOp,
-                                          const TupleL1L0Shape& blockShape, int64_t offsetA, int64_t offsetB,
-                                          int64_t offsetC, int64_t offsetBias, uint64_t mOffset, uint64_t nOffset,
-                                          TupleShape tileL0, BlockSchedulerOp& bs, bool enableCVSync, int64_t& count,
-                                          int64_t& countId)
-    {
+    __aicore__ inline void ProcessAicMmad(BlockMmadOp &blockMmadOp, BlockEpilogue &epilogueOp,
+        const TupleL1L0Shape &blockShape, int64_t offsetA, int64_t offsetB, int64_t offsetC, int64_t offsetBias,
+        uint64_t mOffset, uint64_t nOffset, TupleShape tileL0, BlockSchedulerOp &bs, bool enableCVSync, int64_t &count,
+        int64_t &countId) {
         ProcessAicSync(enableCVSync, count, countId);
         RunMmad(blockMmadOp, epilogueOp, blockShape, offsetA, offsetB, offsetC, offsetBias, mOffset, nOffset, bs.blkK_,
-                bs.splitSingleKIdx_ == 0, bs.splitSingleKIdx_ == (bs.splitSingleKRound_ - 1));
+            bs.splitSingleKIdx_ == 0, bs.splitSingleKIdx_ == (bs.splitSingleKRound_ - 1));
         count++;
         countId = count / COUNT_ID_MAX % COUNT_FLAG;
         // Finish Fixpipe then Notify AIV0
@@ -195,9 +197,8 @@ public:
         AscendC::CrossCoreSetFlag<AIC_SYNC_AIV_MODE_4, PIPE_FIX>(AIC_SYNC_AIV_FLAG + countId + FLAG_ID_MAX);
     }
 
-    __aicore__ inline void ProcessAivEpilogue(BlockEpilogue& epilogueOp, const TupleL1L0Shape& blockShape,
-                                              int64_t offsetC, int64_t& count, int64_t& countId)
-    {
+    __aicore__ inline void ProcessAivEpilogue(BlockEpilogue &epilogueOp, const TupleL1L0Shape &blockShape,
+        int64_t offsetC, int64_t &count, int64_t &countId) {
         count++;
         countId = count / COUNT_ID_MAX % COUNT_FLAG;
         // Synchronize with aic
@@ -206,13 +207,11 @@ public:
         RunEpilogue(epilogueOp, blockShape, offsetC, AIV_SYNC_AIC_FLAG + countId);
     }
 
-    __aicore__ inline bool ProcessSingleTile(BlockSchedulerOp& bs, BlockEpilogue& epilogueOp, BlockMmadOp& blockMmadOp,
-                                             TupleShape tileL1, TupleShape tileL0, int64_t tileIdx, uint64_t mOffset,
-                                             uint64_t nOffset, int64_t n, bool isHf32, bool& enableCVSync,
-                                             int64_t& count, int64_t& countId)
-    {
-        TupleL1L0Shape blockShape = bs.template GetBlockShape<BlockMmadBuilder::formatB, transB, BType>(
-            tileIdx, mOffset, nOffset);
+    __aicore__ inline bool ProcessSingleTile(BlockSchedulerOp &bs, BlockEpilogue &epilogueOp, BlockMmadOp &blockMmadOp,
+        TupleShape tileL1, TupleShape tileL0, int64_t tileIdx, uint64_t mOffset, uint64_t nOffset, int64_t n,
+        bool isHf32, bool &enableCVSync, int64_t &count, int64_t &countId) {
+        TupleL1L0Shape blockShape =
+            bs.template GetBlockShape<BlockMmadBuilder::formatB, transB, BType>(tileIdx, mOffset, nOffset);
         auto blockCoord = bs.GetBlockCoord(tileIdx);
         if constexpr (BlockMmadBuilder::formatB == CubeFormat::NZ) {
             blockCoord = bs.GetSingleBlockCoord(tileIdx);
@@ -220,8 +219,8 @@ public:
         if (bs.isSplitSingleK_) {
             blockCoord = bs.GetSplitKBlockCoord(tileIdx);
         }
-        auto blockOffset = GetOffsetWithoutLayout<BlockCoord, TupleShape, BlockMmadBuilder::formatB, BType>(
-            blockCoord, problemShape_, transA, transB, isBias_, bs.GetNonContinuousParams(), blockShape, tileL1,
+        auto blockOffset = GetOffsetWithoutLayout<BlockCoord, TupleShape, BlockMmadBuilder::formatB, BType>(blockCoord,
+            problemShape_, transA, transB, isBias_, bs.GetNonContinuousParams(), blockShape, tileL1,
             bs.GetSplitOffset(), bs.GetTailParams(), bs.isSplitSingleK_);
         // calculate block-level offset
         if (Get<0>(blockShape) <= 0 || Get<1>(blockShape) <= 0) {
@@ -240,8 +239,8 @@ public:
             if (nL0Raw % 32 != 0) {
                 const int64_t nL0Padded = Cmct::Gemm::Align(nL0Raw, 32);
                 blockMmadOp.SetSwigluTailHalfRaw(static_cast<uint64_t>(nL0Raw / 2));
-                blockShape = {Get<0>(blockShape), nL0Padded, Get<2>(blockShape), Get<3>(blockShape),
-                              Get<4>(blockShape), nL0Padded};
+                blockShape = {Get<0>(blockShape), nL0Padded, Get<2>(blockShape), Get<3>(blockShape), Get<4>(blockShape),
+                    nL0Padded};
             } else {
                 blockMmadOp.SetSwigluTailHalfRaw(0);
             }
@@ -253,7 +252,7 @@ public:
             offsetBias /= 2;
             int64_t m = Get<MNK_M>(problemShape_);
             offsetC = (Get<MNK_B>(blockCoord) * m + Get<MNK_M>(blockCoord) + mOffset) * (n / 2) +
-                      (Get<MNK_N>(blockCoord) + nOffset) / 2;
+                (Get<MNK_N>(blockCoord) + nOffset) / 2;
         } else {
             // real offset C
             offsetC += mOffset * n + nOffset;
@@ -261,7 +260,7 @@ public:
         // AIC Process
         if ASCEND_IS_AIC {
             ProcessAicMmad(blockMmadOp, epilogueOp, blockShape, offsetA, offsetB, offsetC, offsetBias, mOffset, nOffset,
-                           tileL0, bs, enableCVSync, count, countId);
+                tileL0, bs, enableCVSync, count, countId);
             enableCVSync = true;
         }
         // AIV Process
@@ -271,10 +270,9 @@ public:
         return true;
     }
 
-    __aicore__ inline void ProcessTiles(BlockSchedulerOp& bs, BlockEpilogue& epilogueOp, BlockMmadOp& blockMmadOp,
-                                        TupleShape tileL1, TupleShape tileL0, int64_t curBlockIdx, int64_t blockNum,
-                                        int64_t tileNum, int64_t n, bool isHf32)
-    {
+    __aicore__ inline void ProcessTiles(BlockSchedulerOp &bs, BlockEpilogue &epilogueOp, BlockMmadOp &blockMmadOp,
+        TupleShape tileL1, TupleShape tileL0, int64_t curBlockIdx, int64_t blockNum, int64_t tileNum, int64_t n,
+        bool isHf32) {
         bool enableCVSync = false;
         int64_t count = 0;
         int64_t countId = 0;
@@ -287,7 +285,7 @@ public:
                 // nIter
                 for (uint64_t nOffset = 0; nOffset < curNL1; nOffset += Get<1>(tileL0)) {
                     if (!ProcessSingleTile(bs, epilogueOp, blockMmadOp, tileL1, tileL0, tileIdx, mOffset, nOffset, n,
-                                           isHf32, enableCVSync, count, countId)) {
+                            isHf32, enableCVSync, count, countId)) {
                         return;
                     }
                 }
@@ -301,8 +299,7 @@ public:
         UnsetHf32(isHf32);
     }
 
-    __aicore__ inline void operator()(Params const& params)
-    {
+    __aicore__ inline void operator()(Params const &params) {
         // Instantiate epilogueOp
         BlockEpilogue epilogueOp;
         BlockMmadOp blockMmadOp;
@@ -335,15 +332,14 @@ public:
         }
 
         epilogueOp.Init(params.epilogueParams, Cmct::Gemm::CeilDiv(Get<0>(tileL0), AscendC::GetTaskRation()),
-                        Get<1>(tileL0), problemShape_);
+            Get<1>(tileL0), problemShape_);
         if ASCEND_IS_AIC {
             blockMmadOp.template Init<BlockScheduler::FULL_LOAD_MODE>(problemShape_, tileL1, tileL0, isBias_,
-                                                                      bs.GetL1BuferNum_(), bs.GetL0cDB(),
-                                                                      bs.GetNonContinuousParams(), bs.isSplitSingleK_);
+                bs.GetL1BuferNum_(), bs.GetL0cDB(), bs.GetNonContinuousParams(), bs.isSplitSingleK_);
 
             if constexpr (BlockScheduler::FULL_LOAD_MODE == B_FULL_LOAD_MODE) {
-                blockMmadOp.template CopyInB1<BlockMmadBuilder::formatB>(bGlobal_, Get<MNK_N>(problemShape_),
-                                                                         Get<MNK_K>(problemShape_));
+                blockMmadOp.template CopyInB1<BlockMmadBuilder::formatB>(
+                    bGlobal_, Get<MNK_N>(problemShape_), Get<MNK_K>(problemShape_));
                 blockMmadOp.CopyInC1(biasGlobal_, Get<MNK_N>(problemShape_));
             } else if constexpr (BlockScheduler::FULL_LOAD_MODE == A_FULL_LOAD_MODE) {
                 blockMmadOp.CopyInA1(aGlobal_, Get<MNK_M>(problemShape_), Get<MNK_K>(problemShape_));
@@ -351,7 +347,7 @@ public:
         }
 
         ProcessTiles(bs, epilogueOp, blockMmadOp, tileL1, tileL0, curBlockIdx, blockNum, tileNum,
-                     Get<MNK_N>(problemShape_), isHf32);
+            Get<MNK_N>(problemShape_), isHf32);
     }
 };
 

@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -26,9 +38,8 @@ namespace Cmct {
 namespace Gemm {
 namespace Block {
 
-template <typename DataTypeOut_, typename DataTypeIn_>
-class FusionSwiglu {
-public:
+template <typename DataTypeOut_, typename DataTypeIn_> class FusionSwiglu {
+  public:
     using DataTypeOut = DataTypeOut_;
     static constexpr bool kRegBaseAct = false;
     using DataTypeIn = DataTypeIn_; // mmad 输出类型，fp32
@@ -48,15 +59,13 @@ public:
     int64_t stageSize_{0};
 
     template <class LocalTensor>
-    __aicore__ inline void Init(Params const& params, LocalTensor ubTensor, int64_t ubCalcM, int64_t ubCalcN,
-                                int64_t& ubOffset, int64_t& stageSize)
-    {
+    __aicore__ inline void Init(Params const &params, LocalTensor ubTensor, int64_t ubCalcM, int64_t ubCalcN,
+        int64_t &ubOffset, int64_t &stageSize) {
         static constexpr int64_t stageNum = 2;
         inputGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ DataTypeIn *>(params.inputGmAddr));
         int64_t lastUBSize = AscendC::TOTAL_UB_SIZE - ubOffset * sizeof(DataTypeIn);
-        ASCENDC_ASSERT((lastUBSize > ubCalcN * sizeof(DataTypeIn)), {
-            KERNEL_LOG(KERNEL_ERROR, , "ub size limit %ld, %ld!", lastUBSize, ubCalcN * sizeof(DataTypeIn));
-        });
+        ASCENDC_ASSERT((lastUBSize > ubCalcN * sizeof(DataTypeIn)),
+            { KERNEL_LOG(KERNEL_ERROR, , "ub size limit %ld, %ld!", lastUBSize, ubCalcN * sizeof(DataTypeIn)); });
         stageSize_ = AscendC::Std::min(
             static_cast<int64_t>(lastUBSize / stageNum / sizeof(DataTypeIn_) / ubCalcN * ubCalcN), ubCalcM * ubCalcN);
         inputLocal_ = ubTensor[ubOffset];
@@ -64,21 +73,19 @@ public:
         stageSize = stageSize_;
     }
 
-    __aicore__ inline void operator()(const AscendC::LocalTensor<DataTypeIn>& srcLocal,
-                                      AscendC::LocalTensor<DataTypeOut>& outputLocal, int64_t offset, int64_t curAivM,
-                                      int64_t curAivN, int64_t strideN, int64_t stageSize)
-    {
+    __aicore__ inline void operator()(const AscendC::LocalTensor<DataTypeIn> &srcLocal,
+        AscendC::LocalTensor<DataTypeOut> &outputLocal, int64_t offset, int64_t curAivM, int64_t curAivN,
+        int64_t strideN, int64_t stageSize) {
         int64_t curAivNAlign = Cmct::Gemm::Align(curAivN, AscendC::AuxGetC0Size<half>());
         constexpr int64_t kUbBlockSize = 32;
-        int64_t dstGapBlocks = (curAivNAlign * sizeof(DataTypeIn) -
-                                Cmct::Gemm::Align(curAivN * sizeof(DataTypeIn), kUbBlockSize)) /
-                               kUbBlockSize;
+        int64_t dstGapBlocks =
+            (curAivNAlign * sizeof(DataTypeIn) - Cmct::Gemm::Align(curAivN * sizeof(DataTypeIn), kUbBlockSize)) /
+            kUbBlockSize;
         AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(ZERO_FLAG);
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(ZERO_FLAG);
         AscendC::DataCopyExtParams copyParams{static_cast<uint16_t>(stageSize / curAivNAlign),
-                                              static_cast<uint32_t>(curAivN * sizeof(DataTypeIn)),
-                                              static_cast<uint32_t>((strideN - curAivN) * sizeof(DataTypeIn)),
-                                              static_cast<uint32_t>(dstGapBlocks), 0};
+            static_cast<uint32_t>(curAivN * sizeof(DataTypeIn)),
+            static_cast<uint32_t>((strideN - curAivN) * sizeof(DataTypeIn)), static_cast<uint32_t>(dstGapBlocks), 0};
         AscendC::DataCopyPadExtParams<DataTypeIn> padParams{false, 0, 0, 0};
         AscendC::DataCopyPad(inputLocal_, inputGlobal_[offset], copyParams, padParams);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(ZERO_FLAG);
@@ -99,8 +106,7 @@ public:
         AscendC::PipeBarrier<PIPE_V>();
     }
 
-    __host_aicore__ static Params InitParams(Arguments const& args, GM_ADDR /* workspaceGm */)
-    {
+    __host_aicore__ static Params InitParams(Arguments const &args, GM_ADDR /* workspaceGm */) {
         return {args.inputGmAddr};
     }
 };

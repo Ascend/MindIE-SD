@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -89,7 +101,7 @@ struct MatMulV3BatchInfo {
 };
 
 struct MatMulV3Args {
-    const char* opName = nullptr;
+    const char *opName = nullptr;
     bool isATrans = false;
     bool isBTrans = false;
     bool isHf32 = false;
@@ -119,13 +131,13 @@ struct MatMulV3Args {
     bool preferL0cMSplitDB2 = false; // FFN swiglu 单 matmul：沿 M 拆半（保持 baseN）恢复 dbL0C=2，不损失 mmad N 宽度
     bool preferNoMSplit = false; // FFN down matmul：不沿 M 拆块（baseM=ceil(M,16)），避免 B 权重全量重复搬运
     bool preferUbDB2 = false; // FFN up 融合相：tile 超出单 UB 时沿 N 拆半压入半 UB，恢复 ubDB=2
-                             // （AIV epilogue 与下一 tile 的 L0C→UB fixpipe 乒乓；沿 N 拆半使重复搬运
-                             //  落在更小的 A 矩阵上，B 权重（K×N，通常更大）的 mCnt 重复不变）
+        // （AIV epilogue 与下一 tile 的 L0C→UB fixpipe 乒乓；沿 N 拆半使重复搬运
+        //  落在更小的 A 矩阵上，B 权重（K×N，通常更大）的 mCnt 重复不变）
     // FFN swiglu 单 matmul（N=2H，B 装载交错 gate/up）：
     // epilogue 半宽输出行须 32B 对齐（bf16 outWidth=baseN/2 个元素），故要求 baseN 为 32 的倍数；
     // 同时尾波只允许 M 方向拆分（N 拆分会产生非 32 对齐子 tile，破坏半 tile 配对）。
     bool swigluSingleNAlign32 = false;
-    MatMulV3BatchInfo* batchInfo = nullptr;
+    MatMulV3BatchInfo *batchInfo = nullptr;
 };
 
 struct MatMulV3TailInfo {
@@ -186,7 +198,7 @@ struct MatMulV3RunInfo {
     uint64_t mBaseTailSplitCnt = 1UL;
     uint64_t nBaseTailSplitCnt = 1UL;
     double defaultBalance = 0.0; // 默认负载均衡率
-    double redundantData = 0.0;  // 默认重复搬运量
+    double redundantData = 0.0; // 默认重复搬运量
     uint64_t totalDataAmount = 1UL;
     uint64_t mergeBatchAL1 = 1UL;
     uint64_t mergeBatchBL1 = 1UL;

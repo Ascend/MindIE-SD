@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -36,9 +48,8 @@ constexpr float REQ_SQRT2 = 0.70710678;
 constexpr float SCALAR_HALF = 0.5;
 constexpr uint16_t ZERO_FLAG = 0;
 
-template <typename DataTypeOut_, typename DataTypeIn_, GeluApproxiMate approxiMate>
-class FusionGelu {
-public:
+template <typename DataTypeOut_, typename DataTypeIn_, GeluApproxiMate approxiMate> class FusionGelu {
+  public:
     using DataTypeOut = DataTypeOut_;
     using DataTypeIn = DataTypeIn_;
     // ERF 且输出为窄类型（bf16/fp16）时走 RegBase：寄存器内激活+Cast，免 UB 中转/逐指令 barrier
@@ -60,14 +71,12 @@ public:
     AscendC::LocalTensor<DataTypeIn> inputLocal_;
 
     template <class LocalTensor>
-    __aicore__ inline void Init(Params const& params, LocalTensor ubTensor, int64_t ubCalcM, int64_t ubCalcN,
-                                int64_t& ubOffset, int64_t& stageSize)
-    {
+    __aicore__ inline void Init(Params const &params, LocalTensor ubTensor, int64_t ubCalcM, int64_t ubCalcN,
+        int64_t &ubOffset, int64_t &stageSize) {
         static constexpr int64_t stageNum = (approxiMate == GeluApproxiMate::ERF) ? 2 : 1;
         int64_t lastUBSize = AscendC::TOTAL_UB_SIZE - ubOffset * sizeof(DataTypeIn);
-        ASCENDC_ASSERT((lastUBSize > ubCalcN * sizeof(DataTypeIn)), {
-            KERNEL_LOG(KERNEL_ERROR, , "ub size limit %ld, %ld!", lastUBSize, ubCalcN * sizeof(DataTypeIn));
-        });
+        ASCENDC_ASSERT((lastUBSize > ubCalcN * sizeof(DataTypeIn)),
+            { KERNEL_LOG(KERNEL_ERROR, , "ub size limit %ld, %ld!", lastUBSize, ubCalcN * sizeof(DataTypeIn)); });
         stageSize_ = AscendC::Std::min(
             static_cast<int64_t>(lastUBSize / stageNum / sizeof(DataTypeIn) / ubCalcN * ubCalcN), ubCalcM * ubCalcN);
         inputLocal_ = ubTensor[ubOffset];
@@ -75,10 +84,9 @@ public:
         stageSize = stageSize_;
     }
 
-    __aicore__ inline void operator()(const AscendC::LocalTensor<DataTypeIn>& srcLocal,
-                                      AscendC::LocalTensor<DataTypeIn>& outputLocal, int64_t offset, int64_t curAivM,
-                                      int64_t curAivN, int64_t strideN, int64_t stageSize)
-    {
+    __aicore__ inline void operator()(const AscendC::LocalTensor<DataTypeIn> &srcLocal,
+        AscendC::LocalTensor<DataTypeIn> &outputLocal, int64_t offset, int64_t curAivM, int64_t curAivN,
+        int64_t strideN, int64_t stageSize) {
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(ZERO_FLAG);
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(ZERO_FLAG);
         if constexpr (kRegBaseAct && !AscendC::IsSameType<DataTypeOut, DataTypeIn>::value) {
@@ -87,8 +95,7 @@ public:
             // （AIC 置位于 PIPE_FIX、AIV 等待于 PIPE_V，标准跨核同步模式），
             // 不插逐指令 PipeBarrier。outputLocal 由 epilogue 传 cLocal_[stageOffset] 原位视图。
             auto dstView = outputLocal.template ReinterpretCast<DataTypeOut>();
-            RegBaseAct::RegGeluErfB16<DataTypeOut>(
-                (__ubuf__ DataTypeOut *)dstView.GetPhyAddr(),
+            RegBaseAct::RegGeluErfB16<DataTypeOut>((__ubuf__ DataTypeOut *)dstView.GetPhyAddr(),
                 (__ubuf__ DataTypeIn *)srcLocal.GetPhyAddr(), static_cast<uint32_t>(stageSize));
         } else if constexpr (approxiMate == GeluApproxiMate::ERF) {
             AscendC::Muls(inputLocal_, srcLocal, REQ_SQRT2, stageSize);

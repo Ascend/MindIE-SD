@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -21,16 +33,16 @@
 namespace Cmct {
 namespace Gemm {
 /* block schedule policies */
-struct KernelNaivePipeline {};     // Basic pipelining without caching or optimization
-struct KernelMultiBlock {};        // Multi-block pipelined data transfer
+struct KernelNaivePipeline {}; // Basic pipelining without caching or optimization
+struct KernelMultiBlock {}; // Multi-block pipelined data transfer
 struct KernelMultiBlockOnKAxis {}; // Multi-tile pipelined transfer with K-axis caching
-struct KernelMmadPerBaseK {};      // Perform matrix multiplication with baseK granularity
-struct KernelL1Input {};           // L1 input pipeline
-struct KernelIterBatch {};         // Multi-tile pipelined transfer with batch caching
-struct KernelMergeBatch {};        // Multi-tile pipelined transfer with batch caching
-struct KernelMmadWithScale {};     // Multi-block with scale
+struct KernelMmadPerBaseK {}; // Perform matrix multiplication with baseK granularity
+struct KernelL1Input {}; // L1 input pipeline
+struct KernelIterBatch {}; // Multi-tile pipelined transfer with batch caching
+struct KernelMergeBatch {}; // Multi-tile pipelined transfer with batch caching
+struct KernelMmadWithScale {}; // Multi-block with scale
 struct KernelMultiBlockStreamK {}; // Multi-tile transfer with K-axis splitting and caching
-struct KernelBatchMatMulToMul {};  // BatchMatmul to mul
+struct KernelBatchMatMulToMul {}; // BatchMatmul to mul
 struct KernelMixWithWeightPrologue {};
 struct KernelMatMulToMul {};
 struct KernelFlatQuant {};
@@ -44,8 +56,7 @@ enum class MatMulL0C2Out : std::uint8_t { ON_THE_FLY = 0, ND_FIXPIPE_1_1 = 1, ND
  * @brief Matrix multiplication multi-block structure, performing accumulation operations on UB
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MmadCAccOnUb {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MmadCAccOnUb {
     using ScheduleType = KernelMmadPerBaseK;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -56,8 +67,7 @@ struct MmadCAccOnUb {
  * @brief Define a template struct QuantMatmulMultiBlock for multi-block matrix multiplication policies
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct QuantMatmulMultiBlock {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct QuantMatmulMultiBlock {
     using ScheduleType = KernelMmadWithScale;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -70,8 +80,7 @@ struct QuantMatmulMultiBlock {
  * @brief Structure for a naive matrix multiplication pipeline with layout
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulNaivePipelineWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulNaivePipelineWithLayout {
     using ScheduleType = KernelNaivePipeline;
     using SingleShape = SingleCoreShape;
 
@@ -84,8 +93,7 @@ struct MatmulNaivePipelineWithLayout {
  * @brief Matrix multiplication with scaleA and scaleB
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>, uint64_t FULL_LOAD_MODE_ = 0>
-struct MatmulWithScale {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>, uint64_t FULL_LOAD_MODE_ = 0> struct MatmulWithScale {
     using ScheduleType = KernelMmadWithScale;
     using SingleShape = SingleCoreShape;
     constexpr static uint64_t fullLoadMode = FULL_LOAD_MODE_;
@@ -96,8 +104,7 @@ struct MatmulWithScale {
  * @brief Matrix multiplication multi-block layout structure, no bias, no quant
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulMultiBlockWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulMultiBlockWithLayout {
     using ScheduleType = KernelMultiBlock;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -110,8 +117,7 @@ struct MatmulMultiBlockWithLayout {
  * @brief Matrix multiplication multi-block layout structure, support bias, no quant
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulMultiBlockBiasWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulMultiBlockBiasWithLayout {
     using ScheduleType = KernelMultiBlock;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -124,8 +130,7 @@ struct MatmulMultiBlockBiasWithLayout {
  * @brief Matrix multiplication multi-block structure, no bias, no quant, implemented based on highlevel api
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulMultiBlock {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulMultiBlock {
     using ScheduleType = KernelMultiBlock;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -142,7 +147,7 @@ struct MatmulMultiBlock {
  * @param [in] INNER_PRECISE_: 0 = high-precision path. Default 1 keeps original precision.
  */
 template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>, uint64_t FULL_LOAD_MODE_ = 0,
-          uint64_t FUSED_OP_TYPE_ = 0, int8_t INNER_PRECISE_ = 1>
+    uint64_t FUSED_OP_TYPE_ = 0, int8_t INNER_PRECISE_ = 1>
 struct MatmulMultiBlockWithOutQue {
     using ScheduleType = KernelMultiBlockOnKAxis;
     using SingleShape = SingleCoreShape;
@@ -171,7 +176,7 @@ struct MatmulMultiBlockWithOutQue<SingleCoreShape, FULL_LOAD_MODE_, FUSED_OP_TYP
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
 template <MatMulL0C2Out FixpOpti = MatMulL0C2Out::ON_THE_FLY, uint64_t FUSED_OP_TYPE_ = 0,
-          class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
+    class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
 struct MatmulMultiBlockWithStreamK {
     using ScheduleType = KernelMultiBlockStreamK;
     using SingleShape = SingleCoreShape;
@@ -182,8 +187,7 @@ struct MatmulMultiBlockWithStreamK {
     constexpr static MatMulL0C2Out fixpOpti_ = FixpOpti;
 };
 
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct BatchMatmulToMul {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct BatchMatmulToMul {
     using ScheduleType = KernelBatchMatMulToMul;
     using SingleShape = SingleCoreShape;
 };
@@ -196,7 +200,7 @@ struct BatchMatmulToMul {
  * @param [in] FUSED_OPTYPE_: execute OP_TYPE_ADD, OP_TYPE_MUL, OP_TYPE_RELU after mmad , default is OP_TYPE_EMPTY
  */
 template <MatMulL0C2Out EnableSync = MatMulL0C2Out::ON_THE_FLY, class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>,
-          uint64_t FUSED_OPTYPE_ = 0>
+    uint64_t FUSED_OPTYPE_ = 0>
 struct MatmulIterBatch {
     using ScheduleType = KernelIterBatch;
     using SingleShape = SingleCoreShape;
@@ -216,15 +220,13 @@ struct MatmulMergeBatch {
     constexpr static bool enableMul = (FUSED_OPTYPE_ == OP_TYPE_MUL);
 };
 
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulFlatQuant {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulFlatQuant {
     using ScheduleType = KernelFlatQuant;
     using SingleShape = SingleCoreShape;
     constexpr static bool enableInputDataLenCheck = false;
 };
 
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulRotateQuant {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulRotateQuant {
     using ScheduleType = KernelRotateQuant;
     using SingleShape = SingleCoreShape;
     constexpr static bool enableInputDataLenCheck = false;
@@ -235,8 +237,7 @@ struct MatmulRotateQuant {
  * @brief Matrix multiplication multi-block structure, support bias, no quant, implemented based on highlevel api
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulMultiBlockBias {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulMultiBlockBias {
     using ScheduleType = KernelMultiBlock;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -249,8 +250,7 @@ struct MatmulMultiBlockBias {
  * @brief Matrix multiplication multi-block structure, with K-axis caching, no quant, implemented based on Layout
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulMultiBlockOnKAxisWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulMultiBlockOnKAxisWithLayout {
     using ScheduleType = KernelMultiBlockOnKAxis;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -262,8 +262,7 @@ struct MatmulMultiBlockOnKAxisWithLayout {
  * on Layout
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct SparseMatmulMultiBlockOnKAxisWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct SparseMatmulMultiBlockOnKAxisWithLayout {
     using ScheduleType = KernelMultiBlockOnKAxis;
     using SingleShape = SingleCoreShape;
 };
@@ -273,8 +272,7 @@ struct SparseMatmulMultiBlockOnKAxisWithLayout {
  * @brief Matrix multiplication L1 input structure, no bias, implemented based on highlevel api
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulL1Input {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulL1Input {
     using ScheduleType = KernelL1Input;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -287,8 +285,7 @@ struct MatmulL1Input {
  * @brief Matrix multiplication L1 input bias structure, implemented based on highlevel api
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulL1InputBias {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulL1InputBias {
     using ScheduleType = KernelL1Input;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -301,8 +298,7 @@ struct MatmulL1InputBias {
  * @brief Matrix multiplication L1 input structure, no bias, implemented based on layout
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulL1InputWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulL1InputWithLayout {
     using ScheduleType = KernelL1Input;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -315,8 +311,7 @@ struct MatmulL1InputWithLayout {
  * @brief Matrix multiplication L1 input bias structure, implemented based on layout
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulL1InputBiasWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulL1InputBiasWithLayout {
     using ScheduleType = KernelL1Input;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -329,8 +324,7 @@ struct MatmulL1InputBiasWithLayout {
  * @brief Matrix multiplication L0C output structure, implemented based on layout
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulL0COutputWithLayout {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulL0COutputWithLayout {
     using ScheduleType = KernelMultiBlock;
     using SingleShape = SingleCoreShape;
     constexpr static bool ENABLE_INTRINSICS_CHECK = false;
@@ -344,8 +338,7 @@ struct UbAntiquantWithScSc {
     using ArchTag = Cmct::Gemm::Arch::DAV3510;
 };
 
-template <uint64_t AivNum>
-struct MmadAPrefetchBAntiquantScmc {
+template <uint64_t AivNum> struct MmadAPrefetchBAntiquantScmc {
     constexpr static uint64_t AIV_NUM = AivNum;
 };
 
@@ -354,8 +347,7 @@ struct MmadAPrefetchBAntiquantScmc {
  * @brief Matrix multiplication policy for converting a matmul operation to vector (when M=1 or N=1)
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulToMul {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulToMul {
     using ScheduleType = KernelMatMulToMul;
     using SingleShape = SingleCoreShape;
 };
@@ -365,8 +357,7 @@ struct MatmulToMul {
  * @brief Matrix multiplication policy for converting a matmul operation to vector (when BTrans)
  * @param [in] SingleCoreShape: the shape of a single core, default is AscendC::Shape<_0, _0, _0, _0>
  */
-template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>>
-struct MatmulToVector {
+template <class SingleCoreShape = AscendC::Shape<_0, _0, _0, _0>> struct MatmulToVector {
     using ScheduleType = KernelMatmulToVector;
     using SingleShape = SingleCoreShape;
 };

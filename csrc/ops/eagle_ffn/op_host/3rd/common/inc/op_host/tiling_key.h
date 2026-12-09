@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /*!
@@ -20,15 +32,10 @@
 namespace Ops {
 namespace Transformer {
 namespace OpTiling {
-constexpr uint64_t RecursiveSum()
-{
-    return 0;
-}
+constexpr uint64_t RecursiveSum() { return 0; }
 
 constexpr uint64_t kBase = 10; // 10进制进位基数
-template <typename T, typename... Args>
-constexpr uint64_t RecursiveSum(T templateId, Args... templateIds)
-{
+template <typename T, typename... Args> constexpr uint64_t RecursiveSum(T templateId, Args... templateIds) {
     return static_cast<uint64_t>(templateId) + kBase * RecursiveSum(templateIds...);
 }
 
@@ -47,18 +54,16 @@ constexpr uint64_t RecursiveSum(T templateId, Args... templateIds)
 //                                     SupportedDtype::FLOAT32, InputLayout::BSH, SparseCapability::SUPPORT_ALL)
 
 constexpr uint64_t TILINGKEYOFFSET = uint64_t(10000000000000000000UL); // 10^19
-template <typename... Args>
-constexpr uint64_t GET_TILINGKEY(Args... templateIds)
-{
+template <typename... Args> constexpr uint64_t GET_TILINGKEY(Args... templateIds) {
     return TILINGKEYOFFSET + RecursiveSum(templateIds...);
 }
 
 // usage: get tilingKey from inputted types
 //     uint64_t tilingKey = TILINGKEY(S2, S1, N2, FLOAT32, BSND, ALL)
 
-#define TILINGKEY(ub2, ub1, block, dtype, layout, sparse)                                                              \
-    (GET_TILINGKEY(AxisEnum::ub2, AxisEnum::ub1, AxisEnum::block, DtypeEnum::dtype, LayoutEnum::layout,                \
-                   SparseEnum::sparse))
+#define TILINGKEY(ub2, ub1, block, dtype, layout, sparse) \
+    (GET_TILINGKEY( \
+        AxisEnum::ub2, AxisEnum::ub1, AxisEnum::block, DtypeEnum::dtype, LayoutEnum::layout, SparseEnum::sparse))
 
 } // namespace OpTiling
 } // namespace Transformer

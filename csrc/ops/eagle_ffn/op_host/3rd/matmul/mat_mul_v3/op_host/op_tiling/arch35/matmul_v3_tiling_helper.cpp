@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -26,13 +38,12 @@ using namespace optiling;
 using namespace optiling::matmul_v3_advanced;
 using StrideIndexPairs = std::vector<std::pair<int64_t, std::pair<int64_t, int64_t>>>;
 
-int64_t StrToIntWithDefault(const std::string& str, int64_t defaultValue)
-{
+int64_t StrToIntWithDefault(const std::string &str, int64_t defaultValue) {
     if (str.empty()) {
         return defaultValue;
     }
-    const char* s = str.c_str();
-    char* endPtr = nullptr;
+    const char *s = str.c_str();
+    char *endPtr = nullptr;
     errno = 0;
     long long parsed = std::strtoll(s, &endPtr, 10);
     if (errno != 0 || endPtr == s || *endPtr != '\0' || parsed < 0) {
@@ -42,8 +53,7 @@ int64_t StrToIntWithDefault(const std::string& str, int64_t defaultValue)
 }
 
 // ------------------------------ CalL1Tiling -------------------------------------------//
-void CalL1TilingDefault(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args, MatMulV3RunInfo& runInfo)
-{
+void CalL1TilingDefault(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, MatMulV3RunInfo &runInfo) {
     bool isKInner = !args.isATrans || args.isBTrans;
     uint64_t totalL1Size = compileInfo.l1Size - (args.hasBias ? runInfo.baseN * DB_SIZE * DATA_SIZE_FP32 : 0UL);
     totalL1Size -= args.hasScale ? runInfo.baseN * sizeof(uint64_t) : 0UL;
@@ -62,8 +72,8 @@ void CalL1TilingDefault(const MatmulV3CompileInfo& compileInfo, const MatMulV3Ar
         }
         bool condNoRes = resKL1 == 0;
         bool condKAlign256B = curKL1 % (BASIC_BLOCK_K_256_BYTE / args.aDtypeSize) == 0;
-        bool condKAlign = resKL1 % kAlignUnit != 0 &&
-                          (condKAlign256B || (!condKAlign256B && singleMteSize < L1_SINGLE_SIZE_LIMIT));
+        bool condKAlign =
+            resKL1 % kAlignUnit != 0 && (condKAlign256B || (!condKAlign256B && singleMteSize < L1_SINGLE_SIZE_LIMIT));
         bool condMteSize = resKL1 % kAlignUnit == 0 && curKL1 % kAlignUnit == 0 && singleMteSize < L1_SINGLE_SIZE_LIMIT;
         if (condNoRes || condKAlign || condMteSize) {
             resKL1 = curKL1;
@@ -79,8 +89,7 @@ void CalL1TilingDefault(const MatmulV3CompileInfo& compileInfo, const MatMulV3Ar
     return;
 }
 
-void CalL1Tiling310P(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args, MatMulV3RunInfo& runInfo)
-{
+void CalL1Tiling310P(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, MatMulV3RunInfo &runInfo) {
     runInfo.stepM = 1UL;
     runInfo.stepN = 1UL;
     runInfo.depthA1 = 16UL; // 16 is full use l1 space
@@ -115,15 +124,14 @@ void CalL1Tiling310P(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args&
     return;
 }
 
-using CalL1TilingFunc = void (*)(const MatmulV3CompileInfo&, const MatMulV3Args&, MatMulV3RunInfo&);
+using CalL1TilingFunc = void (*)(const MatmulV3CompileInfo &, const MatMulV3Args &, MatMulV3RunInfo &);
 
 const static std::map<NpuArch, CalL1TilingFunc> CalL1TilingFuncMap = {
     {NpuArch::DAV_2002, CalL1Tiling310P},
 };
 
 // ------------------------------ ResetBase -------------------------------------------//
-void ResetBaseDefault(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args, MatMulV3RunInfo& runInfo)
-{
+void ResetBaseDefault(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, MatMulV3RunInfo &runInfo) {
     runInfo.usedCoreNum = compileInfo.aicNum;
     runInfo.baseM = BASIC_BLOCK_SIZE_128;
     runInfo.baseN = BASIC_BLOCK_SIZE_256; // 256 is better base
@@ -141,29 +149,26 @@ void ResetBaseDefault(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args
     runInfo.tailInfo.nTailMain = INIT_SPLIT_VALUE;
 }
 
-void ResetBaseDav3510(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args, MatMulV3RunInfo& runInfo)
-{
+void ResetBaseDav3510(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, MatMulV3RunInfo &runInfo) {
     ResetBaseDefault(compileInfo, args, runInfo);
     runInfo.baseM = BASIC_BLOCK_SIZE_256;
     runInfo.singleCoreM = runInfo.baseM;
 }
 
-using ResetBaseFunc = void (*)(const MatmulV3CompileInfo&, const MatMulV3Args&, MatMulV3RunInfo&);
+using ResetBaseFunc = void (*)(const MatmulV3CompileInfo &, const MatMulV3Args &, MatMulV3RunInfo &);
 
 const static std::map<NpuArch, ResetBaseFunc> ResetBaseFuncMap = {
     {NpuArch::DAV_3510, ResetBaseDav3510},
 };
 
 // ------------------------------ GetL0C2Out -------------------------------------------//
-MatMulV3L0C2Out GetL0C2OutDefault(const MatmulV3CompileInfo& /* compileInfo */, const MatMulV3Args& /* args */,
-                                  const MatMulV3RunInfo& /* runInfo */)
-{
+MatMulV3L0C2Out GetL0C2OutDefault(const MatmulV3CompileInfo & /* compileInfo */, const MatMulV3Args & /* args */,
+    const MatMulV3RunInfo & /* runInfo */) {
     return MatMulV3L0C2Out::ON_THE_FLY;
 }
 
-MatMulV3L0C2Out GetL0C2OutDav3510(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args,
-                                  const MatMulV3RunInfo& runInfo)
-{
+MatMulV3L0C2Out GetL0C2OutDav3510(
+    const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, const MatMulV3RunInfo &runInfo) {
     bool isValidMKN = args.kValue <= BASIC_BLOCK_SIZE_256 && args.mValue >= BASIC_BLOCK_SIZE_256;
     uint64_t mCnt = MathUtil::CeilDivision(args.mValue, runInfo.singleCoreM);
     uint64_t nCnt = MathUtil::CeilDivision(args.nValue, runInfo.singleCoreN);
@@ -182,15 +187,14 @@ MatMulV3L0C2Out GetL0C2OutDav3510(const MatmulV3CompileInfo& compileInfo, const 
     return MatMulV3L0C2Out::ND_FIXPIPE_1_2;
 }
 
-using GetL0C2OutFunc = MatMulV3L0C2Out (*)(const MatmulV3CompileInfo&, const MatMulV3Args&, const MatMulV3RunInfo&);
+using GetL0C2OutFunc = MatMulV3L0C2Out (*)(const MatmulV3CompileInfo &, const MatMulV3Args &, const MatMulV3RunInfo &);
 
 const static std::map<NpuArch, GetL0C2OutFunc> GetL0C2OutFuncMap = {
     {NpuArch::DAV_3510, GetL0C2OutDav3510},
 };
 
-uint64_t GetMaxBaseWithLimit(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args,
-                             uint64_t baseMNBufferLimit, uint64_t baseAlignUnit, bool isRightMatrix, bool isMemoryBound)
-{
+uint64_t GetMaxBaseWithLimit(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args,
+    uint64_t baseMNBufferLimit, uint64_t baseAlignUnit, bool isRightMatrix, bool isMemoryBound) {
     uint64_t shapeValue = isRightMatrix ? args.nValue : args.mValue;
     // baseK限制，cube bound场景需要掩盖fixp，约束baseK至少128B，其他场景不做约束
     uint64_t kAlignValue = ops::CeilAlign(args.kValue, BASIC_BLOCK_SIZE_16);
@@ -204,13 +208,12 @@ uint64_t GetMaxBaseWithLimit(const MatmulV3CompileInfo& compileInfo, const MatMu
         maxBaseBlock = std::min(maxBaseBlock, compileInfo.btSize / DB_SIZE / DATA_SIZE_FP32);
     }
     // K内轴时，要求kL1至少256B对齐,目前batchmatmul固定内轴512B对齐
-    uint64_t kAlignUnit = !args.isATrans || args.isBTrans ?
-                              (isMemoryBound && args.batchInfo == nullptr ? BASIC_BLOCK_K_256_BYTE :
-                                                                            BASIC_BLOCK_K_512_BYTE) /
-                                  args.aDtypeSize :
-                              BASIC_BLOCK_SIZE_16;
-    uint64_t maxBaseMNWithKInner = compileInfo.l1Size /
-                                   (NUM_TWO * DB_SIZE * args.aDtypeSize * std::min(kAlignUnit, kAlignValue));
+    uint64_t kAlignUnit = !args.isATrans || args.isBTrans
+        ? (isMemoryBound && args.batchInfo == nullptr ? BASIC_BLOCK_K_256_BYTE : BASIC_BLOCK_K_512_BYTE) /
+            args.aDtypeSize
+        : BASIC_BLOCK_SIZE_16;
+    uint64_t maxBaseMNWithKInner =
+        compileInfo.l1Size / (NUM_TWO * DB_SIZE * args.aDtypeSize * std::min(kAlignUnit, kAlignValue));
     maxBaseBlock = std::min(maxBaseBlock, maxBaseMNWithKInner);
     // 输入shape约束
     maxBaseBlock = std::min(ops::CeilAlign(shapeValue, baseAlignUnit), ops::FloorAlign(maxBaseBlock, baseAlignUnit));
@@ -220,12 +223,11 @@ uint64_t GetMaxBaseWithLimit(const MatmulV3CompileInfo& compileInfo, const MatMu
     return maxBaseBlock;
 }
 
-static double GetBalanceRateWithTail(const MatMulV3Args& args, uint64_t usedCoreNum, uint64_t baseM, uint64_t baseN)
-{
+static double GetBalanceRateWithTail(const MatMulV3Args &args, uint64_t usedCoreNum, uint64_t baseM, uint64_t baseN) {
     // 考虑尾轮优化负载均衡率，仅针对cubebound场景生效
     uint64_t batch = args.batchInfo == nullptr ? 1 : args.batchInfo->batchA;
-    uint64_t totalRound = batch * MathUtil::CeilDivision(args.mValue, baseM) *
-                          MathUtil::CeilDivision(args.nValue, baseN);
+    uint64_t totalRound =
+        batch * MathUtil::CeilDivision(args.mValue, baseM) * MathUtil::CeilDivision(args.nValue, baseN);
     uint64_t mainRound = MathUtil::CeilDivision(totalRound, usedCoreNum) - 1;
     uint64_t totalTailSplit = ops::FloorDiv(usedCoreNum, (totalRound - usedCoreNum * mainRound));
     if (args.mValue <= BASIC_BLOCK_SIZE_16) {
@@ -237,7 +239,7 @@ static double GetBalanceRateWithTail(const MatMulV3Args& args, uint64_t usedCore
     if (mainRound == 0 || ops::FloorDiv(baseM * baseN, totalTailSplit) < MIN_TATL_BLOCK_SIZE ||
         args.batchInfo != nullptr) {
         return (static_cast<double>(batch) * args.mValue * args.nValue / usedCoreNum) /
-               ((mainRound + 1) * baseM * baseN);
+            ((mainRound + 1) * baseM * baseN);
     }
     uint64_t tailSplitSqrt = static_cast<uint64_t>(std::sqrt(totalTailSplit));
     uint64_t offset = ops::FloorDiv(totalTailSplit - tailSplitSqrt * tailSplitSqrt, tailSplitSqrt) + 1;
@@ -245,8 +247,7 @@ static double GetBalanceRateWithTail(const MatMulV3Args& args, uint64_t usedCore
     return (static_cast<double>(args.mValue) * args.nValue / usedCoreNum) / ((mainRound + tailRound) * baseM * baseN);
 }
 
-static void GetBaseK(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args, MatMulV3RunInfo& runInfo)
-{
+static void GetBaseK(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, MatMulV3RunInfo &runInfo) {
     uint64_t kValueAlign = ops::CeilAlign(static_cast<uint64_t>(args.kValue), BASIC_BLOCK_SIZE_16);
     uint64_t maxBaseK = compileInfo.l0ASize / DB_SIZE / args.aDtypeSize / std::max(runInfo.baseM, runInfo.baseN);
     if (kValueAlign <= maxBaseK) {
@@ -273,35 +274,31 @@ static void GetBaseK(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args&
 
 namespace optiling {
 namespace matmul_v3_advanced {
-void MatMulV3TilingHelper::ResetBase(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args,
-                                     MatMulV3RunInfo& runInfo)
-{
-    auto iter = (ResetBaseFuncMap.find(compileInfo.npuArch) == ResetBaseFuncMap.end()) ?
-                    ResetBaseDefault :
-                    ResetBaseFuncMap.at(compileInfo.npuArch);
+void MatMulV3TilingHelper::ResetBase(
+    const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, MatMulV3RunInfo &runInfo) {
+    auto iter = (ResetBaseFuncMap.find(compileInfo.npuArch) == ResetBaseFuncMap.end())
+        ? ResetBaseDefault
+        : ResetBaseFuncMap.at(compileInfo.npuArch);
     iter(compileInfo, args, runInfo);
 }
 
-void MatMulV3TilingHelper::CalL1Tiling(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args,
-                                       MatMulV3RunInfo& runInfo)
-{
-    auto iter = (CalL1TilingFuncMap.find(compileInfo.npuArch) == CalL1TilingFuncMap.end()) ?
-                    CalL1TilingDefault :
-                    CalL1TilingFuncMap.at(compileInfo.npuArch);
+void MatMulV3TilingHelper::CalL1Tiling(
+    const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, MatMulV3RunInfo &runInfo) {
+    auto iter = (CalL1TilingFuncMap.find(compileInfo.npuArch) == CalL1TilingFuncMap.end())
+        ? CalL1TilingDefault
+        : CalL1TilingFuncMap.at(compileInfo.npuArch);
     iter(compileInfo, args, runInfo);
 }
 
-MatMulV3L0C2Out MatMulV3TilingHelper::GetL0C2Out(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args,
-                                                 const MatMulV3RunInfo& runInfo)
-{
-    auto iter = (GetL0C2OutFuncMap.find(compileInfo.npuArch) == GetL0C2OutFuncMap.end()) ?
-                    GetL0C2OutDefault :
-                    GetL0C2OutFuncMap.at(compileInfo.npuArch);
+MatMulV3L0C2Out MatMulV3TilingHelper::GetL0C2Out(
+    const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args, const MatMulV3RunInfo &runInfo) {
+    auto iter = (GetL0C2OutFuncMap.find(compileInfo.npuArch) == GetL0C2OutFuncMap.end())
+        ? GetL0C2OutDefault
+        : GetL0C2OutFuncMap.at(compileInfo.npuArch);
     return iter(compileInfo, args, runInfo);
 }
 
-bool MatMulV3TilingHelper::IsSelfNonContiguous(const gert::TilingContext* context)
-{
+bool MatMulV3TilingHelper::IsSelfNonContiguous(const gert::TilingContext *context) {
     auto selfShape = context->GetInputShape(0)->GetOriginShape();
     auto mat2Shape = context->GetInputShape(1)->GetOriginShape();
     auto selfStorageShape = context->GetInputShape(0)->GetStorageShape();
@@ -309,11 +306,10 @@ bool MatMulV3TilingHelper::IsSelfNonContiguous(const gert::TilingContext* contex
     size_t mat2DimNum = mat2Shape.GetDimNum();
     // createView with TensorV2 & storageShape 1d ->  non contiguous
     return (context->InputIsView(0) && selfStorageShape.GetDimNum() == NUM_ONE && selfDimNum == NUM_THREE &&
-            mat2DimNum == NUM_TWO);
+        mat2DimNum == NUM_TWO);
 }
 
-bool MatMulV3TilingHelper::IsTransposeNonContiguous(const gert::TilingContext* context, uint64_t idx)
-{
+bool MatMulV3TilingHelper::IsTransposeNonContiguous(const gert::TilingContext *context, uint64_t idx) {
     // 获得stride 然后根据stride判断
     auto viewShape = context->GetInputShape(idx)->GetOriginShape();
     auto viewStride = context->GetInputStride(idx);
@@ -351,8 +347,7 @@ bool MatMulV3TilingHelper::IsTransposeNonContiguous(const gert::TilingContext* c
     return indices == transposeIndexs;
 }
 
-bool MatMulV3TilingHelper::IsContiguousStride(StrideIndexPairs& strideIndexPairs)
-{
+bool MatMulV3TilingHelper::IsContiguousStride(StrideIndexPairs &strideIndexPairs) {
     int64_t expectStride = 1;
     for (auto it = strideIndexPairs.rbegin(); it != strideIndexPairs.rend(); it++) {
         if (it->first != expectStride) {
@@ -363,11 +358,10 @@ bool MatMulV3TilingHelper::IsContiguousStride(StrideIndexPairs& strideIndexPairs
     return true;
 }
 
-void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args,
-                                             MatMulV3RunInfo& runInfo, const gert::TilingContext* context)
-{
+void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args,
+    MatMulV3RunInfo &runInfo, const gert::TilingContext *context) {
     // 获取规格，计算相关性能指标
-    fe::PlatFormInfos* platformInfo = context->GetPlatformInfo();
+    fe::PlatFormInfos *platformInfo = context->GetPlatformInfo();
     if (platformInfo == nullptr) {
         OP_LOGE(context->GetNodeName(), "platformInfo is null");
         return;
@@ -385,9 +379,9 @@ void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileI
     double computePower = singleCoreComputePower * compileInfo.aicNum;
 
     // 切K场景，要求输出size同时小于L0C和UB
-    uint64_t baseMNBufferLimit = runInfo.usedCoreNum == compileInfo.aicNum ?
-                                     compileInfo.l0CSize :
-                                     std::min(compileInfo.l0CSize, compileInfo.ubSize);
+    uint64_t baseMNBufferLimit = runInfo.usedCoreNum == compileInfo.aicNum
+        ? compileInfo.l0CSize
+        : std::min(compileInfo.l0CSize, compileInfo.ubSize);
     if (args.preferL0cDB2) {
         // swiglu 单 matmul 融合：AIV epilogue 需要 L0C 乒乓（dbL0C=2）才能与 mmad 重叠，
         // 限制 baseM*baseN*4*2 <= l0CSize，即 tile 最多占半个 L0C。
@@ -395,17 +389,16 @@ void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileI
     }
 
     uint64_t batchNum = args.batchInfo == nullptr ? 1 : args.batchInfo->batchA;
-    double l2CacheUsage = std::max(
-        static_cast<double>(batchNum * (args.mValue + args.nValue) * args.kValue * args.aDtypeSize) /
-            compileInfo.l2Size,
-        1.0);
-    runInfo.cubeBoundEdge = (l2BW / computePower) + l2CacheUsage * (1 - l2BW / hbmBW) * cmr -
-                            (1 + l2BW / hbmBW) / args.kValue;
+    double l2CacheUsage =
+        std::max(static_cast<double>(batchNum * (args.mValue + args.nValue) * args.kValue * args.aDtypeSize) /
+                compileInfo.l2Size,
+            1.0);
+    runInfo.cubeBoundEdge =
+        (l2BW / computePower) + l2CacheUsage * (1 - l2BW / hbmBW) * cmr - (1 + l2BW / hbmBW) / args.kValue;
     uint64_t baseMBest = std::min(ops::CeilAlign(args.mValue, BASIC_BLOCK_SIZE_16), BASIC_BLOCK_SIZE_256);
-    uint64_t baseNBest = std::max(
-        BASIC_BLOCK_SIZE_16,
+    uint64_t baseNBest = std::max(BASIC_BLOCK_SIZE_16,
         std::min(ops::CeilAlign(args.nValue, BASIC_BLOCK_SIZE_16),
-                 ops::FloorAlign(baseMNBufferLimit / DATA_SIZE_FP32 / baseMBest, BASIC_BLOCK_SIZE_16)));
+            ops::FloorAlign(baseMNBufferLimit / DATA_SIZE_FP32 / baseMBest, BASIC_BLOCK_SIZE_16)));
     double cubeBoundParamBest = (1.0 / baseMBest) + (1.0 / baseNBest);
     bool isMemoryBound = cubeBoundParamBest > runInfo.cubeBoundEdge;
     uint64_t innerAlignUnit = isMemoryBound ? BASIC_BLOCK_SIZE_128 : BASIC_BLOCK_SIZE_64;
@@ -413,9 +406,9 @@ void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileI
     // fixpipe bound场景下，要求baseN是256B对齐，发挥搬出带宽
     double fixpBoundEdge = (args.mValue * args.nValue * hbmBW) / ((args.mValue + args.nValue) * l2BW);
     uint64_t baseMAlignUnit = args.isATrans ? innerAlignUnit / args.aDtypeSize : BASIC_BLOCK_SIZE_16;
-    uint64_t baseNAlignUnit = (static_cast<double>(args.kValue) < fixpBoundEdge) ?
-                                  (BASIC_BLOCK_K_256_BYTE / args.bDtypeSize) :
-                                  (args.isBTrans ? BASIC_BLOCK_SIZE_16 : innerAlignUnit / args.bDtypeSize);
+    uint64_t baseNAlignUnit = (static_cast<double>(args.kValue) < fixpBoundEdge)
+        ? (BASIC_BLOCK_K_256_BYTE / args.bDtypeSize)
+        : (args.isBTrans ? BASIC_BLOCK_SIZE_16 : innerAlignUnit / args.bDtypeSize);
     if (args.swigluSingleNAlign32) {
         // swiglu 单 matmul：epilogue 半宽输出（baseN/2 个 bf16 = baseN 字节）要求 32B 对齐，
         // 因此 baseN 必须为 32 的倍数。在搜索包络内收口（初值/上界/候选步长全部走 32 对齐），
@@ -428,8 +421,7 @@ void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileI
     uint64_t maxBaseN = GetMaxBaseWithLimit(compileInfo, args, baseMNBufferLimit, baseNAlignUnit, true, isMemoryBound);
 
     runInfo.baseM = std::max(BASIC_BLOCK_SIZE_16, std::min(maxBaseM, BASIC_BLOCK_SIZE_256));
-    runInfo.baseN = std::max(
-        BASIC_BLOCK_SIZE_16,
+    runInfo.baseN = std::max(BASIC_BLOCK_SIZE_16,
         std::min(maxBaseN, ops::FloorAlign(baseMNBufferLimit / DATA_SIZE_FP32 / runInfo.baseM, baseNAlignUnit)));
     runInfo.cubeBoundParam = (1.0 / runInfo.baseM) + (1.0 / runInfo.baseN);
     runInfo.cubeBoundEdge = runInfo.cubeBoundEdge * CUBE_BOUND_RATIO;
@@ -441,19 +433,19 @@ void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileI
             // 换取 B 权重只搬运一遍）。FFN down matmul 实验开关 FFN_DOWN_NOMSPLIT 使用。
             continue;
         }
-        uint64_t curMaxBaseN = std::min(maxBaseN,
-                                        ops::FloorAlign(baseMNBufferLimit / DATA_SIZE_FP32 / curBaseM, baseNAlignUnit));
+        uint64_t curMaxBaseN =
+            std::min(maxBaseN, ops::FloorAlign(baseMNBufferLimit / DATA_SIZE_FP32 / curBaseM, baseNAlignUnit));
         for (uint64_t curBaseN = curMaxBaseN; curBaseN >= 1 && curBaseN <= curMaxBaseN; curBaseN -= baseNAlignUnit) {
             double curCubeBoundParam = (1.0 / curBaseM) + (1.0 / curBaseN);
             double curBalanceRate = GetBalanceRateWithTail(args, runInfo.usedCoreNum, curBaseM, curBaseN);
             // 当前最优解满足负载均衡阈值时，本轮解集无法在计算访存拿到收益时过滤本轮解集
             bool skipCond = balanceRate >= balanceRateEdge && curCubeBoundParam > runInfo.cubeBoundParam &&
-                            curCubeBoundParam > runInfo.cubeBoundEdge && runInfo.cubeBoundEdge > 0;
+                curCubeBoundParam > runInfo.cubeBoundEdge && runInfo.cubeBoundEdge > 0;
             // FP32 cubeBound 场景且mCnt*nCnt大于核数时，baseM/baseN需大于64
             skipCond |= isFP32 && curCubeBoundParam < runInfo.cubeBoundEdge &&
-                        ((curBaseM < FP32_MIN_BASE_BLOCK || curBaseN < FP32_MIN_BASE_BLOCK) &&
-                         MathUtil::CeilDivision(args.mValue, curBaseM) * MathUtil::CeilDivision(args.nValue, curBaseN) >
-                             compileInfo.aicNum);
+                ((curBaseM < FP32_MIN_BASE_BLOCK || curBaseN < FP32_MIN_BASE_BLOCK) &&
+                    MathUtil::CeilDivision(args.mValue, curBaseM) * MathUtil::CeilDivision(args.nValue, curBaseN) >
+                        compileInfo.aicNum);
             if (skipCond) {
                 continue;
             }
@@ -461,9 +453,8 @@ void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileI
             bool cubeBoundCond = curCubeBoundParam <= runInfo.cubeBoundEdge && curBalanceRate > balanceRate;
             // 综合评选负载均衡和计算访存能力
             bool balanceCond = ((curCubeBoundParam / curBalanceRate) < (runInfo.cubeBoundParam / balanceRate)) ||
-                               ((std::abs(curCubeBoundParam / curBalanceRate - runInfo.cubeBoundParam / balanceRate) <
-                                 EPSILON) &&
-                                curBalanceRate > balanceRate);
+                ((std::abs(curCubeBoundParam / curBalanceRate - runInfo.cubeBoundParam / balanceRate) < EPSILON) &&
+                    curBalanceRate > balanceRate);
             bool updateCond = cubeBoundCond || balanceCond;
             if (updateCond) {
                 if (cubeBoundCond) {
@@ -499,30 +490,27 @@ void MatMulV3TilingHelper::GetRebalanceBlock(const MatmulV3CompileInfo& compileI
     runInfo.mixInfo.ubDB = runInfo.baseM * runInfo.baseN * DATA_SIZE_FP32 <= compileInfo.ubSize ? DB_SIZE : 1UL;
 }
 
-double MatMulV3TilingHelper::GetHbmBW(fe::PlatFormInfos* platformInfo)
-{
+double MatMulV3TilingHelper::GetHbmBW(fe::PlatFormInfos *platformInfo) {
     std::string coreCntStr = "32";
     std::string ddrRateStr = "31";
     platformInfo->GetPlatformRes("SoCInfo", "ai_core_cnt", coreCntStr);
     platformInfo->GetPlatformRes("AICoreMemoryRates", "ddr_rate", ddrRateStr);
     // 32:default coreCntStr; 31:default ddrRateStr;
     return GetCoreFreq(platformInfo) * StrToIntWithDefault(coreCntStr, 32) * StrToIntWithDefault(ddrRateStr, 31) /
-           KB_SIZE;
+        KB_SIZE;
 }
 
-double MatMulV3TilingHelper::GetL2BW(fe::PlatFormInfos* platformInfo)
-{
+double MatMulV3TilingHelper::GetL2BW(fe::PlatFormInfos *platformInfo) {
     std::string coreCntStr = "32";
     std::string l2RateStr = "100";
     platformInfo->GetPlatformRes("SoCInfo", "ai_core_cnt", coreCntStr);
     platformInfo->GetPlatformRes("AICoreMemoryRates", "l2_rate", l2RateStr);
     // 32:default coreCntStr; 100:default coreCntStr;
     return GetCoreFreq(platformInfo) * StrToIntWithDefault(coreCntStr, 32) * StrToIntWithDefault(l2RateStr, 100) /
-           KB_SIZE;
+        KB_SIZE;
 }
 
-double MatMulV3TilingHelper::GetCoreFreq(fe::PlatFormInfos* platformInfo)
-{
+double MatMulV3TilingHelper::GetCoreFreq(fe::PlatFormInfos *platformInfo) {
     std::string freqStr = "1650";
     platformInfo->GetPlatformRes("AICoreSpec", "cube_freq", freqStr);
     // 1650:default freqStr;

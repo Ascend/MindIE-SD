@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -23,13 +35,11 @@ using namespace optiling;
 using namespace optiling::matmul_v3_advanced;
 
 // ------------------------------ CheckStreamKDPSKTiling -------------------------------------------//
-bool CheckStreamKDPSKTilingDefault(const MatmulV3CompileInfo& /* compileInfo */, const MatMulV3Args& /* args */)
-{
+bool CheckStreamKDPSKTilingDefault(const MatmulV3CompileInfo & /* compileInfo */, const MatMulV3Args & /* args */) {
     return false;
 }
 
-bool CheckStreamKDPSKTilingDav3510(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args)
-{
+bool CheckStreamKDPSKTilingDav3510(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args) {
     constexpr uint64_t STREAM_K_MIN_K_THRESHOLD = 8192UL;
     // 如果k轴小于32*256/DtypeSize_ 或 mn轴不是256对齐,不走stream-k-dpsk
     if (args.mValue % BASIC_BLOCK_SIZE_256 != 0UL || args.nValue % BASIC_BLOCK_SIZE_256 != 0UL ||
@@ -42,23 +52,21 @@ bool CheckStreamKDPSKTilingDav3510(const MatmulV3CompileInfo& compileInfo, const
     uint64_t nCnt = MathUtil::CeilDivision(args.nValue, BASIC_BLOCK_SIZE_256);
     uint64_t totalMNCnt = mCnt * nCnt;
     return (totalMNCnt >= compileInfo.aicNum) && (totalMNCnt % compileInfo.aicNum != 0UL) &&
-           (totalMNCnt % compileInfo.aicNum <= compileInfo.aicNum / NUM_TWO);
+        (totalMNCnt % compileInfo.aicNum <= compileInfo.aicNum / NUM_TWO);
 }
 
-using CheckStreamKDPSKTilingFunc = bool (*)(const MatmulV3CompileInfo&, const MatMulV3Args&);
+using CheckStreamKDPSKTilingFunc = bool (*)(const MatmulV3CompileInfo &, const MatMulV3Args &);
 
 const static std::map<NpuArch, CheckStreamKDPSKTilingFunc> CheckStreamKDPSKTilingFuncMap = {
     {NpuArch::DAV_3510, CheckStreamKDPSKTilingDav3510},
 };
 
 // ------------------------------ CheckStreamKSKTiling -------------------------------------------//
-bool CheckStreamKSKTilingDefault(const MatmulV3CompileInfo& /* compileInfo */, const MatMulV3Args& /* args */)
-{
+bool CheckStreamKSKTilingDefault(const MatmulV3CompileInfo & /* compileInfo */, const MatMulV3Args & /* args */) {
     return false;
 }
 
-bool CheckStreamKSKTilingDav3510(const MatmulV3CompileInfo& compileInfo, const MatMulV3Args& args)
-{
+bool CheckStreamKSKTilingDav3510(const MatmulV3CompileInfo &compileInfo, const MatMulV3Args &args) {
     constexpr uint64_t STREAM_K_MIN_K_THRESHOLD = 8192UL;
     if (ops::CeilAlign(static_cast<uint64_t>(args.kValue), BASIC_BLOCK_SIZE_256) <
         std::max(STREAM_K_MIN_K_THRESHOLD, compileInfo.aicNum * BASIC_BLOCK_K_256_BYTE) / args.aDtypeSize) {
@@ -81,17 +89,16 @@ bool CheckStreamKSKTilingDav3510(const MatmulV3CompileInfo& compileInfo, const M
     return true;
 }
 
-using CheckStreamKSKTilingFunc = bool (*)(const MatmulV3CompileInfo&, const MatMulV3Args&);
+using CheckStreamKSKTilingFunc = bool (*)(const MatmulV3CompileInfo &, const MatMulV3Args &);
 
 const static std::map<NpuArch, CheckStreamKSKTilingFunc> CheckStreamKSKTilingFuncMap = {
     {NpuArch::DAV_3510, CheckStreamKSKTilingDav3510},
 };
 
 // ------------------------------ GetL0C2OutFlag -------------------------------------------//
-MatMulV3L0C2Out GetL0C2OutFlagDefault(const MatMulV3Args& /* args */) { return MatMulV3L0C2Out::ON_THE_FLY; }
+MatMulV3L0C2Out GetL0C2OutFlagDefault(const MatMulV3Args & /* args */) { return MatMulV3L0C2Out::ON_THE_FLY; }
 
-MatMulV3L0C2Out GetL0C2OutFlagDav3510(const MatMulV3Args& args)
-{
+MatMulV3L0C2Out GetL0C2OutFlagDav3510(const MatMulV3Args &args) {
     if (args.nValue > BASIC_BLOCK_SIZE_64 && args.nValue % BASIC_BLOCK_SIZE_16 != 0 && args.mValue > NUM_TWO &&
         args.mValue * args.nValue >= BASIC_BLOCK_SIZE_256) {
         return MatMulV3L0C2Out::ND_FIXPIPE_1_2;
@@ -99,7 +106,7 @@ MatMulV3L0C2Out GetL0C2OutFlagDav3510(const MatMulV3Args& args)
     return MatMulV3L0C2Out::ON_THE_FLY;
 }
 
-using GetL0C2OutFlagFunc = MatMulV3L0C2Out (*)(const MatMulV3Args&);
+using GetL0C2OutFlagFunc = MatMulV3L0C2Out (*)(const MatMulV3Args &);
 
 const static std::map<NpuArch, GetL0C2OutFlagFunc> GetL0C2OutFlagFuncMap = {
     {NpuArch::DAV_3510, GetL0C2OutFlagDav3510},
@@ -112,32 +119,28 @@ namespace matmul_v3_advanced {
 using namespace strategy;
 MM_REGISTER_TILING_TEMPLATE(MatMulV3, MatMulV3BasicStreamKTiling, DAV_3510, BASIC_STREAM_K);
 
-bool MatMulV3BasicStreamKTiling::CheckStreamKSKTiling() const
-{
-    auto iter = (CheckStreamKSKTilingFuncMap.find(compileInfo_.npuArch) == CheckStreamKSKTilingFuncMap.end()) ?
-                    CheckStreamKSKTilingDefault :
-                    CheckStreamKSKTilingFuncMap.at(compileInfo_.npuArch);
+bool MatMulV3BasicStreamKTiling::CheckStreamKSKTiling() const {
+    auto iter = (CheckStreamKSKTilingFuncMap.find(compileInfo_.npuArch) == CheckStreamKSKTilingFuncMap.end())
+        ? CheckStreamKSKTilingDefault
+        : CheckStreamKSKTilingFuncMap.at(compileInfo_.npuArch);
     return iter(compileInfo_, args_);
 }
 
-bool MatMulV3BasicStreamKTiling::CheckStreamKDPSKTiling() const
-{
-    auto iter = (CheckStreamKDPSKTilingFuncMap.find(compileInfo_.npuArch) == CheckStreamKDPSKTilingFuncMap.end()) ?
-                    CheckStreamKDPSKTilingDefault :
-                    CheckStreamKDPSKTilingFuncMap.at(compileInfo_.npuArch);
+bool MatMulV3BasicStreamKTiling::CheckStreamKDPSKTiling() const {
+    auto iter = (CheckStreamKDPSKTilingFuncMap.find(compileInfo_.npuArch) == CheckStreamKDPSKTilingFuncMap.end())
+        ? CheckStreamKDPSKTilingDefault
+        : CheckStreamKDPSKTilingFuncMap.at(compileInfo_.npuArch);
     return iter(compileInfo_, args_);
 }
 
-MatMulV3L0C2Out MatMulV3BasicStreamKTiling::GetL0C2OutFlag() const
-{
-    auto iter = (GetL0C2OutFlagFuncMap.find(compileInfo_.npuArch) == GetL0C2OutFlagFuncMap.end()) ?
-                    GetL0C2OutFlagDefault :
-                    GetL0C2OutFlagFuncMap.at(compileInfo_.npuArch);
+MatMulV3L0C2Out MatMulV3BasicStreamKTiling::GetL0C2OutFlag() const {
+    auto iter = (GetL0C2OutFlagFuncMap.find(compileInfo_.npuArch) == GetL0C2OutFlagFuncMap.end())
+        ? GetL0C2OutFlagDefault
+        : GetL0C2OutFlagFuncMap.at(compileInfo_.npuArch);
     return iter(args_);
 }
 
-bool MatMulV3BasicStreamKTiling::IsCapable()
-{
+bool MatMulV3BasicStreamKTiling::IsCapable() {
     // batch一致性控制，当开关等级为2或3时，拒绝切k模板，达到强一致性和batch一致性
     OP_LOGD(args_.opName, "deterministic_level=%d", context_->GetDeterministicLevel());
     if (context_->GetDeterministicLevel() > 1) {
@@ -158,8 +161,7 @@ bool MatMulV3BasicStreamKTiling::IsCapable()
     return CheckStreamKSKTiling() || CheckStreamKDPSKTiling();
 }
 
-ge::graphStatus MatMulV3BasicStreamKTiling::DoOpTiling()
-{
+ge::graphStatus MatMulV3BasicStreamKTiling::DoOpTiling() {
     MatMulV3TilingHelper::ResetBase(compileInfo_, args_, runInfo_);
 
     mCnt_ = MathUtil::CeilDivision(args_.mValue, runInfo_.baseM);
@@ -191,8 +193,8 @@ ge::graphStatus MatMulV3BasicStreamKTiling::DoOpTiling()
             runInfo_.singleCoreK = ops::CeilAlign(runInfo_.singleCoreK, BASIC_BLOCK_SIZE_16 / NUM_TWO);
         }
     }
-    uint64_t baseKAlignValue = !args_.isATrans || args_.isBTrans ? BASIC_BLOCK_SIZE_128 / args_.aDtypeSize :
-                                                                   BASIC_BLOCK_SIZE_16;
+    uint64_t baseKAlignValue =
+        !args_.isATrans || args_.isBTrans ? BASIC_BLOCK_SIZE_128 / args_.aDtypeSize : BASIC_BLOCK_SIZE_16;
     uint64_t kValueMax = ops::FloorAlign(
         L0A_SIZE_2 / DB_SIZE / args_.aDtypeSize / std::max(runInfo_.baseM, runInfo_.baseN), baseKAlignValue);
     runInfo_.baseK = std::min(runInfo_.singleCoreK, kValueMax);
@@ -211,20 +213,18 @@ ge::graphStatus MatMulV3BasicStreamKTiling::DoOpTiling()
     return ge::GRAPH_SUCCESS;
 }
 
-std::vector<size_t> MatMulV3BasicStreamKTiling::GetWorkspaceSize() const
-{
-    size_t workspaceSize = compileInfo_.aicNum * BASIC_BLOCK_SIZE_256 * BASIC_BLOCK_SIZE_256 * DATA_SIZE_FP32 +
-                           RPC_WORKSIZE * MB_SIZE;
+std::vector<size_t> MatMulV3BasicStreamKTiling::GetWorkspaceSize() const {
+    size_t workspaceSize =
+        compileInfo_.aicNum * BASIC_BLOCK_SIZE_256 * BASIC_BLOCK_SIZE_256 * DATA_SIZE_FP32 + RPC_WORKSIZE * MB_SIZE;
     OP_LOGI(args_.opName, "MatMulV3 tiling workspace size is %lu", workspaceSize);
     return {workspaceSize};
 }
 
-uint64_t MatMulV3BasicStreamKTiling::GetTilingKey() const
-{
+uint64_t MatMulV3BasicStreamKTiling::GetTilingKey() const {
     MatMulV3TilingKey tmp = MatMulV3TilingKey();
-    MatMulV3TilingKey& tilingKey = tilingKeyObj == nullptr ? tmp : *tilingKeyObj;
+    MatMulV3TilingKey &tilingKey = tilingKeyObj == nullptr ? tmp : *tilingKeyObj;
     bool isSplitSinglecoreK = std::string_view(context_->GetNodeType()) == "MatMulV3" &&
-                              (runInfo_.singleCoreK >= FP32_SPLIT_K_THRESHOLD && args_.aDtypeSize == DATA_SIZE_FP32);
+        (runInfo_.singleCoreK >= FP32_SPLIT_K_THRESHOLD && args_.aDtypeSize == DATA_SIZE_FP32);
     // fusedMatMul do not checkout to tensor api
     bool basicApi = std::string_view(context_->GetNodeType()) == "FusedMatMul" || args_.isAvoidTensorApi;
     return tilingKey.SetTrans(args_.isATrans, args_.isBTrans)
@@ -234,8 +234,7 @@ uint64_t MatMulV3BasicStreamKTiling::GetTilingKey() const
         .GetTilingKey();
 }
 
-ge::graphStatus MatMulV3BasicStreamKTiling::GetTilingData(TilingResult& tiling) const
-{
+ge::graphStatus MatMulV3BasicStreamKTiling::GetTilingData(TilingResult &tiling) const {
     return GetTilingDataImpl<MatMulV3BasicTilingData>(tiling);
 }
 } // namespace matmul_v3_advanced

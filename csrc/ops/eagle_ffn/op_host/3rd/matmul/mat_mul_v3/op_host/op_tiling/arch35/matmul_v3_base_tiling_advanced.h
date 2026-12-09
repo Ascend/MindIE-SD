@@ -1,11 +1,23 @@
 /**
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+ * MindIE-SD is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+/**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * See THIRD_PARTY_LICENSES.txt in the repository root for the full text of the CANN license.
  */
 
 /* !
@@ -27,43 +39,37 @@ namespace optiling {
 namespace matmul_v3_advanced {
 
 class MatMulV3BaseTiling : public MatMulBaseTiling {
-public:
-    MatMulV3BaseTiling(gert::TilingContext* context, MatMulTilingCfg& cfg)
-        : MatMulBaseTiling(context, cfg),
-          compileInfo_(*static_cast<const MatmulV3CompileInfo*>(cfg.compileInfo)),
-          args_(*static_cast<const MatMulV3Args*>(cfg.args)),
-          batchInfo_(static_cast<const MatMulV3BatchInfo*>(args_.batchInfo)),
-          tilingKeyObj(cfg.tilingKeyObj)
-    {}
+  public:
+    MatMulV3BaseTiling(gert::TilingContext *context, MatMulTilingCfg &cfg)
+        : MatMulBaseTiling(context, cfg), compileInfo_(*static_cast<const MatmulV3CompileInfo *>(cfg.compileInfo)),
+          args_(*static_cast<const MatMulV3Args *>(cfg.args)),
+          batchInfo_(static_cast<const MatMulV3BatchInfo *>(args_.batchInfo)), tilingKeyObj(cfg.tilingKeyObj) {}
     ~MatMulV3BaseTiling() override = default;
 
-protected:
-    ge::graphStatus GetShapeAttrsInfo() override
-    {
+  protected:
+    ge::graphStatus GetShapeAttrsInfo() override {
         if (context_ == nullptr) {
             OP_LOGE("MatMulV3", "context_ is nullptr");
             return ge::GRAPH_FAILED;
         }
-        const gert::Shape& selfShape = context_->GetInputShape(0)->GetOriginShape();
-        const gert::Shape& mat2Shape = context_->GetInputShape(1)->GetOriginShape();
+        const gert::Shape &selfShape = context_->GetInputShape(0)->GetOriginShape();
+        const gert::Shape &mat2Shape = context_->GetInputShape(1)->GetOriginShape();
         if (args_.kValue == 0UL && args_.hasBias) {
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                args_.opName, "a", Ops::Base::ToString(selfShape).c_str(),
-                Ops::NN::FormatString("When optional parameter %s exists, %s of %s must be a positive number", "bias",
-                                      "k-axis", "a")
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(args_.opName, "a", Ops::Base::ToString(selfShape).c_str(),
+                Ops::NN::FormatString(
+                    "When optional parameter %s exists, %s of %s must be a positive number", "bias", "k-axis", "a")
                     .c_str());
             return ge::GRAPH_FAILED;
         }
         auto isValidDimValue = [](int64_t dim) -> bool { return (dim > 0) && (dim <= INT32_MAX); };
         auto isValidDimValueK = [](int64_t dim) -> bool { return (dim >= 0) && (dim <= INT32_MAX); };
         if (!isValidDimValue(args_.mValue) || !isValidDimValueK(args_.kValue) || !isValidDimValue(args_.nValue)) {
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                args_.opName, "a, b",
-                Ops::NN::FormatString("%s, %s", Ops::Base::ToString(selfShape).c_str(),
-                                      Ops::Base::ToString(mat2Shape).c_str())
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(args_.opName, "a, b",
+                Ops::NN::FormatString(
+                    "%s, %s", Ops::Base::ToString(selfShape).c_str(), Ops::Base::ToString(mat2Shape).c_str())
                     .c_str(),
                 Ops::NN::FormatString("%s of %s must be within the range %s, %s of %s must be within the range %s",
-                                      "m, n", "a, b", "(0, INT32_MAX]", "k", "a, b", "[0, INT32_MAX]")
+                    "m, n", "a, b", "(0, INT32_MAX]", "k", "a, b", "[0, INT32_MAX]")
                     .c_str());
             return ge::GRAPH_FAILED;
         }
@@ -96,8 +102,7 @@ protected:
         return ge::GRAPH_SUCCESS;
     };
 
-    ge::graphStatus AdjustOpTiling() override
-    {
+    ge::graphStatus AdjustOpTiling() override {
         if (args_.hasBias) {
             // 有bias时 baseN 小于btsize
             runInfo_.baseN = std::min(std::max(compileInfo_.btSize, BASIC_BLOCK_SIZE_256), runInfo_.baseN);
@@ -105,50 +110,44 @@ protected:
         return ge::GRAPH_SUCCESS;
     };
 
-    std::vector<size_t> GetWorkspaceSize() const override
-    {
+    std::vector<size_t> GetWorkspaceSize() const override {
         std::vector<size_t> workspaceSize{RPC_WORKSIZE * MB_SIZE};
         return workspaceSize; // 20MB workspace for RPC
     };
 
     uint64_t GetNumBlocks() const override { return runInfo_.usedCoreNum; };
 
-    bool CheckBasicApiTilingKey(uint64_t tilingkey) const
-    {
+    bool CheckBasicApiTilingKey(uint64_t tilingkey) const {
         return MatMulV3TilingKey().GetApiLevel(tilingkey) != MatMulV3ApiLevel::HIGH_LEVEL;
     }
 
-    bool CheckIterBatchBasicApi(uint64_t tilingkey) const
-    {
+    bool CheckIterBatchBasicApi(uint64_t tilingkey) const {
         return (MatMulV3TilingKey().GetApiLevel(tilingkey) != MatMulV3ApiLevel::HIGH_LEVEL &&
-                MatMulV3TilingKey().GetBatchModel(tilingkey) == MatMulV3BatchModel::SINGLE_BIAS_MODEL);
+            MatMulV3TilingKey().GetBatchModel(tilingkey) == MatMulV3BatchModel::SINGLE_BIAS_MODEL);
     }
 
-    bool CheckMatMulStreamK(uint64_t tilingkey) const
-    {
+    bool CheckMatMulStreamK(uint64_t tilingkey) const {
         return (MatMulV3TilingKey().GetModel(tilingkey) == MatMulV3Model::STREAM_K ||
-                MatMulV3TilingKey().GetModel(tilingkey) == MatMulV3Model::SK_SPLIT_K);
+            MatMulV3TilingKey().GetModel(tilingkey) == MatMulV3Model::SK_SPLIT_K);
     }
 
     // 针对非全载右矩阵是否进入L2条件
-    L2CacheMode SetDisableL2cache(uint32_t mL1, uint32_t kaL1, uint32_t kbL1, uint32_t nL1) const
-    {
+    L2CacheMode SetDisableL2cache(uint32_t mL1, uint32_t kaL1, uint32_t kbL1, uint32_t nL1) const {
         L2CacheMode cacheMode = L2CacheMode::L2_CACHE_DEFAULT;
         uint64_t innerA = args_.isATrans ? args_.mValue : args_.kValue;
         uint64_t innerB = args_.isBTrans ? args_.kValue : args_.nValue;
         // 判断切分部分是不是128B对齐
-        bool flagA = args_.isATrans ? (mL1 * args_.aDtypeSize % ALIGN_128 == 0) :
-                                      (kaL1 * args_.aDtypeSize % ALIGN_128 == 0);
-        bool flagB = args_.isBTrans ? (kbL1 * args_.bDtypeSize % ALIGN_128 == 0) :
-                                      (nL1 * args_.bDtypeSize % ALIGN_128 == 0);
+        bool flagA =
+            args_.isATrans ? (mL1 * args_.aDtypeSize % ALIGN_128 == 0) : (kaL1 * args_.aDtypeSize % ALIGN_128 == 0);
+        bool flagB =
+            args_.isBTrans ? (kbL1 * args_.bDtypeSize % ALIGN_128 == 0) : (nL1 * args_.bDtypeSize % ALIGN_128 == 0);
 
         uint64_t totalSize = args_.mValue * args_.nValue * ge::GetSizeByDataType(args_.cType) +
-                             args_.mValue * args_.kValue * args_.aDtypeSize +
-                             args_.kValue * args_.nValue * args_.bDtypeSize;
+            args_.mValue * args_.kValue * args_.aDtypeSize + args_.kValue * args_.nValue * args_.bDtypeSize;
         if (batchInfo_ != nullptr) {
             totalSize = args_.mValue * args_.nValue * ge::GetSizeByDataType(args_.cType) * batchInfo_->batchC +
-                        args_.mValue * args_.kValue * args_.aDtypeSize * batchInfo_->batchA +
-                        args_.kValue * args_.nValue * args_.bDtypeSize * batchInfo_->batchB;
+                args_.mValue * args_.kValue * args_.aDtypeSize * batchInfo_->batchA +
+                args_.kValue * args_.nValue * args_.bDtypeSize * batchInfo_->batchB;
         }
 
         OP_LOGD("MatMulV3", "Input + Output totalSize: %lu, l2Size:%lu.", totalSize, compileInfo_.l2Size);
@@ -159,11 +158,10 @@ protected:
             }
             if (totalSize < compileInfo_.l2Size) {
                 bool rightNotL2Cache = runInfo_.baseM >= args_.mValue && runInfo_.tailInfo.mCnt <= 1 &&
-                                       innerB * args_.bDtypeSize % ALIGN_128 == 0 && flagB;
+                    innerB * args_.bDtypeSize % ALIGN_128 == 0 && flagB;
                 L2CacheMode result = rightNotL2Cache ? L2CacheMode::B_L2_CACHE_DISABLE : L2CacheMode::L2_CACHE_DEFAULT;
                 OP_LOGD("MatMulV3", "DAV_RESV L2 cache: flagB:%d, rightNotL2Cache:%d, cacheMode:%d.",
-                        static_cast<int32_t>(flagB), static_cast<int32_t>(rightNotL2Cache),
-                        static_cast<int32_t>(result));
+                    static_cast<int32_t>(flagB), static_cast<int32_t>(rightNotL2Cache), static_cast<int32_t>(result));
                 return result;
             }
         } else if (totalSize < compileInfo_.l2Size) {
@@ -171,10 +169,10 @@ protected:
         }
         // 左矩阵UNCACHE
         bool leftNotL2Cache = runInfo_.baseN >= args_.nValue && runInfo_.tailInfo.nCnt <= 1 &&
-                              innerA * args_.aDtypeSize % ALIGN_128 == 0 && flagA;
+            innerA * args_.aDtypeSize % ALIGN_128 == 0 && flagA;
         // 右矩阵UNCACHE
         bool rightNotL2Cache = runInfo_.baseM >= args_.mValue && runInfo_.tailInfo.mCnt <= 1 &&
-                               innerB * args_.bDtypeSize % ALIGN_128 == 0 && flagB;
+            innerB * args_.bDtypeSize % ALIGN_128 == 0 && flagB;
 
         if (leftNotL2Cache && rightNotL2Cache) {
             cacheMode = L2CacheMode::ALL_L2_CACHE_DISABLE;
@@ -184,23 +182,21 @@ protected:
             cacheMode = L2CacheMode::B_L2_CACHE_DISABLE;
         }
         OP_LOGD("MatMulV3", "L2 cache params: flagA:%d, flagB:%d, leftNotL2Cache:%d, rightNotL2Cache:%d, cacheMode:%d.",
-                static_cast<int32_t>(flagA), static_cast<int32_t>(flagB), static_cast<int32_t>(leftNotL2Cache),
-                static_cast<int32_t>(rightNotL2Cache), static_cast<int32_t>(cacheMode));
+            static_cast<int32_t>(flagA), static_cast<int32_t>(flagB), static_cast<int32_t>(leftNotL2Cache),
+            static_cast<int32_t>(rightNotL2Cache), static_cast<int32_t>(cacheMode));
 
         return cacheMode;
     }
 
     // 子类中指定模版
-    virtual ge::graphStatus GetTilingData(TilingResult& tiling) const = 0;
+    virtual ge::graphStatus GetTilingData(TilingResult &tiling) const = 0;
 
     // 根据模版赋值TilingData
-    template <typename TilingDataType>
-    ge::graphStatus GetTilingDataImpl(TilingResult& tiling) const
-    {
+    template <typename TilingDataType> ge::graphStatus GetTilingDataImpl(TilingResult &tiling) const {
         std::shared_ptr<TilingDataType> tilingDataPtr;
         try {
             tilingDataPtr = std::make_shared<TilingDataType>();
-        } catch (const std::bad_alloc& e) {
+        } catch (const std::bad_alloc &e) {
             OP_LOGE(context_->GetNodeName(), "Failed to allocate memory for tilingData ");
             return ge::GRAPH_FAILED;
         }
@@ -210,8 +206,7 @@ protected:
         return getTilingRet;
     }
 
-    ge::graphStatus PostTiling() override
-    {
+    ge::graphStatus PostTiling() override {
         TilingResult tiling;
         tiling.tilingKey = GetTilingKey();
         tiling.workspaceSize = GetWorkspaceSize();
@@ -224,8 +219,7 @@ protected:
         }
         if (cfg_.needUpdate) {
             OP_TILING_CHECK(cfg_.Update(tiling) == ge::GRAPH_FAILED,
-                            CUBE_INNER_ERR_REPORT(context_->GetNodeName(), "tiling update failed"),
-                            return ge::GRAPH_FAILED);
+                CUBE_INNER_ERR_REPORT(context_->GetNodeName(), "tiling update failed"), return ge::GRAPH_FAILED);
             return ge::GRAPH_SUCCESS;
         }
         if (SetTilingData(tiling) == ge::GRAPH_FAILED) {
@@ -237,17 +231,15 @@ protected:
             context_->SetScheduleMode(1);
         }
         if (tiling.workspaceSize.size() > 0) {
-            size_t* workspaces = context_->GetWorkspaceSizes(1); // set workspace
+            size_t *workspaces = context_->GetWorkspaceSizes(1); // set workspace
             OP_TILING_CHECK(workspaces == nullptr,
-                            CUBE_INNER_ERR_REPORT(context_->GetNodeName(), "workspace is nullptr"),
-                            return ge::GRAPH_FAILED);
+                CUBE_INNER_ERR_REPORT(context_->GetNodeName(), "workspace is nullptr"), return ge::GRAPH_FAILED);
             workspaces[0] = tiling.workspaceSize[0];
         }
         return ge::GRAPH_SUCCESS;
     };
 
-    ge::graphStatus InitTCubeTilingData(::TCubeTiling& tCubeTiling) const
-    {
+    ge::graphStatus InitTCubeTilingData(::TCubeTiling &tCubeTiling) const {
         matmul_tiling::MultiCoreMatmulTiling mm;
         auto aFormat = args_.aFormat == ge::FORMAT_ND ? matmul_tiling::CubeFormat::ND : matmul_tiling::CubeFormat::NZ;
         auto bFormat = args_.bFormat == ge::FORMAT_ND ? matmul_tiling::CubeFormat::ND : matmul_tiling::CubeFormat::NZ;
@@ -261,19 +253,17 @@ protected:
             mm.SetOrgShape(args_.mValue, args_.nValue, args_.kValue);
             if (args_.hasBias) {
                 mm.SetBias(true);
-                mm.SetBiasType(matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::ND,
-                               dtypeMap_.at(args_.biasType));
+                mm.SetBiasType(
+                    matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::ND, dtypeMap_.at(args_.biasType));
             }
-        } catch (const std::out_of_range& e) {
-            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-                args_.opName, "a, b, c, bias",
+        } catch (const std::out_of_range &e) {
+            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(args_.opName, "a, b, c, bias",
                 Ops::NN::FormatString("%s, %s, %s, %s", Ops::Base::ToString(args_.aType).c_str(),
-                                      Ops::Base::ToString(args_.bType).c_str(),
-                                      Ops::Base::ToString(args_.cType).c_str(),
-                                      Ops::Base::ToString(args_.biasType).c_str())
+                    Ops::Base::ToString(args_.bType).c_str(), Ops::Base::ToString(args_.cType).c_str(),
+                    Ops::Base::ToString(args_.biasType).c_str())
                     .c_str(),
-                Ops::NN::FormatString("The dtypes of %s must be within the range %s", "a, b, c, bias",
-                                      "matmul_tiling dtypeMap")
+                Ops::NN::FormatString(
+                    "The dtypes of %s must be within the range %s", "a, b, c, bias", "matmul_tiling dtypeMap")
                     .c_str());
             return ge::GRAPH_FAILED;
         }
@@ -286,24 +276,23 @@ protected:
         return ge::GRAPH_SUCCESS;
     };
 
-    ge::graphStatus SetTilingData(const TilingResult& tiling) const
-    {
+    ge::graphStatus SetTilingData(const TilingResult &tiling) const {
         if ((strcmp(context_->GetNodeType(), "MatMulV3") == 0) && (tiling.tilingDataSize <= TILINGDATA_OFFSET) &&
             (!CheckBasicApiTilingKey(tiling.tilingKey)) && (!CheckIterBatchBasicApi(tiling.tilingKey))) {
             for (uint64_t i = 0; i < TILINGDATA_SPLIT_NUM; ++i) {
-                errno_t ret = memcpy_s((uint8_t*)context_->GetRawTilingData()->GetData() + i * TILINGDATA_OFFSET,
-                                       context_->GetRawTilingData()->GetCapacity() - i * TILINGDATA_OFFSET,
-                                       tiling.tilingData.get(), tiling.tilingDataSize);
+                errno_t ret = memcpy_s((uint8_t *)context_->GetRawTilingData()->GetData() + i * TILINGDATA_OFFSET,
+                    context_->GetRawTilingData()->GetCapacity() - i * TILINGDATA_OFFSET, tiling.tilingData.get(),
+                    tiling.tilingDataSize);
                 if (ret != EOK) {
                     OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
                     return ge::GRAPH_FAILED;
                 }
             }
-            context_->GetRawTilingData()->SetDataSize(ops::CeilAlign(tiling.tilingDataSize, TILINGDATA_OFFSET) +
-                                                      tiling.tilingDataSize);
+            context_->GetRawTilingData()->SetDataSize(
+                ops::CeilAlign(tiling.tilingDataSize, TILINGDATA_OFFSET) + tiling.tilingDataSize);
         } else {
             errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
-                                   tiling.tilingData.get(), tiling.tilingDataSize);
+                tiling.tilingData.get(), tiling.tilingDataSize);
             if (ret != EOK) {
                 OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
                 return ge::GRAPH_FAILED;
@@ -313,8 +302,7 @@ protected:
         return ge::GRAPH_SUCCESS;
     };
 
-    uint64_t GetAswWindowLen() const
-    {
+    uint64_t GetAswWindowLen() const {
         uint64_t sqrtNum = static_cast<uint64_t>(sqrt(compileInfo_.aicNum));
         for (uint64_t factor = sqrtNum; factor >= 1UL; --factor) {
             if (compileInfo_.aicNum % factor == 0UL) {
@@ -325,8 +313,7 @@ protected:
     }
 
     // MM高阶API模板GetTilingDataProcess
-    virtual ge::graphStatus GetTilingDataProcess(MatMulV3TilingData& tilingData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(MatMulV3TilingData &tilingData) const {
         ge::graphStatus ret = InitTCubeTilingData(tilingData.tCubeTiling);
         tilingData.tCubeTiling.usedCoreNum = runInfo_.usedCoreNum;
         tilingData.tCubeTiling.singleCoreM = runInfo_.singleCoreM;
@@ -354,14 +341,13 @@ protected:
         tilingData.mmadParam = supportMmadS8S4_ ? static_cast<uint8_t>(shiftValue_) : args_.isHf32;
         tilingData.aswWindowLen = GetAswWindowLen();
         tilingData.l2CacheDisable = SetDisableL2cache(tilingData.tCubeTiling.baseM * tilingData.tCubeTiling.stepM,
-                                                      tilingData.tCubeTiling.baseK * tilingData.tCubeTiling.stepKa,
-                                                      tilingData.tCubeTiling.baseK * tilingData.tCubeTiling.stepKb,
-                                                      tilingData.tCubeTiling.baseN * tilingData.tCubeTiling.stepN);
+            tilingData.tCubeTiling.baseK * tilingData.tCubeTiling.stepKa,
+            tilingData.tCubeTiling.baseK * tilingData.tCubeTiling.stepKb,
+            tilingData.tCubeTiling.baseN * tilingData.tCubeTiling.stepN);
         return ret;
     };
 
-    virtual ge::graphStatus GetTilingDataProcess(BatchMatMulV3TilingData& tilingData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(BatchMatMulV3TilingData &tilingData) const {
         tilingData.aBatchDimAll = batchInfo_->batchA;
         tilingData.bBatchDimAll = batchInfo_->batchB;
         tilingData.cBatchDimAll = batchInfo_->batchC;
@@ -414,8 +400,7 @@ protected:
         return GetTilingDataProcess(tilingData.matMulTilingData);
     };
 
-    virtual ge::graphStatus GetTilingDataProcess(BatchMatMulV3BasicTilingData& tilingData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(BatchMatMulV3BasicTilingData &tilingData) const {
         // A全载和B全载基础API当前只支持单边batch, 后续放开后不能再用batchC
         tilingData.batchDimAll = batchInfo_->batchC;
         tilingData.batchX3 = args_.batchX3;
@@ -423,8 +408,7 @@ protected:
     };
 
     // MM基础API模板GetTilingDataProcess
-    virtual ge::graphStatus GetTilingDataProcess(MatMulV3BasicTilingData& tilingData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(MatMulV3BasicTilingData &tilingData) const {
         tilingData.usedCoreNum = runInfo_.usedCoreNum;
         tilingData.m = args_.mValue;
         tilingData.n = args_.nValue;
@@ -474,8 +458,8 @@ protected:
         return ge::GRAPH_SUCCESS;
     };
 
-    virtual ge::graphStatus GetTilingDataProcess(BatchMatMulV3IterBatchBasicTilingData& iterbatchTilingBasicData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(
+        BatchMatMulV3IterBatchBasicTilingData &iterbatchTilingBasicData) const {
         iterbatchTilingBasicData.m = args_.mValue;
         iterbatchTilingBasicData.n = args_.nValue;
         iterbatchTilingBasicData.k = args_.kValue;
@@ -489,14 +473,13 @@ protected:
         iterbatchTilingBasicData.innerBatch = runInfo_.innerBatch;
         iterbatchTilingBasicData.batchX3 = args_.batchX3;
         iterbatchTilingBasicData.needNdDma = runInfo_.needNdDma;
-        iterbatchTilingBasicData.l2CacheDisable = SetDisableL2cache(args_.mValue, args_.kValue, args_.kValue,
-                                                                    args_.nValue);
+        iterbatchTilingBasicData.l2CacheDisable =
+            SetDisableL2cache(args_.mValue, args_.kValue, args_.kValue, args_.nValue);
         return ge::GRAPH_SUCCESS;
     };
 
     virtual ge::graphStatus GetTilingDataProcess(
-        BatchMatMulV3MergeBatchBasicTilingData& mergebatchTilingBasicData) const
-    {
+        BatchMatMulV3MergeBatchBasicTilingData &mergebatchTilingBasicData) const {
         mergebatchTilingBasicData.m = args_.mValue;
         mergebatchTilingBasicData.n = args_.nValue;
         mergebatchTilingBasicData.k = args_.kValue;
@@ -508,13 +491,12 @@ protected:
         mergebatchTilingBasicData.kL1 = runInfo_.stepKa * runInfo_.baseK;
         mergebatchTilingBasicData.mmadParam = supportMmadS8S4_ ? static_cast<uint8_t>(shiftValue_) : args_.isHf32;
         mergebatchTilingBasicData.batchX3 = args_.batchX3;
-        mergebatchTilingBasicData.l2CacheDisable = SetDisableL2cache(args_.mValue, mergebatchTilingBasicData.kL1,
-                                                                     mergebatchTilingBasicData.kL1, args_.nValue);
+        mergebatchTilingBasicData.l2CacheDisable =
+            SetDisableL2cache(args_.mValue, mergebatchTilingBasicData.kL1, mergebatchTilingBasicData.kL1, args_.nValue);
         return ge::GRAPH_SUCCESS;
     };
 
-    virtual ge::graphStatus GetTilingDataProcess(BatchMatMulToMulBasicTilingData& bmmToMulBasicData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(BatchMatMulToMulBasicTilingData &bmmToMulBasicData) const {
         bmmToMulBasicData.m = runInfo_.bmmToMulInfo.m;
         bmmToMulBasicData.n = runInfo_.bmmToMulInfo.n;
         bmmToMulBasicData.b = runInfo_.bmmToMulInfo.b;
@@ -528,15 +510,13 @@ protected:
         return ge::GRAPH_SUCCESS;
     };
 
-    virtual ge::graphStatus GetTilingDataProcess(MatMulV3KEqZeroBasicTilingData& kEqZeroBasicTilingData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(MatMulV3KEqZeroBasicTilingData &kEqZeroBasicTilingData) const {
         kEqZeroBasicTilingData.totalDataAmount = runInfo_.totalDataAmount;
         kEqZeroBasicTilingData.aivNum = runInfo_.usedCoreNum;
         return ge::GRAPH_SUCCESS;
     }
 
-    virtual ge::graphStatus GetTilingDataProcess(MatMulToMulBasicTilingData& matmulToMulBasicData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(MatMulToMulBasicTilingData &matmulToMulBasicData) const {
         matmulToMulBasicData.usedCoreNum = runInfo_.usedCoreNum;
         matmulToMulBasicData.tileNum = runInfo_.mmToMulInfo.tileNum;
         matmulToMulBasicData.m = args_.mValue;
@@ -551,8 +531,7 @@ protected:
         return ge::GRAPH_SUCCESS;
     }
 
-    virtual ge::graphStatus GetTilingDataProcess(MatMulToVectorBasicTilingData& matmulToVectorBasicData) const
-    {
+    virtual ge::graphStatus GetTilingDataProcess(MatMulToVectorBasicTilingData &matmulToVectorBasicData) const {
         matmulToVectorBasicData.usedCoreNum = runInfo_.usedCoreNum;
         matmulToVectorBasicData.m = args_.mValue;
         matmulToVectorBasicData.n = args_.nValue;
@@ -563,26 +542,23 @@ protected:
         return ge::GRAPH_SUCCESS;
     }
 
-protected:
-    const MatmulV3CompileInfo& compileInfo_;
-    const MatMulV3Args& args_;
-    const MatMulV3BatchInfo* batchInfo_;
+  protected:
+    const MatmulV3CompileInfo &compileInfo_;
+    const MatMulV3Args &args_;
+    const MatMulV3BatchInfo *batchInfo_;
     MatMulV3RunInfo runInfo_;
-    MatMulV3TilingKey* tilingKeyObj;
+    MatMulV3TilingKey *tilingKeyObj;
 
-private:
+  private:
     bool enableUncache_ = false;
     static constexpr int64_t ORI_SHIFT_VALUE = 42; // 未设置shiftValue或设置为0，则使用默认值进行计算
     int64_t shiftValue_ = 0;
     bool supportMmadS8S4_ = false;
     const std::map<ge::DataType, matmul_tiling::DataType> dtypeMap_ = {
-        {ge::DT_FLOAT16, matmul_tiling::DataType::DT_FLOAT16},
-        {ge::DT_FLOAT, matmul_tiling::DataType::DT_FLOAT},
-        {ge::DT_BF16, matmul_tiling::DataType::DT_BF16},
-        {ge::DT_FLOAT8_E5M2, matmul_tiling::DataType::DT_FLOAT8_E5M2},
+        {ge::DT_FLOAT16, matmul_tiling::DataType::DT_FLOAT16}, {ge::DT_FLOAT, matmul_tiling::DataType::DT_FLOAT},
+        {ge::DT_BF16, matmul_tiling::DataType::DT_BF16}, {ge::DT_FLOAT8_E5M2, matmul_tiling::DataType::DT_FLOAT8_E5M2},
         {ge::DT_FLOAT8_E4M3FN, matmul_tiling::DataType::DT_FLOAT8_E4M3FN},
-        {ge::DT_HIFLOAT8, matmul_tiling::DataType::DT_HIFLOAT8},
-        {ge::DT_INT8, matmul_tiling::DataType::DT_INT8}};
+        {ge::DT_HIFLOAT8, matmul_tiling::DataType::DT_HIFLOAT8}, {ge::DT_INT8, matmul_tiling::DataType::DT_INT8}};
 };
 } // namespace matmul_v3_advanced
 } // namespace optiling
