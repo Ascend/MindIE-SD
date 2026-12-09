@@ -19,6 +19,7 @@ from .flash_attn.sol_attn import sol_attn
 from ._custom_ops import apply_rotary_pos_emb, frequency_regulator
 from .activation import get_activation_layer
 from .fir_resample1d import fir_resample1d, is_fir_resample1d_supported
+from . import glm_ar_decode
 from .norm import RMSNorm, add_layer_norm, add_rms_norm, fast_layernorm, group_norm_silu
 from .adalayernorm import layernorm_scale_shift
 from .indexed_adaln import layernorm_scale_shift_indexed
@@ -58,6 +59,7 @@ __all__ = [
     "fir_resample1d",
     "fused_moe",
     "get_activation_layer",
+    "glm_ar_decode",
     "group_norm_silu",
     "indexed_gate_rms_norm_scale_shift",
     "indexed_gate_rms_norm_scale_shift_packed",
