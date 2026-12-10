@@ -20,6 +20,7 @@ features/quantization
 features/core_layers
 features/fir_resample1d
 features/qbmm_swiglu_mxquant
+features/qbmm_swiglu_vae
 features/fused_moe
 features/glm_ar_decode
 features/compilation

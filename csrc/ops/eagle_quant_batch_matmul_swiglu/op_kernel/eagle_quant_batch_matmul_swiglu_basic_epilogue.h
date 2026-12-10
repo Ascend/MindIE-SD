@@ -167,12 +167,14 @@ template <typename yType, typename scaleType> class EpilogueDequantCommon {
         } else if (biasDtype_ == DT_FLOAT) {
             biasFp32 = oriBiasFp32;
             AscendC::PipeBarrier<PIPE_V>();
-            vecQueBias_.FreeTensor(oriBiasFp32);
         }
         for (int32_t mIdx = 0; mIdx < curAivM; ++mIdx) {
             Add(dstLocalFp32[mIdx * ubResAlignedN], dstLocalFp32[mIdx * ubResAlignedN], biasFp32, ubResAlignedN);
         }
         AscendC::PipeBarrier<PIPE_V>();
+        if (biasDtype_ == DT_FLOAT) {
+            vecQueBias_.FreeTensor(oriBiasFp32);
+        }
     }
 
     __aicore__ inline void BiasTensorInit(LocalTensor<float> & /* dstLocalFp32 */, LocalTensor<float> &biasFp32,
@@ -278,6 +280,16 @@ template <typename yType, typename scaleType> class EpilogueDequantCommon {
         uint32_t tokenInfo[4] = {pitch, rows, pitch, subBlockoffset};
         PertokenCalculate(tokenInfo, rowTile, padParams, work, work, reusePertokenBroadcast);
         PipeBarrier<PIPE_V>();
+        if (biasDtype_ == DT_FLOAT) {
+            LocalTensor<float> biasFp32, oriBiasFp32;
+            LocalTensor<bfloat16_t> oriBiasBf16;
+            LocalTensor<half> oriBiasFp16;
+            BiasTensorInit(work, biasFp32, oriBiasBf16, oriBiasFp16, oriBiasFp32);
+            BiasGm2Ub(oriBiasBf16, oriBiasFp16, oriBiasFp32, padParams, cols);
+            vecQueBias_.EnQue(oriBiasFp32);
+            oriBiasFp32 = vecQueBias_.DeQue<float>();
+            CalBiasAdd(work, biasFp32, oriBiasBf16, oriBiasFp16, oriBiasFp32, cols, rows);
+        }
         vecQueSrc_.FreeTensor(srcLocal);
     }
 
@@ -348,6 +360,17 @@ class EpilogueDequant {
                         LocalTensor<float> branchWork = branch == 0 ? tmpdstLocal : workB.Get<float>();
                         commonDequant.DequantComputeInPlace(
                             *branches[branch], computeInfo, padParams, branchWork, scales[branch], branch != 0);
+                        if constexpr (AscendC::IsSameType<yType, half>::value) {
+                            if (left.biasDtype == DT_FLOAT) {
+                                // Match the VAE QBMM output boundary before the FP32 SwiGLU.
+                                auto rounded = activationTmp.Get<half>();
+                                uint32_t count = rows * DequantBmm::Align(left.curAicN);
+                                Cast(rounded, branchWork, RoundMode::CAST_RINT, count);
+                                PipeBarrier<PIPE_V>();
+                                Cast(branchWork, rounded, RoundMode::CAST_NONE, count);
+                                PipeBarrier<PIPE_V>();
+                            }
+                        }
                     } else {
                         commonDequant.DequantCompute(*branches[branch], computeInfo, padParams, dequantParams,
                             tmpdstLocal, left.isPerTensor ? nullptr : &scales[branch], branch != 0);
