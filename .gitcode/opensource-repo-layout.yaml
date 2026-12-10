@@ -1,0 +1,11 @@
+project: Ascend/MindIE-SD
+
+directories:
+  - path: "./tests/"
+    type: test
+
+files:
+  - path: "./LICENSE.md"
+    type: license
+  - path: "./.gitcode/copyright-template.txt"
+    type: copyright-template
