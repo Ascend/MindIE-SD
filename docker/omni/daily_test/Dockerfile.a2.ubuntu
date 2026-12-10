@@ -148,6 +148,11 @@ RUN chmod +x /usr/local/bin/banner.sh
 
 RUN PYTHON_BIN="$(command -v python3.12)" && \
     ln -sf "${PYTHON_BIN}" /usr/local/bin/python3 && \
+    ln -sf "${PYTHON_BIN}" /usr/local/bin/python && \
+    printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/python3 -m pip "$@"' > /usr/local/bin/pip && \
+    cp /usr/local/bin/pip /usr/local/bin/pip3 && \
+    chmod +x /usr/local/bin/pip /usr/local/bin/pip3 && \
+    if TORCHRUN_BIN="$(command -v torchrun)"; then ln -sf "${TORCHRUN_BIN}" /usr/local/bin/torchrun; fi && \
     /usr/local/bin/python3 -m pip --version && \
     apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server && \
