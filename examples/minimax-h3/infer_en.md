@@ -73,7 +73,7 @@ docker run -it -u root --name ${CONTAINER_NAME} \
 
 >[!NOTE] Note
 >
-> For Atlas 800I A2 / A3 series, replace `--device /dev/ummu` and `--device /dev/uburma` with `--device /dev/devmm_svm`; if the host does not use `ascend-docker-runtime` and the container cannot access NPUs, add the `--privileged=true` flag when starting the container.
+> If the host (such as Atlas 350 or certain Ascend 950 platforms) does not have `/dev/ummu` or `/dev/uburma`, remove the corresponding `--device` flags; for Atlas 800I A2 / A3 series, replace `--device /dev/ummu` and `--device /dev/uburma` with `--device /dev/devmm_svm`; if the host does not use `ascend-docker-runtime` and the container cannot access NPUs, add the `--privileged=true` flag when starting the container.
 
 #### 2.2.2 Install MindIE SD [Optional]
 

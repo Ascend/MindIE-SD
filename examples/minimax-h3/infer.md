@@ -73,7 +73,7 @@ docker run -it -u root --name ${CONTAINER_NAME} \
 
 >[!NOTE] 说明
 >
-> Atlas 800I A2 / A3 系列请将 `--device /dev/ummu` 和 `--device /dev/uburma` 替换为 `--device /dev/devmm_svm`；若宿主机未配置 `ascend-docker-runtime` 导致容器内无法访问 NPU，启动容器时请添加 `--privileged=true` 参数。
+> 若宿主机（如 Atlas 350 等部分 Ascend 950 机型）不存在 `/dev/ummu` 或 `/dev/uburma` 设备，请删除对应 `--device` 参数；Atlas 800I A2 / A3 系列请将 `--device /dev/ummu` 和 `--device /dev/uburma` 替换为 `--device /dev/devmm_svm`；若宿主机未配置 `ascend-docker-runtime` 导致容器内无法访问 NPU，启动容器时请添加 `--privileged=true` 参数。
 
 #### 2.2.2 安装 MindIE SD【可选】
 
