@@ -245,7 +245,13 @@ fi
 ccache_system=$(which ccache || true)
 if [ -n "${ccache_system}" ];then
     CUSTOM_OPTION="${CUSTOM_OPTION} -DENABLE_CCACHE=ON -DCUSTOM_CCACHE=${ccache_system}"
-    gen_bisheng "${ccache_system}"
+    # Nightly 走 CANN 原生 ccache，避免 gen_bisheng 注入 -x cce 使 kernel 无法缓存。
+    if [ "${MINDIE_USE_CANN_NATIVE_CCACHE:-0}" = "1" ];then
+        export ASCENDC_CCACHE_EXECUTABLE="${ccache_system}"
+        log "using CANN native ccache hook, skip gen_bisheng"
+    else
+        gen_bisheng "${ccache_system}"
+    fi
 fi
 
 

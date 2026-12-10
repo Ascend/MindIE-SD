@@ -105,6 +105,8 @@ env:
   # with:). If the platform fails to substitute it (empty or literal "${{ ... }}"), the build_push jobs
   # fall back to the runner-injected ATOMGIT_REF_NAME.
   SD_BRANCH: ${{ inputs.branch }}
+  # ccache 共享盘挂载路径（pvc-ascend-mindie -> /CCACHE）。
+  CCACHE_SHARED_DIR: "/CCACHE"
 
 jobs:
   # Shared timestamp for the OBS folders: taken once when the pipeline starts, so all
@@ -179,7 +181,7 @@ jobs:
   build_wheel_x86:
     name: build_wheel_x86
     needs: [ stamp ]
-    runs-on: [ self-hosted, default, x86, cpu=32 ]
+    runs-on: [ self-hosted, mindie, x86, cpu=32 ]
     container:
       image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
       options: --user root
@@ -216,7 +218,9 @@ jobs:
           source /usr/local/Ascend/ascend-toolkit/set_env.sh
           export USER_ABI_VERSION=1
           export MINDIE_SD_VERSION_OVERRIDE="3.3.0.dev${BUILDNUMBER//./}"
+          source .gitcode/scripts/ccache_env.sh
           python -m build --wheel --no-isolation
+          ccache -s || true
           mkdir -p wheel_artifacts
           cp dist/mindiesd-*.whl wheel_artifacts/
           wheel="$(find wheel_artifacts -type f -name "mindiesd-3.3.0*-cp312-cp312-*$(uname -m).whl" | head -n 1)"
@@ -241,7 +245,7 @@ jobs:
   build_wheel_arm:
     name: build_wheel_arm
     needs: [ stamp ]
-    runs-on: [ self-hosted, arm, cpu=32 ]
+    runs-on: [ self-hosted, mindie, arm, cpu=32 ]
     container:
       image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
       options: --user root
@@ -278,7 +282,9 @@ jobs:
           source /usr/local/Ascend/ascend-toolkit/set_env.sh
           export USER_ABI_VERSION=1
           export MINDIE_SD_VERSION_OVERRIDE="3.3.0.dev${BUILDNUMBER//./}"
+          source .gitcode/scripts/ccache_env.sh
           python -m build --wheel --no-isolation
+          ccache -s || true
           mkdir -p wheel_artifacts
           cp dist/mindiesd-*.whl wheel_artifacts/
           wheel="$(find wheel_artifacts -type f -name "mindiesd-3.3.0*-cp312-cp312-*$(uname -m).whl" | head -n 1)"
