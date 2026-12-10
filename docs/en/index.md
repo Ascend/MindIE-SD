@@ -61,4 +61,5 @@ developer_guide/benchmark_and_profiling
 features/supported_matrix
 appendix/log
 appendix/error_code
+appendix/communication_matrix
 ```
