@@ -165,8 +165,18 @@ RUN PYTHON_BIN="$(command -v python3.12)" && \
         > /etc/ssh/sshd_config.d/99-pytest-orch.conf
 # --------------------------------------------------------------------------
 # Entrypoint & CMD
-#   Start sshd for pytest-orch, then chain into the supplied command (CMD by
-#   default). The entrypoint is inline so no additional script file is needed.
+#   sshd 由独立的 entrypoint 任务按需拉起，避免镜像被直接 docker run 时就暴露 22 端口。
+#   pytest-orch 依赖 sshd，默认启动；设置 ENABLE_SSHD=0 可在不启动 sshd 的情况下运行容器。
 # --------------------------------------------------------------------------
-ENTRYPOINT ["/bin/bash", "-c", "ssh-keygen -A && /usr/sbin/sshd && exec \"$@\"", "bash"]
+RUN printf '%s\n' \
+        '#!/bin/bash' \
+        '/bin/bash /usr/local/bin/banner.sh /bin/true' \
+        'if [ "${ENABLE_SSHD:-1}" != "0" ]; then' \
+        '    ssh-keygen -A' \
+        '    /usr/sbin/sshd' \
+        'fi' \
+        'exec "$@"' \
+        > /usr/local/bin/entrypoint.sh && \
+    chmod +x /usr/local/bin/entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["/bin/bash"]
