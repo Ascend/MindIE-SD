@@ -5,18 +5,17 @@
 | 项目 | 内容 |
 | -------- | ------ |
 | 产品名称 | MindIE SD |
-| 产品版本 | 3.2.0 |
-| 版本类型 | Release版本 |
+| 产品版本 | 3.3.0 |
+| 版本类型 | Release 版 |
 | 维护周期 | 三个月 |
 
 ## 相关产品版本配套说明
 
 | 产品名称 | 版本 |
 | -------- | ------ |
-| CANN | 9.2.0 |
+| CANN | 9.3.0 |
 | TorchNPU | 26.2.0 |
-| MindCluster | 26.2.0 |
-| Ascend HDK | 版本配套关系参见 [CANN版本配套说明](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/releasenote/9.2.0/release-notes.md)。 |
+| Ascend HDK | 版本配套关系参见 [CANN版本配套说明](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/releasenote/9.3.0-beta.2/release-notes.md) |
 
 ## 版本兼容性说明
 
@@ -26,22 +25,17 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 `Y` 表示支持该配套组合，`/` 表示无配套条目。
 
-| MindIE SD 版本 | CANN 9.2.0 | CANN 9.1.0 | CANN 9.0.1 | CANN 9.0.0 | CANN 8.5.1 | CANN 8.5.0 |
-| ----------------- | ---------- | ---------- | ---------- | ---------- | ---------- | ---------- |
-| 3.2.0 | Y | Y | Y | Y | / | / |
-| 3.1.0 | / | Y | Y | Y | / | / |
-| 3.0.0 | / | / | / | Y | Y | Y |
-| 2.3.0 | / | / | / | / | / | Y |
-
-| MindIE SD 版本 | MindCluster 26.2.0 | MindCluster 26.1.0 | MindCluster 26.0.0 | MindCluster 7.3.0 |
-| ----------------- | ---------- | ---------- | ---------- | ---------- |
-| 3.2.0 | Y | Y | Y | Y |
-| 3.1.0 | / | Y | Y | Y |
-| 3.0.0 | / | / | Y | Y |
-| 2.3.0 | / | / | / | Y |
+| MindIE SD 版本 | CANN 9.3.0 | CANN 9.2.0 | CANN 9.1.0 | CANN 9.0.1 | CANN 9.0.0 | CANN 8.5.1 | CANN 8.5.0 |
+| ----------------- | ---------- | ---------- | ---------- | ---------- | ---------- | ---------- | ---------- |
+| 3.3.0 | Y | Y | Y | / | / | / | / |
+| 3.2.0 | / | Y | Y | Y | Y | / | / |
+| 3.1.0 | / | / | Y | Y | Y | / | / |
+| 3.0.0 | / | / | / | / | Y | Y | Y |
+| 2.3.0 | / | / | / | / | / | / | Y |
 
 | MindIE SD 版本 | TorchNPU 26.2.0 | TorchNPU 26.1.0 | TorchNPU 26.0.0 | TorchNPU 7.3.0 |
 | ----------------- | ---------- | ---------- | ---------- | ---------- |
+| 3.3.0 | Y | Y | Y | / |
 | 3.2.0 | Y | Y | Y | Y |
 | 3.1.0 | / | Y | Y | Y |
 | 3.0.0 | / | / | Y | Y |
@@ -49,48 +43,58 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 ## 版本使用注意事项
 
-- 以下能力仅支持Ascend 950PR&950DT系列产品：`quant_four_over_six_a5` 量化算子、rf_v3 块稀疏注意力 MXFP4 档位（`precision="mxfp4"`）、EQBSA qmode1 mix 路径、FFN 融合算子的融合路径（其他平台自动回退原生算子链）。
-- vLLM-Omni 联合镜像仅支持 linux/amd64 平台。
+- 以下新增能力仅支持Ascend 950PR&950DT系列产品：4/6 自适应量化的新增线性层和注意力层、`qbmm_swiglu_mxquant` 融合算子、`eagle_hadamard_quant` 算子、`sigmoid_mul_dynamic_mx_quant` 算子、`ada_relu2_block_estimate` 算子、`sparse_block_estimate` 融合核，以及 `block_causal_attention` 的 Flex 后端。
+- 以下新增能力仅支持Atlas 800I A2推理服务器：`eagle_indexed_gate_norm_modulate` 算子、`eagle_quant_batch_matmul_swiglu` 算子。
+- `block_causal_attention` 的 Flex 后端要求 FP16/BF16 输入、头维度 128，并在图捕获之外以 eager 模式推理。显式选择 `flex` 时，设备、输入或预编译依赖不满足要求会报错。默认使用 `piecewise`。
+- `transpose_dynamic_quant` 依赖 Triton-Ascend，仅支持 NPU 输入，不提供 CPU 回退。
+- 分布式稀疏注意力的原生 MXFP8 路径要求 Ascend 950PR&950DT 系列产品、CANN 9.2.0 beta.2 或更高版本，且所有 rank 均需加载原生注意力与元数据扩展。Ulysses 与 CP 组合要求输入分片已按全局 RainFusion 顺序预重排，且 batch 为 1、head dim 为 128。
 
-## 3.2.0更新说明
+## 3.3.0更新说明
 
 ### 新增特性
 
 | 编号 | 详细 |
 | :--- | :----------------------------------------------------------------------------------------------------------- |
-| 1    | 量化注意力函数式接口。新增公共 API `mindiesd.quant_attention`，将量化注意力执行逻辑沉淀为可复用函数式接口，调用方直接传入浮点 Q/K/V；`precision` 支持 FP8/MXFP8/MXFP4 三档，支持 BNSD/BSND 布局、可选 Q/K 旋转矩阵与注意力窗口配置；`FP8RotateQuantFA` 与公共入口统一执行逻辑，MXFP4/MXFP8 接入保留 legacy timestep 回退。 |
-| 2    | FP8 注意力模式枚举与 FIA 全量化路径扩展。新增 `FP8FAMode` 枚举（`HIGH_PRECISION`（默认）与 `C8V16_TILING512`），`QuantConfig`/`OnlineQuantConfig` 新增 `fp8_fa_mode` 配置项，一次性绑定量化块、`value_quant_mode` 与 `inner_precise`；FIA 算子新增 FP8 per-block V512 量化路径与 C8V16（inner_precise=4）全量化路径。 |
-| 3    | Eagle 块稀疏注意力算子族（EQBSA/EBSA）。新增 `eagle_quant_block_sparse_attention` 量化块稀疏注意力算子（Q/K INT8 + V FP8 混合精度，叠加量化与块稀疏降低长序列开销），并补齐 Ascend 950PR&950DT系列产品 qmode1 mix 路径；新增 `eagle_block_sparse_attention` 非量化块稀疏注意力算子，BlockK 支持放宽至 64（16 对齐）；MiniMax-H3 模型的 EQBSA 经 rf_v3 稀疏注意力路由接入。 |
-| 4    | BF16→FP4 自适应量化算子。新增 `quant_four_over_six_a5` 算子，支持 BF16 输入到 FP4（FLOAT4_E2M1）的 4/6 自适应动态 MX 量化（E8M0 缩放、blocksize=32），适配 Ascend 950PR&950DT系列产品。 |
-| 5    | FFN 融合算子。新增 FFN 前向融合算子，将 linear→act→linear 三次 kernel launch 融合为单 kernel，激活支持 gelu/silu/SwiGLU，适配 Ascend 950PR&950DT系列产品，其他平台自动回退原生算子链；提供 Python 接口 `mindiesd.layers.eagle_ffn_linear`。 |
-| 6    | USP 序列并行注意力。新增 `mindiesd.layers.usp.usp_attention` 接口，单次调用组合 Ulysses 序列并行、KV AllGather、通信量化（FP8 E4M3/MXFP8，量化 payload 与 scale 分离通信）与注意力计算，支持按 head 切分的双流 overlap 流水执行。 |
-| 7    | 稀疏注意力能力增强。`sparse_attention` 新增 `video_spans` 参数，单次 RainFusion 调用完成多视频 clip 的空间重排、全局 block 选择与原始 token 顺序恢复，非视频 token 保持 dense 计算；Ascend 950PR&950DT系列产品上 SparseLinearAttention 的 BLKK 对齐约束放宽至 16。 |
-| 8    | MXFP4 块稀疏注意力。rf_v3 稀疏注意力新增 `precision="mxfp4"` 档位，Q/K 经 Hadamard 旋转后量化为 FP4 E2M1 + E8M0 缩放，经 `aclnnBlockSparseAttentionV3` 执行，仅支持 Ascend 950PR&950DT系列产品。 |
-| 9    | 编译融合 pattern 扩展。Wan2.2 新增 5 类编译融合 pattern（qk_norm、AdaLN 调制、RoPE、FastGelu、残差门控）并支持 bf16/fp32 双精度与模型级 bf16 精度统一；MiniMax-H3 新增 RMSNorm/RoPE 融合与 AdaLN/SwiGLU/残差门控 Triton 单 kernel 融合；Qwen-Image 新增 RoPE 与 norm_out AdaLN 融合 pattern；配套新增 13 个 `FusionPatterns` 开关。 |
-| 10   | MoE MXFP8 的 GMMFR 融合支持。MXFP8 量化 MoE 场景下支持 GMMFR 融合，减少 MoE 前向计算的 kernel launch 与数据搬移。 |
-| 11   | 新融合算子 `mul_add` 与 `norm_rope_concat`。`mul_add` 实现 y = a + b*c 门控广播融合；`norm_rope_concat` 实现 LayerNorm/RMSNorm + RoPE + KV Concat 三合一融合，支持训练模式输出 mean/rstd。 |
-| 12   | mindie_bench 算子性能基准工具。新增 `benchmarks/scripts/mindie_bench.py` 命令行工具（run/report/compare 子命令），内置 NPU 后端与 FA/BSA/GMM/MM 算子定义，支持序列长度扫描、基线快照、HTML/CSV 报告与 CI 阈值门禁。 |
-| 13   | 构建加速。新增 `SKIP_ALL_OPS_PLUGIN_BUILD` 环境变量，算子与 plugin 缓存产物完整且兼容时跳过编译，缺失或不兼容时自动回退全量编译，默认行为不变。 |
-| 14   | DummyRun 工具链增强。量化参数统一为 `--quant {fp32,bf16,w8a8}`，w8a8 按设备感知选择量化格式（Ascend 950PR&950DT系列产品走 W8A8-MXFP8，Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器走 W8A8-DYNAMIC INT8）；Wan2.2 dummy run 新增帧数与分辨率配置。 |
-| 15   | 部署与生态扩展。vLLM-Omni 联合镜像基础镜像对齐 v0.32.0 并新增 Ascend 950PR&950DT系列产品版本；新增 MiniMax-H3、Qwen-Image-2.1、DiffSynth-Engine 推理部署指南与 FLUX.1-dev Cache-DiT 示例。 |
-| 16   | AdaLN 索引调制 MX 量化融合算子。新增公共 API `mindiesd.rms_norm_indexed_scale_shift_dynamic_mx_quant`，将 RMSNorm、索引 AdaLN 仿射（`x * (1 + scale[idx]) + shift[idx]`）与 32 元素动态 MX 量化（FP8 E4M3/E5M2、FP4 E2M1/E1M2）融合为一次调用，返回量化激活与 E8M0 块缩放，供下游量化矩阵乘使用。 |
-| 17   | 索引门控残差 AdaLN MX 量化融合算子。新增公共 API `mindiesd.indexed_gate_rms_norm_scale_shift_dynamic_mx_quant`，将门控残差（`residual + gate[idx] * branch`）、RMSNorm、索引 AdaLN 仿射（`x * (1 + scale[idx]) + shift[idx]`）与 32 元素动态 MX 量化（FP8 E4M3、MXFP4 E2M1/E1M2）融合为一次调用，返回量化结果与 E8M0 块缩放。 |
-| 18   | FIR 一维重采样算子。新增公共 API `mindiesd.fir_resample1d`，支持连续 FP32 `[B, C, T]` 输入、共享 12-tap 滤波器、2 倍上采样与 replicate padding；昇腾 NPU 上使用 Triton-Ascend 多相 Kernel，不支持时回退 PyTorch 参考实现。 |
+| 1    | 分布式稀疏注意力。新增 `mindiesd.parallel` 模块，公开 `distributed_sparse_attention` 接口与 `ParallelState` 状态类，在 Ulysses/CP 序列并行分片下完成 RainFusion rf_v2/rf_v3 稀疏注意力的多卡执行；支持串行与通算掩盖（overlap）两种集合通信调度，支持 BF16/FP16 浮点路径（Atlas 800I A2 推理服务器和 Atlas 800I A3 超节点服务器），以及混合精度（Q/K INT8 + V FP8）和原生 MXFP8 路径（Ascend 950PR&950DT 系列产品，使用 `rf_v3`）。`ParallelState.quantized_comm` 控制混合精度及 MXFP8 路径是否以量化格式传输，默认关闭。`sparse_attention` 同步新增 `bsa_backend`、`exec_kernel`、`pre_rearranged` 参数。 |
+| 2    | 块因果注意力接口。新增公共 API `mindiesd.block_causal_attention`，调用方传入双向可见的 token 区间 `spans`，即可完成“整体因果、区间内双向”的注意力计算，无需自行构造稠密 mask 或切分 Q/K/V 后拼接；后端支持 piecewise（分段 FA Score，默认）、flex（CATLASS DSL 预编译内核）与 auto（序列长度至少 28000、按因果和双向区间切分后至少 8 段，且设备、输入和执行模式满足要求时尝试 Flex，否则使用 piecewise）。发布分支提供将 Flex 所需依赖及 NPU 预编译内核打入 wheel 的构建流程。面向 Qwen-Image-2.1 等多模态模型的 Prefill 场景。 |
+| 3    | 索引调制融合算子。新增 `mindiesd.rms_norm_indexed_scale_shift`，将带权重 RMSNorm 与按行索引的 scale/shift 调制融合为一次调用（Ascend 950PR&950DT 系列产品在原生算子可用时使用 AscendC，其余受支持配置使用 Triton）；新增 `mindiesd.layernorm_scale_shift_indexed`，将参数表索引选择与 AdaLayerNorm 融合为单 kernel，不物化 gather 中间结果，面向 FLUX.3；新增原生算子 `eagle_indexed_gate_norm_modulate`，融合按索引门控的残差更新、RMSNorm 与仿射调制。新增 `mindiesd.fused_ops` 下的 Python 封装，覆盖索引归一化、索引门控及相关 Eagle 融合算子。 |
+| 4    | MX 量化融合算子。新增公共 API `mindiesd.rms_norm_indexed_scale_shift_dynamic_mx_quant`，将 RMSNorm、索引 AdaLN 仿射与 32 元素动态 MX 量化融合为一次调用；新增公共 API `mindiesd.indexed_gate_rms_norm_scale_shift_dynamic_mx_quant`，将门控残差、RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合为一次调用。两个接口均返回量化激活与 E8M0 块缩放，量化输出支持 FP8 E4M3/E5M2 与 MXFP4 E2M1/E1M2。 |
+| 5    | QKV 拆分、归一化与旋转融合算子。新增公共 API `mindiesd.split_qkv_norm_rope_concat`（Triton 实现，融合 packed QKV 拆分、逐头 Q/K RMSNorm、部分维度 NeoX RoPE 与拼接，可选拷贝 V）；新增原生算子 `eagle_split_norm_rope_concat`（融合 packed QKV 拆分、Q/K RMSNorm、RoPE 与输出布局变换，支持 Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器与Ascend 950PR&950DT系列产品）；`mindiesd.norm_rope_concat` 新增 Python 接口，支持独立配置输入/输出布局（BSND/BNSD）。 |
+| 6    | 量化矩阵乘融合算子。新增公共 API `mindiesd.qbmm_swiglu_mxquant`（CATLASS Python-DSL 实现，融合 QuantBatchMatmulV3、SwiGLU 与 DynamicMxQuant，支持 MXFP8/MXFP4 输入输出）；新增原生算子 `eagle_quant_batch_matmul_swiglu`（INT8 矩阵乘、FP32 反量化与 SwiGLU 融合，支持 ND 与 FRACTAL_NZ 两种权重布局）；新增公共 API `mindiesd.transpose_dynamic_quant`（将转置与动态量化融合为一次 kernel，替换“转置→动态量化→转置”算子链）。 |
+| 7    | MX 量化与门控融合算子。新增原生算子 `eagle_hadamard_quant`，对 BF16 输入分块执行 Hadamard 旋转后输出 MXFP4/MXFP8 量化值及 E8M0 缩放；新增原生算子 `sigmoid_mul_dynamic_mx_quant`，将 Sigmoid 门控与动态 MX 分组量化融合为一次调用。两个算子均仅支持Ascend 950PR&950DT系列产品。 |
+| 8    | FIR 一维重采样算子。新增公共 API `mindiesd.fir_resample1d`，支持连续 FP32 `[B, C, T]` 输入、共享 12-tap 滤波器、2 倍上采样与 replicate padding；昇腾 NPU 上使用 Triton-Ascend 多相 Kernel，不支持时回退 PyTorch 参考实现。新增能力查询接口 `mindiesd.is_fir_resample1d_supported`。 |
+| 9    | MXFP4 Rotate-Hadamard Linear。新增 `generate_hadamard_matrix` 与 `apply_hadamard_weight` 接口（`mindiesd.layers.quant.block_quant`），对线性层使用随机 Hadamard 矩阵旋转后再进行 MXFP4 量化。 |
+| 10   | 4/6 自适应量化算法接入量化入口。量化算法枚举新增 `MXFP4_FOUROVERSIX_DYNAMIC` 与 `W4A4_MXFP4_FOUROVERSIX_DYNAMIC`，并新增对应的线性层与注意力层实现。在 MXFP4 路径中，线性层激活及注意力的 Q/K 使用 `quant_four_over_six_a5`，注意力的 V 沿序列轴使用动态 MX 量化。 |
+| 11   | 量化注意力增强。`quant_attention` 新增 `rotation_mode="hadamard"`，支持在运行时生成 Q/K Hadamard 旋转矩阵。在 Ascend 950DT 上，原生 MXFP4 算子 `torch.ops.mindiesd.quant_flash_attn` 新增 Q/K 头维度 192、V 头维度 128 的非对称形态支持，该形态需直接调用原生算子。Eagle QBSA 算子支持 4bit Q/K/V 输入，并在 Ascend 950PR&950DT 系列产品的 qmode1 路径上新增可选 LSE 输出（`softmax_lse_flag`）。 |
+| 12   | 参考图独立块稀疏。`sparse_attention` 新增 `image_spans` 与 `image_sparsity` 参数，对 RF-v2/RF-v3 多段视频稀疏注意力中“视频查询参考图”的 KV 块独立执行 top-k 选择。文本等稠密区域与每段视频首帧保持稠密保护。两个参数须同时提供，默认均为空。 |
+| 13   | 稀疏块预测算子。新增稀疏块预测算子 `ada_relu2_block_estimate`（仅支持Ascend 950PR&950DT系列产品）；`sparse_block_estimate` 新增Ascend 950PR&950DT系列产品融合核，支持 BNSD 布局、FP16/BF16 输入、GQA 与 Q/K 序列尾块。 |
+| 14   | 编译后端能力扩展。新增 `BackendMode` 枚举与 `backend_mode` 配置项，统一编译后端的选择入口；新增 npugraph_ex 后端及其配置项 `npugraph_ex_options`；新增 Breakable Graph 断点分段捕获，按 `aclgraph_breakpoints` 将一张图切分为多段并逐段捕获为静态图；新增自动融合 pass gelu-quant（`enable_gelu_quant_fusion`）与 rope-cast（`enable_rope_cast_fusion`）；补充 FIA v2 自定义算子元数据推断与 Dynamo 兼容补丁（`MINDIE_SD_DYNAMO_COMPAT_PATCHES`，默认开启）。`backend_mode` 未显式设置时按原有布尔开关选路。GELU 量化融合、RoPE cast 融合和 ACLGraph pattern 开关默认关闭。Residual Add + LayerNorm pattern 开关和 Dynamo 兼容补丁默认开启。 |
+| 15   | 编译融合 pattern 扩展。新增 GroupNorm→SiLU 融合 pattern 及公共 API `mindiesd.group_norm_silu`；新增 Residual Add + LayerNorm 融合 pattern，支持 BF16/FP32 与 autocast 计算路径，支持 residual 被多个节点共享及多种 hidden size；Wan2.2 TI2V-5B 新增混合精度调制融合（Triton-Ascend 调制内核）。 |
+| 16   | 缓存命中时兼容 forward hooks。AttentionCache / DiTBlockCache 在缓存命中时按 PyTorch Module 的调用语义触发模型自带的 forward pre-hook 与 forward hook，hook 修改的是缓存结果的副本，不污染缓存；存在 backward hook、always_call hook 或 tracing 时回退为原生调用且不缓存。 |
+| 17   | EPLB 接入 MoE 前向。`fused_moe()` 和 `moe()` 新增 `eplb_hook` 参数，将动态专家负载均衡（EPLB）的专家布局更新接入 MoE 前向路径。在 EP 通信模式下，启用 EPLB 的可更新层使用动态 dispatcher，包含 `top_k >= ep_size` 的场景。 |
+| 18   | 性能优化。Laser Attention 新增原生 BF16 算子路径，直接使用 BF16 Q/K 并输出 BF16，减少输入和输出类型转换；FIA FP8 注意力在Ascend 950PR&950DT系列产品上新增按 KV head 分组的长序列调度，改善多 KV head 并行访问时的缓存局部性；`eagle_split_norm_rope_concat` 采用双 Token 合并写回；分布式稀疏注意力精简混合精度 Ulysses 的量化与打包流程。 |
+| 19   | 构建能力。multi-Torch wheel 构建配置新增 PyTorch 2.11、2.12、2.13 的插件变体，调整后的范围为 PyTorch 2.7～2.13，并提供将 `block_causal_attention` Flex 后端依赖和 NPU 预编译内核打入 wheel 的流程。实际交付件的插件清单和安装配套以发布包为准。 |
+| 20   | 文档与生态。SGLang 主仓接入了面向 MiniMax-H3 的 MindIE SD 量化注意力。Atlas 800I A2、Atlas 800I A3 和 Ascend 950PR&950DT 的 vLLM-Omni 联合镜像构建脚本更新了 PyPI 包依赖（`mindiesd==3.3.0`），并新增每日镜像构建流程。模型支持矩阵按模型类型、硬件和框架重组，细化 vLLM-Omni 的并行、稀疏、量化、缓存与编译能力，并新增 MiniMax H3-Image 等模型条目。新增 MiniMax-H3-Image 推理指南和 Rotate-Hadamard Linear 示例。在已有 MiniMax-H3 指南基础上补充 FlashGen 4 步 T2VA、SLA 与原生 C7 W4A4 QAT、FlashGen LoRA 离线合并脚本、A3 Lite 三段式 YAML 部署及 Atlas 800I A3 超节点服务器测试数据。扩充已有 Qwen-Image-2.1 指南中的部署配置和性能数据；“快速开始”示例由 Wan2.1 调整为 MiniMax-H3；新增通信矩阵附录、缓存 hook 兼容设计说明与更新后的架构总览图。 |
+| 21   | 算子基准。`mindie_bench` 新增 Eagle 量化块稀疏注意力（`eqbsa`）和稀疏块预测（`sbe`）的测试与报告。 |
 
 ### 修改特性
 
 | 编号 | 详细 |
 | :--- | :----------------------------------------------------------------------------------------------------------- |
-| 1    | MoE Dispatcher 接口参数重命名与语义澄清。`tokens_full` 更名为 `inputs_sharded`（默认值相应取反，语义保持不变），`reduce_results` 更名为 `reduce_routed_out`；`resolve_dispatcher_class` 的 `top_k` 调整为必填参数；`fused_moe`/`moe` 新增 `return_dispatcher_type`，可返回实际选用的 dispatcher 类型。迁移说明见“升级影响”。 |
-| 2    | TIK 算子构建容错。当 CANN toolkit 不再交付 TBE/TIK 工程模板时，构建流程由整次失败调整为探测缺失后跳过 TIK 算子构建并输出 WARNING，AscendC 算子构建流程不受影响。 |
-| 3    | 频率调节 plugin 执行方式调整。由手工流同步与 D2H/H2D 状态拷贝，统一调整为 `EXEC_NPU_CMD` 框架全异步执行，workspace/executor/ACL Tensor 生命周期由框架统一管理。 |
-| 4    | DummyRun 示例依赖版本调整。`examples/dummy_run` 依赖 diffusers 由 0.38.0 升级至 0.40.0、transformers 升级至 5.2.0。 |
+| 1    | 残差门控实现调整。`residual_gate_add` 和 `qwen_residual_gate_add` 改用原生 `torch.addcmul` 实现残差与门控分支的相加。 |
+| 2    | 量化 Flash Attention 后端算子更名。`QuantFlashAttn`、`QuantFlashAttnMetadata` 的后端算子名与 ACLNN 接口名增加 Eagle 前缀，避免与 CANN 算子命名冲突；Python 与 PyTorch 注册接口 `quant_flash_attn`、`quant_flash_attn_metadata` 的名称、参数与调用方式不变。 |
+| 3    | EPLB 认证密钥管理调整。worker 的 `auth_key` 由必传改为可省略。省略时优先读取环境变量 `EPLB_AUTH_KEY`，两处都缺省时生成随机密钥并记录告警。worker 和 scheduler 需使用相同密钥才能建立连接。 |
+| 4    | 频率调节 API 加载方式调整。优先从 OAM 成对解析频率执行 API 与工作区 API，仅当两者均存在时采用，否则成对回退到旧库，避免混用不同库的接口。 |
+| 5    | 发布元数据统一。以根目录 `version.py` 作为唯一版本源并按 Python packaging 规则规范化版本号，确保 wheel 元数据、wheel 文件名与发布归档名一致。 |
+| 6    | 依赖声明调整。`requirements.txt` 中 `torch`、`torch_npu` 由固定版本调整为版本下限（`torch>=2.9.0`、`torch_npu>=2.9.0`）；`triton-ascend` 由 3.2.1 调整为 3.2.2.post2；将 ZeroMQ 的 Python 包名修正为 `pyzmq`，并删除未引用的依赖 `decorator`、`attrs`。 |
+| 7    | 测试框架调整。`tests/UT` 仅保留 CPU 用例，`tests/ops` 仅保留依赖真实昇腾设备的算子用例；测试入口统一为 `tests/scripts/run_suites.py`；运行全量 CPU 测试时，对 `mindiesd/` 执行逐文件 80% 分支覆盖率检查。 |
 
 ### 删除特性
 
 | 编号 | 详细 |
 | :--- | :----------------------------------------------------------------------------------------------------------- |
-| 1    | 删除 FIA 与 Eagle 算子的 arch35 冗余内核副本（共 249 个文件），头文件引用统一收口至正式路径，正式路径缺失时编译期直接报错，不再静默回退。本次删除仅涉及内部 C++ 源码组织，不删除任何对外接口，运行时算法与精度路径不变。 |
+| 1    | 发布分支移除 `torch26` 插件变体。原先使用 multi-Torch wheel 且运行在 PyTorch 2.6 的环境，升级前需切换到本版交付件支持的 PyTorch 和 TorchNPU 配套组合。 |
+| 2    | 移除旧测试入口脚本 `tests/run.py`、`tests/UT/run.py`、`tests/run_incremental.py`、`tests/run_incremental_test.sh`、`tests/run_test.sh`，统一由 `tests/scripts/run_suites.py` 替代，增量执行改为 `--incremental` 参数。 |
 
 ### 接口变更说明
 
@@ -103,46 +107,67 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 | 类名/API原型 | 变更类别 | 变更说明 |
 | :----------- | :------- | :------- |
-| def mindiesd.quant_attention | 新增 | 量化注意力函数式公共接口，`precision` 支持 fp8/mxfp8/mxfp4 |
-| class mindiesd.FP8FAMode | 新增 | FP8 注意力模式枚举（HIGH_PRECISION / C8V16_TILING512） |
-| def mindiesd.layers.eagle_ffn_linear | 新增 | FFN 融合算子接口，Ascend 950PR&950DT系列产品走融合路径 |
-| def mindiesd.layers.residual_gate_add | 新增 | 残差门控融合算子接口 |
-| def mindiesd.layers.rms_norm_indexed_scale_shift_dynamic_mx_quant | 新增 | RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合算子，量化输出支持 FP8 E4M3/E5M2 与 MXFP4 E2M1/E1M2，并输出 E8M0 块缩放 |
-| def mindiesd.layers.indexed_gate_rms_norm_scale_shift_dynamic_mx_quant | 新增 | 索引门控残差 RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合算子，量化输出支持 FP8 E4M3 与 MXFP4 E2M1/E1M2，并输出 E8M0 块缩放 |
+| def mindiesd.block_causal_attention | 新增 | 块因果注意力接口，`backend` 支持 piecewise/flex/auto |
+| class mindiesd.parallel.ParallelState | 新增 | 分布式注意力的并行状态类，`quantized_comm` 用于选择混合精度或 MXFP8 路径的通信格式 |
+| def mindiesd.parallel.distributed_sparse_attention | 新增 | 分布式稀疏注意力接口（模块级导出，未加入 mindiesd 顶层命名空间） |
+| class mindiesd.RFMultiSpanPlan | 新增 | RainFusion 多区间计划 |
+| def mindiesd.build_rf_attention_plan | 新增 | 构建 RainFusion 注意力计划 |
+| def mindiesd.rf_multi_span_permutation | 新增 | 计算 RainFusion 多区间重排 |
+| def mindiesd.rms_norm_indexed_scale_shift | 新增 | RMSNorm 与索引调制融合算子 |
+| def mindiesd.rms_norm_indexed_scale_shift_dynamic_mx_quant | 新增 | RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合算子，量化输出支持 FP8 E4M3/E5M2 与 MXFP4 E2M1/E1M2，并输出 E8M0 块缩放 |
+| def mindiesd.indexed_gate_rms_norm_scale_shift_dynamic_mx_quant | 新增 | 索引门控残差 RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合算子，量化输出支持 FP8 E4M3/E5M2 与 MXFP4 E2M1/E1M2，并输出 E8M0 块缩放 |
+| def mindiesd.layernorm_scale_shift_indexed | 新增 | 参数表索引选择与 AdaLayerNorm 融合算子接口 |
+| def mindiesd.group_norm_silu | 新增 | GroupNorm 与 SiLU 融合算子接口 |
+| def mindiesd.norm_rope_concat | 新增 | LayerNorm/RMSNorm、RoPE 与 KV Concat 融合算子的 Python 接口，支持独立配置输入/输出布局 |
+| def mindiesd.split_qkv_norm_rope_concat | 新增 | packed QKV 拆分、逐头 Q/K RMSNorm、RoPE 与拼接融合算子接口（Triton 实现） |
+| def mindiesd.triton_split_qkv_norm_rope_concat | 新增 | `split_qkv_norm_rope_concat` 的 Triton 直调入口 |
+| def mindiesd.validate_split_qkv_norm_rope_concat_inputs | 新增 | `split_qkv_norm_rope_concat` 的输入校验接口 |
+| def mindiesd.qbmm_swiglu_mxquant | 新增 | 量化矩阵乘、SwiGLU 与动态 MX 量化融合算子接口 |
+| def mindiesd.transpose_dynamic_quant | 新增 | 转置与动态量化融合算子接口 |
 | def mindiesd.fir_resample1d | 新增 | FP32、共享 12-tap、2 倍上采样的 FIR 一维重采样接口，支持 Triton-Ascend 优化与 PyTorch 回退路径 |
 | def mindiesd.is_fir_resample1d_supported | 新增 | 判断给定输入是否支持 FIR Resample1D Triton-Ascend 优化路径的能力查询接口 |
-| def mindiesd.layers.usp.usp_attention | 新增 | USP 序列并行注意力接口（模块级导出，未加入 mindiesd 顶层命名空间） |
-| torch.ops.mindiesd 新增算子 | 新增 | eagle_block_sparse_attention、eagle_quant_block_sparse_attention、quant_four_over_six_a5、mul_add、norm_rope_concat、rms_norm_indexed_scale_shift_dynamic_mx_quant、indexed_gate_rms_norm_scale_shift_dynamic_mx_quant |
-| def mindiesd.fused_moe | 修改 | 参数 `tokens_full` 更名为 `inputs_sharded`（默认值相应取反）、`reduce_results` 更名为 `reduce_routed_out`，新增 `return_dispatcher_type` |
-| def mindiesd.sparse_attention | 修改 | 新增 `video_spans` 参数支持多视频稀疏注意力；rf_v3 新增 `precision="mxfp4"` 档位 |
-| class mindiesd.QuantConfig | 修改 | 新增 `fp8_fa_mode` 配置项 |
-| class mindiesd.OnlineQuantConfig | 修改 | 新增 `fp8_fa_mode` 配置项 |
+| def mindiesd.prepare_mxfp4_attention_metadata | 新增 | MXFP4 量化 Flash Attention 的元数据构造接口 |
+| def mindiesd.layers.quant.block_quant.generate_hadamard_matrix | 新增 | 随机 Hadamard 矩阵生成接口 |
+| def mindiesd.layers.quant.block_quant.apply_hadamard_weight | 新增 | Hadamard 矩阵乘接口 |
+| torch.ops.mindiesd 新增算子 | 新增 | indexed_adaln、eagle_split_norm_rope_concat、eagle_indexed_gate_norm_modulate、eagle_quant_batch_matmul_swiglu、eagle_rms_norm_indexed_scale_shift、eagle_hadamard_quant、sigmoid_mul_dynamic_mx_quant、ada_relu2_block_estimate、rms_norm_indexed_scale_shift_dynamic_mx_quant、indexed_gate_rms_norm_scale_shift_dynamic_mx_quant、split_qkv_norm_rope_concat（含 no_v 和 out 变体）、transpose_dynamic_quant、mixed_precision_modulation |
+| mindiesd.fused_ops 下的 Python 封装 | 新增 | `eagle_split_norm_rope_concat`、`eagle_indexed_gate_norm_modulate`、`eagle_quant_batch_matmul_swiglu`、`rms_norm_indexed_scale_shift`、`indexed_gate` |
+| enum mindiesd.compilation.BackendMode | 新增 | 编译后端模式枚举 |
+| class mindiesd.compilation.CompilationConfig | 修改 | 新增 `backend_mode`、`npugraph_ex_options`、`aclgraph_breakpoints`、`aclgraph_enable_patterns` 配置项 |
+| mindiesd.compilation.CompilationConfig.fusion_patterns | 修改 | 新增 `enable_gelu_quant_fusion`、`gelu_quant_approximate`、`enable_rope_cast_fusion`、`enable_add_layer_norm` 字段 |
+| torch.ops.mindiesd.eagle_quant_block_sparse_attention | 修改 | 扩展 4-bit Q/K/V 输入及指定设备上的 qmode1 LSE 输出，沿用 `softmax_lse_flag` |
+| def mindiesd.attention_forward | 修改 | 默认关闭 Dynamo 追踪。可在导入前设置 `MINDIE_SD_ATTENTION_DYNAMO_DISABLE=0` 恢复追踪 |
+| def mindiesd.quant_attention | 修改 | 新增 `rotation_mode`，用于在线 Hadamard 旋转，使用时须省略 `q_rot` 和 `k_rot`。MXFP4 路径新增 `qk_quant_fn`、`v_quant_fn`，用于替换 Q/K 和 V 的量化函数 |
+| def mindiesd.sparse_attention | 修改 | 新增 `image_spans`、`image_sparsity`、`bsa_backend`、`exec_kernel`、`pre_rearranged` 参数 |
+| def mindiesd.fused_moe | 修改 | 新增 `eplb_hook` 参数 |
+| def mindiesd.layers.moe.moe | 修改 | 新增 `eplb_hook` 参数 |
+| class mindiesd.layers.moe.MoEEplbHook / EplbWeightUpdate | 新增 | EPLB 前向 hook 与专家权重更新对象 |
+| `from mindiesd.layers.moe.moe import resolve_dispatcher_class` | 修改 | 新增 `eplb` 参数，在 EP 下拒绝 EPLB 与静态 dispatcher 的组合 |
+| class mindiesd.quantization.mode.QuantAlgorithm | 修改 | 新增 `MXFP4_FOUROVERSIX_DYNAMIC`、`W4A4_MXFP4_FOUROVERSIX_DYNAMIC` 枚举值 |
+| def mindiesd.layers.residual_gate_add / qwen_residual_gate_add | 修改 | 实现调整为原生 `torch.addcmul`，沿用原有接口签名 |
+| 测试入口脚本 | 删除 | 删除 `tests/run.py`、`tests/UT/run.py`、`tests/run_incremental.py`、`tests/run_incremental_test.sh`、`tests/run_test.sh` |
 
 ### 已解决的问题
 
 | 编号 | 类别 | 问题描述 |
-| :--- | :--- | :--- |
-| 1 | 算子与编译 | 部分 CANN toolkit 不再交付 TBE/TIK 工程模板导致 msopgen 失败、整次算子构建失败。 |
-| 2 | 算子与编译 | EQBSA 算子在 CANN 9.2.0 下因 `__simd_vf__` 非静态导致编译失败。 |
-| 3 | 算子与编译 | quant_four_over_six_a5 与 eagle_ffn 算子 `Ops::Base::ToString` 重定义导致全量构建链接失败。 |
-| 4 | 算子与编译 | eagle_ffn 算子 `math_util.h` 在不同 CANN 版本间包含路径不兼容导致构建失败。 |
-| 5 | 算子与编译 | torch_npu 2.9 起 dtype cast 分解方式变化导致 RMSNorm/RoPE 编译 pattern 全部失配。 |
-| 6 | 算子与编译 | Wan 残差门控编译 pattern 误匹配 FLUX 的反序操作数（x + gate * y），导致 broadcast 语义错误。 |
-| 7 | 稳定性与精度 | RainFusion rf_v2 在非规则对齐视频网格（如 MiniMax-H3 1344×768）上 block mask 与 NPU kernel 分块不一致，导致视频花图。 |
-| 8 | 稳定性与精度 | `lru_cache_by_attn_param` 的 `attn_cache` 为模块级全局字典，所有被装饰函数共享导致跨函数缓存污染。 |
-| 9 | 稳定性与精度 | `MXFP8RotateQuantFA` 以 device 端张量传入序列长度触发 `aten._local_scalar_dense`，导致 DiT aclgraph capture 在每个注意力层 graph break。 |
-| 10 | 稳定性与精度 | EPLB `UpdateTaskTransfer.update_emit_task` 使用阻塞式 `queue.put`，指令队列满时 worker 线程死锁。 |
-| 11 | 稳定性与精度 | 频率调节 plugin 手工流同步与 D2H/H2D 状态拷贝存在资源管理问题，导致 coredump/507035 异常。 |
-| 12 | 稳定性与精度 | 量化层 forward 内就地修改 `self.bias` dtype 导致 Dynamo guard 反复失效、重复编译。 |
-| 13 | 兼容性 | Atlas 800I A3超节点服务器新机型 soc_version=256 超出识别区间，导致设备无法识别、算子加载失败。 |
+| :--- | :--- | :------- |
+| 1 | 算子与编译 | 部分 CANN 版本将 `prof_common.h` 放置于 `pkg_inc/profiling/` 目录，导致编译 opapi 目标时报找不到头文件。 |
+| 2 | 算子与编译 | 构建脚本在构建完成后主动收回目录与文件的写权限，普通用户在同一源码目录重复构建时因无法覆盖已有文件而失败。 |
+| 3 | 稳定性与精度 | MXFP4 量化 Flash Attention 在物理序列长度与有效序列长度不一致时计算错误，BSND 布局下存在精度问题。 |
+| 4 | 稳定性与精度 | 稠密 MXFP4 注意力在 FP16 下计算指数导致精度偏差，补齐的 KV 被计入 softmax 分母，且大分数值场景存在溢出。 |
+| 5 | 稳定性与精度 | `norm_rope_concat` 的 RoPE 偏移表初始化缺少跨流水同步，在 Qwen-Image-2.1 接入时出现 Q/K 数值异常。 |
+| 6 | 稳定性与精度 | Wan AdaLayerNorm 编译 pattern 误匹配 FP32/BF16 混合 dtype 计算图。 |
+| 7 | 稳定性与精度 | AttentionCache 计算抛出异常后缓存未失效，后续命中路径复用陈旧结果。 |
+| 8 | 稳定性与精度 | `ShareMemoryManager` 清理时未关闭 ZMQ socket，重复调用 `init_share_memory()` 导致 socket 泄漏。 |
+| 9 | 兼容性 | FIA v2 自定义算子的元数据推断与 C++ 插件规则不一致，FP8 注意力路径在图模式下断图。 |
+| 10 | 兼容性 | 部分 TorchNPU 环境包装了 `os.getenv`，导致 Dynamo 在读取环境变量时断图。 |
+| 11 | 易用性 | EPLB worker 侧未配置认证密钥时抛出 `KeyError`，缺少与 scheduler 一致的密钥解析逻辑。 |
+| 12 | 兼容性 | 非特权容器中的非 root 用户即使具备所需访问权限，也可能因插件属主或属组不同而无法加载插件。现在按实际访问权限判断。 |
 
 ### 遗留问题
 
 | 编号 | 类别 | 问题描述 |
-| :--- | :--- | :--- |
-| 1 | 算子 | 持续补齐基于 CATLASS 和 Triton 实现的矩阵乘法算子。 |
-| 2 | 易用性提升 | 持续完善 Cache-DiT、DiffSynth-Engine 等第三方框架的端到端对接与可运行样例。 |
-| 3 | 性能提升 | 持续扩展并行通算掩盖与融合方案，推进 EPLB 与 MoE 融合的联合优化。 |
+| :--- | :--- | :------- |
+| 1 | 使用限制 | MiniMax-H3 的 Ref2VA 任务暂不支持 SLA 前缀 KV 保护，请保持 `protect_prefix_kv=false`。 |
 
 ## 升级影响
 
@@ -158,10 +183,10 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 ### 升级后对现行系统的影响
 
-- MoE接口参数已重命名：以关键字方式调用 `fused_moe(..., tokens_full=..., reduce_results=...)` 的既有代码需迁移为 `inputs_sharded=` / `reduce_routed_out=`；直接调用 `resolve_dispatcher_class` 的代码需显式传入 `top_k`。参数默认值语义保持不变（原 `tokens_full=True` 等价于现 `inputs_sharded=False`）。
-- 新版CANN toolkit（不再交付 TBE/TIK 工程模板）环境下 TIK 算子自动跳过构建，依赖 TIK 算子产物的构建流程需关注。
-- dummy run示例命令行参数调整：`--compute-precision` 与布尔 `--quant` 参数已移除，统一改用 `--quant {fp32,bf16,w8a8}`；`examples/dummy_run` 依赖 diffusers 升级至 0.40.0。
-- vLLM-Omni联合镜像基础镜像升级至 v0.32.0（Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品），镜像 tag 命名同步更新。
+- 直接调用 MindIE SD 自带 ACLNN 接口的应用，需将 `aclnnQuantFlashAttn` 和 `aclnnQuantFlashAttnMetadata` 的两阶段接口统一换为带 `Eagle` 前缀的名称，包括 `aclnnEagleQuantFlashAttn`、`aclnnEagleQuantFlashAttnMetadata` 及对应的 `GetWorkspaceSize` 接口。
+- 已使用 AttentionCache 或 DiTBlockCache 且模型注册了 forward pre-hook 或 forward hook 的应用，升级后缓存命中时也会执行这些 hook。如果业务代码在命中时手动补调同一 hook，请移除重复调用并核对输出。
+- 已使用 `torch.compile(fullgraph=True)` 且图内调用 `mindiesd.attention_forward` 的应用，需要复核整图编译。3.3.0 默认关闭该接口的 Dynamo 追踪。若需在图内使用该接口，请在导入 `mindiesd` 前设置 `MINDIE_SD_ATTENTION_DYNAMO_DISABLE=0` 并在目标环境验证。
+- 已使用 `MindieSDBackend` 编译的应用中，符合条件的 Residual Add 和 LayerNorm 会默认尝试融合。若需沿用 3.2.0 在该处的执行路径，请在编译前将 `CompilationConfig.fusion_patterns.enable_add_layer_norm` 设为 `False`。
 
 ## 病毒扫描结果及漏洞修补列表
 
@@ -169,9 +194,9 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 |防病毒软件名称|防病毒软件版本|扫描时间|扫描结果|
 |---|---|---|---|
-|QiAnXin|8.0.5.5260|2026-10-09 16:28:10|无病毒，无恶意|
-|Kaspersky|12.0.0.6672|2026-10-09 16:28:10|无病毒，无恶意|
-|Bitdefender|7.5.1.200224|2026-10-09 16:29:08|无病毒，无恶意|
+|QiAnXin|8.0.5.5260|2026-12-10 10:09:51|无病毒，无恶意|
+|Kaspersky|12.0.0.6672|2026-12-10 10:09:51|无病毒，无恶意|
+|Bitdefender|7.5.1.200224|2026-12-10 10:09:51|无病毒，无恶意|
 
 ### 漏洞修补列表
 
@@ -181,4 +206,4 @@ MindIE各组件需要配套使用，请勿跨版本混用。
 
 | 文档版本 | 发布日期 | 修改说明 |
 | -------- | -------- | -------- |
-| 01 | 2026-10-15 | 第一次正式发布。 |
+| 01 |  | 第一次正式发布。 |
