@@ -1,0 +1,104 @@
+name: Build and validate documentation HTML
+
+on:
+  # Keep execution of fork code under the platform's read-only, secret-free PR event.
+  pull_request:
+    branches: [dev, master, 'v*.*.*']
+    types: [open, update, reopen]
+
+permissions:
+  repository: read
+
+jobs:
+  docs-build:
+    name: Build and check site HTML
+    runs-on: [ubuntu-latest, x64, small]
+    timeout-minutes: 15
+    steps:
+      - name: Check out the PR source commit
+        env:
+          REPOSITORY: ${{ atomgit.repository }}
+          PR_NUMBER: ${{ atomgit.event.pull_request.number }}
+          BASE_REF: ${{ atomgit.event.pull_request.base.ref }}
+          BASE_SHA: ${{ atomgit.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ atomgit.event.pull_request.head.sha }}
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Expected the full base commit SHA from the PR event.' >&2
+            exit 1
+          fi
+          # The target publishes fork PR heads. Fetch both histories without a token.
+          remote="https://gitcode.com/${REPOSITORY}.git"
+          git init --quiet
+          git fetch --no-tags "$remote" \
+            "refs/heads/${BASE_REF}:refs/docs-ci/base" \
+            "refs/merge-requests/${PR_NUMBER}/head:refs/docs-ci/head"
+          if [ "$(git rev-parse refs/docs-ci/head)" != "$HEAD_SHA" ]; then
+            echo 'The PR source commit has changed since this run was queued.' >&2
+            exit 1
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if ! git fetch --no-tags "$remote" "$BASE_SHA"; then
+              echo "Could not fetch PR base commit $BASE_SHA. Update the PR against the target branch." >&2
+              exit 1
+            fi
+          fi
+          git checkout --quiet --detach "$HEAD_SHA"
+
+      - name: Select changes that affect the website
+        id: changes
+        env:
+          BASE_SHA: ${{ atomgit.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ atomgit.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}" -- \
+            docs/ .readthedocs.yaml .gitcode/workflows/docs_html_build.yml \
+            examples/cache/cache.py \
+            mindiesd/compilation/mindie_sd_backend.py)
+          if [ -n "$changed" ]; then
+            echo 'website=true' >> "$ATOMGIT_OUTPUT"
+          else
+            echo 'No documentation website inputs changed.'
+          fi
+
+      - name: Set up Python 3.11
+        if: ${{ steps.changes.outputs.website == 'true' }}
+        uses: setup-python
+        with:
+          python-version: '3.11'
+
+      - name: Build and verify the release-layout site
+        id: site
+        if: ${{ steps.changes.outputs.website == 'true' }}
+        env:
+          PIP_INDEX_URL: https://repo.huaweicloud.com/repository/pypi/simple
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/docs-ci
+          python -m unittest discover -s docs/tests -v 2>&1 | tee tmp/docs-ci/build.log
+          python -m pip install -r docs/requirements-docs.txt 2>&1 | tee -a tmp/docs-ci/build.log
+          python docs/build_docs.py --site-output tmp/docs-ci/html 2>&1 | tee -a tmp/docs-ci/build.log
+          tar --exclude=.buildinfo -czf tmp/docs-ci/preview.tar.gz -C tmp/docs-ci/html .
+
+      - name: Upload the website build log
+        if: ${{ always() && (steps.site.outcome == 'success' || steps.site.outcome == 'failure') }}
+        uses: upload-artifact
+        with:
+          name: docs-build-log
+          path: tmp/docs-ci/build.log
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the HTML preview
+        if: ${{ steps.site.outcome == 'success' }}
+        uses: upload-artifact
+        with:
+          name: docs-html-preview
+          path: tmp/docs-ci/preview.tar.gz
+          if-no-files-found: error
+          retention-days: 7

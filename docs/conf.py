@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-# coding=utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2024-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -14,6 +12,8 @@
 
 import os
 import shutil
+from pathlib import Path
+from posixpath import dirname, relpath
 
 PROJECT = "MindIE SD"
 COPYRIGHT_TEXT = "2024-2026, Huawei Technologies Co., Ltd."
@@ -47,7 +47,6 @@ SUPPRESS_WARNINGS = [
     "myst.header",
     "myst.xref_missing",
     "toc.not_included",
-    "toc.not_readable",
 ]
 
 HTML_THEME = "sphinx_book_theme"
@@ -60,7 +59,7 @@ HTML_THEME_OPTIONS = {
     "article_header_end": ["language-switcher.html", "article-header-buttons.html"],
 }
 
-_current_lang = os.environ.get("SPHINX_LANGUAGE", "en")
+_current_lang = "zh" if os.environ.get("SPHINX_LANGUAGE") == "zh" else "en"
 
 if _current_lang == "zh":
     language = "zh_CN"
@@ -68,36 +67,27 @@ if _current_lang == "zh":
 else:
     language = "en"
 
-# ReadTheDocs builds directly to <lang>/index.html; local builds use <lang>/html/index.html.
+# Read the Docs publishes <lang>/index.html. Local builds include /html/.
 _on_rtd = os.environ.get("READTHEDOCS") == "True"
-if _on_rtd:
-    _en_url = "../en/index.html" if _current_lang == "zh" else "index.html"
-    _zh_url = "../zh/index.html" if _current_lang == "en" else "index.html"
-else:
-    _en_url = "../en/html/index.html" if _current_lang == "zh" else "index.html"
-    _zh_url = "../zh/html/index.html" if _current_lang == "en" else "index.html"
+_html_dir = "" if _on_rtd else "html/"
+_language_names = {"en": "English", "zh": "\u4e2d\u6587"}
 
-HTML_CONTEXT = {
-    "current_language": _current_lang,
-    "current_language_name": "\u4e2d\u6587" if _current_lang == "zh" else "English",
-    "language_switcher_items": [
-        {
-            "name": "English",
-            "url": _en_url,
-            "lang_path": "en",
-        },
-        {
-            "name": "\u4e2d\u6587",
-            "url": _zh_url,
-            "lang_path": "zh",
-        },
-    ],
-}
+if not _on_rtd:
+    SUPPRESS_WARNINGS.append("toc.not_readable")
 
 
 def _inject_language_switcher(app, pagename, templatename, context, doctree):
-    context["current_language_name"] = HTML_CONTEXT["current_language_name"]
-    context["language_switcher_items"] = HTML_CONTEXT["language_switcher_items"]
+    docs_dir = Path(app.srcdir).parent
+    current_dir = dirname(f"{_current_lang}/{_html_dir}{pagename}.html")
+    items = []
+    for locale, name in _language_names.items():
+        target_page = pagename
+        if locale != _current_lang and not (docs_dir / locale / f"{pagename}.md").is_file():
+            target_page = "index"
+        target = f"{locale}/{_html_dir}{target_page}.html"
+        items.append({"name": name, "url": relpath(target, current_dir), "lang_path": locale})
+    context["current_language_name"] = _language_names[_current_lang]
+    context["language_switcher_items"] = items
 
 
 def _copy_shared_assets(app, exc):
@@ -134,7 +124,6 @@ globals().update(
         "exclude_patterns": EXCLUDE_PATTERNS,
         "templates_path": TEMPLATES_PATH,
         "html_static_path": HTML_STATIC_PATH,
-        "html_context": HTML_CONTEXT,
         "myst_enable_extensions": MYST_ENABLE_EXTENSIONS,
         "myst_heading_anchors": MYST_HEADING_ANCHORS,
         "suppress_warnings": SUPPRESS_WARNINGS,

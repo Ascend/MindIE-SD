@@ -1,0 +1,49 @@
+name: Trigger MindIE-SD Read the Docs builds
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 06:17 Asia/Shanghai.
+    - cron: '17 22 * * *'
+
+permissions:
+  repository: read
+
+jobs:
+  trigger-build:
+    if: ${{ atomgit.repository == 'Ascend/MindIE-SD' }}
+    runs-on: [ubuntu-latest, x64, small]
+    timeout-minutes: 5
+    steps:
+      - name: Queue Read the Docs latest and stable builds
+        env:
+          RTD_WEBHOOK_URL: ${{ vars.RTD_WEBHOOK_URL }}
+          RTD_WEBHOOK_TOKEN: ${{ secrets.RTD_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "${ATOMGIT_REF_NAME:-}" != dev ]]; then
+            echo 'Run this workflow on dev.' >&2
+            exit 1
+          fi
+          if [[ ! "${RTD_WEBHOOK_URL:-}" =~ ^https://app\.readthedocs\.org/api/v2/webhook/mindie-sd/[0-9]+/$ ]]; then
+            echo 'Set RTD_WEBHOOK_URL to the MindIE-SD Read the Docs webhook URL.' >&2
+            exit 1
+          fi
+          : "${RTD_WEBHOOK_TOKEN:?Configure the RTD_WEBHOOK_TOKEN repository secret.}"
+          stable_identifier=$(curl --fail --silent --show-error --max-time 30 \
+            'https://app.readthedocs.org/api/v3/projects/mindie-sd/versions/stable/' | \
+            jq -er 'select(.active == true) | .identifier | strings | select(length > 0)') || {
+            echo 'Could not resolve the active Read the Docs stable version.' >&2
+            exit 1
+          }
+          # The generic webhook matches automatic versions by identifier.
+          response=$(jq -cn --arg stable "$stable_identifier" \
+            '{token: env.RTD_WEBHOOK_TOKEN, branches: (["dev", $stable] | unique), default_branch: "dev"}' | \
+            curl --fail --silent --show-error --max-time 30 \
+              -H 'Content-Type: application/json' --data-binary @- "$RTD_WEBHOOK_URL")
+          if ! jq -e '.build_triggered == true and (.versions | (index("latest") != null and index("stable") != null))' \
+            <<< "$response" >/dev/null; then
+            echo 'Read the Docs did not queue both latest and stable.' >&2
+            exit 1
+          fi
+          echo 'Read the Docs queued latest and stable. Verify publication on the project Builds page.'

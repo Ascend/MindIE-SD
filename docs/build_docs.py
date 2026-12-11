@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-# coding=utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2024-2025. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -10,77 +8,140 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Build both Chinese and English documentation in one command."""
+"""Build the bilingual documentation locally or in the Read the Docs layout."""
 
+import argparse
+import json
+import logging
 import os
 import subprocess
 import sys
-import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
+from check_site import LANGUAGES, SiteError, check_site  # pylint: disable=no-name-in-module
 
-DOCS_DIR = os.path.dirname(os.path.abspath(__file__))
-BUILD_DIR = os.path.join(DOCS_DIR, "_build")
+DOCS_DIR = Path(__file__).resolve().parent
+REPOSITORY = DOCS_DIR.parent
+LOGGER = logging.getLogger(__name__)
 
 
-def build_lang(lang):
-    src_dir = os.path.join(DOCS_DIR, lang)
-    out_dir = os.path.join(BUILD_DIR, lang, "html")
-    env = os.environ.copy()
-    env["SPHINX_LANGUAGE"] = lang
-    cmd = [
-        sys.executable, "-m", "sphinx",
-        "-b", "html",
-        "-c", DOCS_DIR,
-        src_dir,
-        out_dir,
-    ]
-    logging.info(f"\n{'='*60}")
-    logging.info(f"Building {lang.upper()} documentation...")
-    logging.info(f"{'='*60}")
-    result = subprocess.run(cmd, env=env)
-    if result.returncode != 0:
-        logging.error(f"ERROR: {lang.upper()} build failed with code {result.returncode}")
-        sys.exit(result.returncode)
-    logging.info(f"{lang.upper()} build succeeded -> {out_dir}")
+def build_lang(language, output, warning_file=None):
+    env = {**os.environ, "SPHINX_LANGUAGE": language}
+    command = [sys.executable, "-m", "sphinx", "-b", "html", "-c", str(DOCS_DIR)]
+    if warning_file is not None:
+        env["READTHEDOCS"] = "True"
+        command.extend(
+            [
+                "-E",
+                "-a",
+                "-d",
+                str(warning_file.with_suffix(".doctrees")),
+                "-w",
+                str(warning_file),
+            ]
+        )
+    command.extend([str(DOCS_DIR / language), str(output)])
+    LOGGER.info("Building %s documentation in %s", language, output)
+    subprocess.run(command, env=env, check=True)
 
 
-def create_default_index():
-    index_path = os.path.join(BUILD_DIR, "index.html")
-    content = """<!DOCTYPE html>
-<html>
+def create_default_index(output, subdir):
+    (output / "index.html").write_text(
+        f"""<!DOCTYPE html>
+<html lang="en">
 <head>
-  <meta http-equiv="refresh" content="0; url=zh/html/index.html">
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0; url=zh/{subdir}index.html">
   <title>MindIE SD Documentation</title>
 </head>
 <body>
-  <p>Redirecting to <a href="zh/html/index.html">Chinese documentation</a>...</p>
-  <p>English version: <a href="en/html/index.html">English documentation</a></p>
+  <p>Redirecting to <a href="zh/{subdir}index.html">Chinese documentation</a>...</p>
+  <p>English version: <a href="en/{subdir}index.html">English documentation</a></p>
 </body>
 </html>
-"""
-    with open(index_path, "w", encoding="utf-8") as f:
-        f.write(content)
-    logging.info(f"\nDefault index created -> {index_path}")
+""",
+        encoding="utf-8",
+    )
+
+
+def source_state():
+    # Read the Docs supplies the revision of its managed checkout.
+    if os.environ.get("READTHEDOCS") == "True" and (commit := os.environ.get("READTHEDOCS_GIT_COMMIT_HASH")):
+        return commit, False
+
+    try:
+        git_options = {"cwd": REPOSITORY, "text": True, "stderr": subprocess.DEVNULL}
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], **git_options).strip()
+        changed = subprocess.check_output(
+            [
+                "git",
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--",
+                "docs/",
+                ".readthedocs.yaml",
+                "examples/cache/cache.py",
+                "mindiesd/compilation/mindie_sd_backend.py",
+            ],
+            **git_options,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None, None
+    return commit, bool(changed)
+
+
+def build_site(output):
+    """Build in a fresh directory using the production URL layout."""
+    source = source_state()
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise SiteError(f"{output}: expected an empty site output directory")
+
+    with TemporaryDirectory(prefix="mindie-sphinx-") as scratch:
+        unreadable = []
+        for language in LANGUAGES:
+            warnings = Path(scratch) / f"{language}.log"
+            build_lang(language, output / language, warnings)
+            # Both languages have a clean baseline for this diagnostic.
+            unreadable.extend(
+                line
+                for line in warnings.read_text(encoding="utf-8").splitlines()
+                if line.rstrip().endswith("[toc.not_readable]")
+            )
+        if unreadable:
+            raise SiteError("Unreadable toctree entries:\n" + "\n".join(unreadable))
+
+    create_default_index(output, "")
+    check_site(output)
+    if source_state() != source:
+        raise SiteError("The documentation source commit changed during the build")
+    if source[0] is None:
+        LOGGER.warning("No source revision available. Built and verified the site without build-info.json.")
+        return
+    (output / "build-info.json").write_text(
+        json.dumps({"commit": source[0], "dirty": source[1]}) + "\n", encoding="utf-8"
+    )
+    LOGGER.info("Verified bilingual site at %s (commit %s, dirty=%s)", output, *source)
 
 
 def main():
-    os.makedirs(BUILD_DIR, exist_ok=True)
-    build_lang("zh")
-    build_lang("en")
-    create_default_index()
-    logging.info(f"\n{'='*60}")
-    logging.info("All builds completed successfully!")
-    logging.info(f"  Chinese: {BUILD_DIR}/zh/html/index.html")
-    logging.info(f"  English: {BUILD_DIR}/en/html/index.html")
-    logging.info(f"  Default: {BUILD_DIR}/index.html (redirects to Chinese)")
-    logging.info(f"\nPreview with:")
-    logging.info(f"  python -m http.server 8080 --directory docs/_build")
-    logging.info(f"  Then open http://localhost:8080")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--site-output", type=Path, help="build and verify release-layout HTML")
+    args = parser.parse_args()
+    try:
+        if args.site_output is not None:
+            build_site(args.site_output)
+        else:
+            output = DOCS_DIR / "_build"
+            for language in LANGUAGES:
+                build_lang(language, output / language / "html")
+            create_default_index(output, "html/")
+            LOGGER.info("Preview with python -m http.server 8080 --directory docs/_build")
+    except (OSError, SiteError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Documentation build failed: {error}\n")
 
 
 if __name__ == "__main__":
