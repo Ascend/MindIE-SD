@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 import torch
 import torch.distributed as dist
@@ -63,6 +64,10 @@ def distributed_sparse_attention(
     used_len: int | None = None,
     bs: int | None = None,
     pre_rearranged: bool = False,
+    image_spans: list | None = None,
+    image_sparsity: float | None = None,
+    # Optional request-owned attention for each received Q/K/V head packet.
+    post_ulysses_attention: Callable[[int, int, torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
     # Host-only per-call diagnostics.
     return_stats: bool = False,
 ):
@@ -70,10 +75,18 @@ def distributed_sparse_attention(
 
     Mix uses INT8 Q/K, FP8 V; MXFP8 needs both native extensions on every rank; float modes send native values.
     State owns groups/caches; world/rank check Ulysses; used_len excludes padding; return_stats enables diagnostics.
+    Provide image_spans and image_sparsity together. Zero image sparsity disables Ref sparsity.
     """
     if not isinstance(state, ParallelState):
         raise TypeError("state must be a ParallelState owning the process groups")
     state._last_call_stats = None
+    if (image_spans is None) != (image_sparsity is None):
+        raise ValueError("image_spans and image_sparsity must be provided together or both omitted")
+    if image_sparsity is not None and (
+        isinstance(image_sparsity, bool) or not isinstance(image_sparsity, (int, float)) or not 0 <= image_sparsity <= 1
+    ):
+        raise ValueError("image_sparsity must be a number within [0, 1]")
+    ref_sparse_enabled = bool(image_spans) and image_sparsity is not None and image_sparsity > 0
     if sparse_type == "rf_v2" and getattr(state, "cp_group", None) is not None:
         if not hasattr(_layers, "rf_v2_block_sparse_attention"):
             raise ValueError("RF-v2 CP requires the CP consumer integration")
@@ -106,6 +119,13 @@ def distributed_sparse_attention(
     group = state.group
     world, rank = topology.resolve_world_rank(group, world, rank)
     kv_group = state.cp_group
+    supports_ref_attention = (
+        sparse_type == "rf_v3" and precision == "mix" and not state.quantized_comm and kv_group is None
+    )
+    if ref_sparse_enabled and not supports_ref_attention:
+        raise ValueError("Distributed Ref sparsity requires RF-v3 mix with BF16 communication and pure Ulysses")
+    if post_ulysses_attention is not None and (not supports_ref_attention or pre_rearranged or image_spans):
+        raise ValueError("Custom packet attention requires RF-v3 mix with BF16 communication and original row order")
     kv_rank = None
     if kv_group is not None:
         from .hybrid_sparse_attention import resolve_cp_rank
@@ -213,6 +233,37 @@ def distributed_sparse_attention(
     run_options = dict(scale=scale, sparsity=sparsity, inner_precise=inner_precise)
     if kv_group is not None:
         run_options.update(cp_group=kv_group, kv_gather_rank=kv_rank)
+    if ref_sparse_enabled:
+        from ..layers.flash_attn.sparse_flash_attn import sparse_attention
+        from ..rf_attention import build_rf_attention_plan
+
+        plan = None
+        if pre_rearranged:
+            plan = build_rf_attention_plan(spans, config.used_len, device=q.device)
+
+        def ref_attention(*tensors):
+            if plan is not None:
+                tensors = tuple(tensor.index_select(1, plan.inverse) for tensor in tensors)
+            output = sparse_attention(
+                *tensors,
+                video_spans=spans,
+                image_spans=image_spans,
+                image_sparsity=image_sparsity,
+                sparse_type=sparse_type,
+                scale=scale,
+                head_num=tensors[0].shape[2],
+                input_layout="BSND",
+                inner_precise=inner_precise,
+                block_size=block_size_kv,
+                sparsity=sparsity,
+                precision=precision,
+                bsa_backend=bsa_backend,
+            )
+            return output if plan is None else output.index_select(1, plan.permutation)
+
+        run_options["ref_attention"] = ref_attention
+    if post_ulysses_attention is not None:
+        run_options["post_ulysses_attention"] = post_ulysses_attention
     out, call_counts = chain.run(q, k, v, **run_options)
 
     try:

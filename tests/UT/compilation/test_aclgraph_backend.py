@@ -246,10 +246,8 @@ class TestAclGraphBackend(unittest.TestCase):
         output_actual = output_padded[:short_len]
         golden = model(short_inp)
 
-        self.assertTrue(
-            torch.allclose(golden, output_actual),
-            "Padded-path output should match golden after slicing",
-        )
+        # Changing the batch length can change how CPU Linear accumulates float32 values.
+        torch.testing.assert_close(output_actual, golden)
 
     def test_padding_equal_input_no_extra_copy(self):
         max_len, dim = 64, 32

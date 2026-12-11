@@ -123,7 +123,20 @@ class Chain(MixedProducer, BF16Primitives):
         dist.all_to_all_single(recv, send, group=self.group)
         counts["a2a_calls"] += 1
 
-    def run(self, q, k, v, *, scale, sparsity, inner_precise, cp_group=None, kv_gather_rank=None):
+    def run(
+        self,
+        q,
+        k,
+        v,
+        *,
+        scale,
+        sparsity,
+        inner_precise,
+        cp_group=None,
+        kv_gather_rank=None,
+        ref_attention=None,
+        post_ulysses_attention=None,
+    ):
         """Manage execution state and dispatch precision; return output and per-call counts."""
         counts = {"allreduce": 0, "a2a_calls": 0, "fused_stages": 0}
         self._reset_call_stats()
@@ -152,6 +165,18 @@ class Chain(MixedProducer, BF16Primitives):
                     sparsity=sparsity,
                     inner_precise=inner_precise,
                     counts=counts,
+                )
+            elif ref_attention is not None or post_ulysses_attention is not None:
+                result = self._run_bf16(
+                    q,
+                    k,
+                    v,
+                    scale=scale,
+                    sparsity=sparsity,
+                    inner_precise=inner_precise,
+                    counts=counts,
+                    ref_attention=ref_attention,
+                    post_ulysses_attention=post_ulysses_attention,
                 )
             else:
                 execute = self._run_mix if self.precision == "mix" and self.state.quantized_comm else self._run_bf16
@@ -245,7 +270,9 @@ class Chain(MixedProducer, BF16Primitives):
             self._run_serial(sends, result_view, _run_fa, counts)
         return result, counts
 
-    def _run_bf16(self, q, k, v, *, scale, sparsity, inner_precise, counts):
+    def _run_bf16(
+        self, q, k, v, *, scale, sparsity, inner_precise, counts, ref_attention=None, post_ulysses_attention=None
+    ):
         """Exchange BF16 heads; eligible head-major inputs alias round-robin packets."""
         mapping = self.reorder_mapping
         bs, local, world, chunks, width, dim = (
@@ -318,7 +345,22 @@ class Chain(MixedProducer, BF16Primitives):
 
         result = torch.empty(bs, local, mapping.hc, dim, dtype=q.dtype, device=q.device)
         result_view = result.view(bs, local, world, mapping.head_groups, dim)
-        if self.state.overlap_comm:  # pylint: disable=no-member  # Caller supplies ParallelState.
+        if ref_attention is not None or post_ulysses_attention is not None:
+
+            def compute_ref_head(chunk, rq, rk, rv, out_dst):
+                tensors = tuple(_q.from_send(packet)[:, : mapping.used_len].contiguous() for packet in (rq, rk, rv))
+                if post_ulysses_attention is not None:
+                    output = post_ulysses_attention(chunk, chunks, *tensors)
+                else:
+                    output = ref_attention(*tensors)
+                out_dst.copy_(output)
+                counts["quantized_bsa_after_comm_calls"] = counts.get("quantized_bsa_after_comm_calls", 0) + 1
+
+            if self.state.overlap_comm:
+                self._run_overlap(sends, result_view, compute_ref_head, counts)
+            else:
+                self._run_serial(sends, result_view, compute_ref_head, counts)
+        elif self.state.overlap_comm:  # pylint: disable=no-member  # Caller supplies ParallelState.
 
             def compute_ready_head(chunk, rq, rk, rv, out_dst):
                 tensors, pooled = self._prepare_bf16_head(rq, rk, rv)

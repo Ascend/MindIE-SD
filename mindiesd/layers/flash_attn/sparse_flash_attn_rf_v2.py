@@ -488,16 +488,17 @@ def _multi_span_permutation(
     back to dense attention.
     """
     spans = sorted([(*span, False) for span in spans] + [(*span, True) for span in image_spans])
+    dense_ranges = []
     previous_end = 0
     for start, _, length, _ in spans:
         if start < previous_end:
             raise ParametersInvalid("image_spans and video_spans must not overlap.")
+        if start > previous_end:
+            dense_ranges.append(torch.arange(previous_end, start, device=device, dtype=torch.long))
         previous_end = start + length
-    all_indices = torch.arange(sequence_len, device=device, dtype=torch.long)
-    is_video = torch.zeros(sequence_len, device=device, dtype=torch.bool)
-    for start, _, length, _ in spans:
-        is_video[start : start + length] = True
-    dense_indices = all_indices[~is_video]
+    if previous_end < sequence_len:
+        dense_ranges.append(torch.arange(previous_end, sequence_len, device=device, dtype=torch.long))
+    dense_indices = torch.cat(dense_ranges) if dense_ranges else torch.empty(0, device=device, dtype=torch.long)
     dense_cursor = 0
     position = 0
     parts = []

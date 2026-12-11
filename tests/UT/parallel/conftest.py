@@ -37,7 +37,7 @@ def fake_npu():
 
 @pytest.fixture
 def producer(monkeypatch):
-    package = new_package("_parallel_pipeline_contracts", monkeypatch)
+    package = new_package("mindiesd._parallel_pipeline_contracts", monkeypatch)
     layers = types.ModuleType(package.__name__ + "._layers")
     stock = native_rf_functions()
     layers.do_multi_span_tensor_rearrange_pooling = stock["do_multi_span_tensor_rearrange_pooling"]
