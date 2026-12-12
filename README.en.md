@@ -13,7 +13,7 @@
     <a href="#wechat-community">
         <img alt="Community QR Code" src="https://img.shields.io/badge/Community-WeChat-07C160">
     </a>
-    <a href="./LICENSE.md">
+    <a href="./LICENSE">
         <img alt="License" src="https://img.shields.io/badge/License-Mulan-blue">
     </a>
     <a href="https://meeting.ascend.osinfra.cn/?sig=sig-MindIE-SD">

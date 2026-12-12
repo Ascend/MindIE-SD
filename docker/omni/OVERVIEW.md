@@ -317,7 +317,7 @@ Refer to the [MindIE SD documentation](https://gitcode.com/Ascend/MindIE-SD/blob
 
 ## License & Disclaimer
 
-This image is licensed under the **Mulan Permissive Software License, Version 2 (Mulan PSL v2)**. See the [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/dev/LICENSE.md) file for the full text.
+This image is licensed under the **Mulan Permissive Software License, Version 2 (Mulan PSL v2)**. See the [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/dev/LICENSE) file for the full text.
 
 By pulling and using this container image, you accept the terms and conditions of the Huawei Container License Agreement. A copy of the license is available at: <https://www.hiascend.com/en/legal/ascendhub-download>
 

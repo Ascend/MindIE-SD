@@ -317,7 +317,7 @@ Wan2.2 dummy weight verification PASSED
 
 ## 许可证/免责声明
 
-本镜像采用 **木兰宽松许可证 第2版（Mulan PSL v2）** 授权。完整许可文本请参见 [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/dev/LICENSE.md) 文件。
+本镜像采用 **木兰宽松许可证 第2版（Mulan PSL v2）** 授权。完整许可文本请参见 [LICENSE](https://gitcode.com/Ascend/MindIE-SD/blob/dev/LICENSE) 文件。
 
 拉取并使用本容器镜像即表示您接受华为容器许可协议的条款和条件。许可副本可通过以下地址获取：<https://www.hiascend.com/legal/ascendhub-download>
 
