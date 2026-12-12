@@ -40,7 +40,11 @@
    | max_move | — | EX 模式下最大移动专家数量 |
    | redundant | — | 冗余专家数 |
    | mode | 必填 | A2A / AG / EX |
+   | `--host` | `localhost` | EPLB 调度器的监听地址。多机部署时配置为 worker 可访问的本机地址。 |
+   | `--port` | `50001` | EPLB 调度器监听的 TCP 端口。 |
    | auth_key | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥 |
+
+   worker 的 `ip` 应指向调度器的监听地址，`port` 应与调度器的 `--port` 一致。连接方向和认证信息见[通信矩阵](../appendix/communication_matrix.md)。
 
    调度器和所有 worker 主机必须配置相同的非空密钥。例如，使用 `python -c "import secrets; print(secrets.token_hex(16))"` 生成密钥，并在所有主机上将 `EPLB_AUTH_KEY` 设置为该值。空字符串或仅含空白的密钥会被拒绝。调度器自动生成的密钥不会写入日志或分发给 worker。需要 worker 连接时请配置共享密钥。
 

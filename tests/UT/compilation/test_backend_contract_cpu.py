@@ -64,12 +64,15 @@ def test_graph_backend_default_and_acl_selection(monkeypatch):
         capture_backend.assert_called_once_with(model, inputs)
 
 
-def test_compile_freezing_disabled_runs_real_graph(monkeypatch):
+def test_compile_freezing_disabled_runs_real_graph(monkeypatch, tmp_path):
     monkeypatch.setattr(CompilationConfig, "enable_freezing", False)
+    dump_dir = tmp_path / "fx"
+    monkeypatch.setenv("MINDIE_SD_DUMP_FX_DIR", str(dump_dir))
     module = fx.symbolic_trace(lambda x: (x.sin() + 2,))
-    values = [torch.randn(2, 3)]
+    values = [torch.arange(6, dtype=torch.float32).reshape(2, 3) / 7]
     compiled = backend.MindieSDBackend().compile(module, values)
-    torch.testing.assert_close(compiled(*values)[0], module(*values)[0])
+    torch.testing.assert_close(compiled(*values)[0], module(*values)[0], rtol=0, atol=0)
+    assert not dump_dir.exists()
 
 
 def legacy_backend_without_observer():

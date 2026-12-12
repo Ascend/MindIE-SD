@@ -406,11 +406,6 @@ class MindieSDBackend:
             self.__class__.apply_redundant_node_elimination_pass(fx_graph, inputs)
             # make sure we add freezing passes after constant folding
             self.__class__.apply_decompose_auto_functionalized_pass(fx_graph)
-            # 与 npugraph_ex 路径同一落盘开关：抓 default/with_compile 最终喂给
-            # 捕获的图，用于和 npugraph_ex dump 对比量化链（cast/quant）的去向。
-            from .npugraph_ex_backend import _dump_fx_graph
-
-            _dump_fx_graph(fx_graph, "compiled_fx")
             logger.debug("Graph after compiling:")
             if logger.isEnabledFor(DEBUG_LOG_LEVEL):
                 logger.debug(fx_graph.print_readable(print_output=False))

@@ -43,6 +43,10 @@ init_share_memory(instance_world_size, instance_id, master_addr="127.0.0.1", bas
 |master_addr| `str` | No | `"127.0.0.1"` | ZMQ communication master address |
 |base_port| `int` | No | `5555` | ZMQ base port |
 
+ZMQ uses two TCP ports. The PUB port is `base_port + device_id + 100`, and the REP port is `base_port + device_id + 101`. The device ID comes from `torch.npu.current_device()`. With the default `base_port=5555`, device 0 uses `5655` for PUB and `5656` for REP.
+
+The primary and secondary instances in a group must use the same port pair. When running multiple groups on a host, configure `base_port` so that their port pairs do not overlap on the same listening address. See the [communication matrix](../appendix/communication_matrix.md) for connection direction and authentication details.
+
 ### share_memory
 
 Move a model to shared NPU memory.

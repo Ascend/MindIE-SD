@@ -43,6 +43,10 @@ init_share_memory(instance_world_size, instance_id, master_addr="127.0.0.1", bas
 |master_addr| `str` | 否 | `"127.0.0.1"` | ZMQ 通信主地址 |
 |base_port| `int` | 否 | `5555` | ZMQ 基础端口 |
 
+ZMQ 使用两个 TCP 端口。PUB 端口为 `base_port + device_id + 100`，REP 端口为 `base_port + device_id + 101`。其中 `device_id` 由 `torch.npu.current_device()` 获取。使用默认 `base_port=5555` 时，设备 0 的 PUB 和 REP 端口分别为 `5655` 和 `5656`。
+
+同组主从实例应使用同一对端口。同一主机上启动多组实例时，请调整 `base_port`，使各组在同一监听地址上的两个端口互不重叠。连接方向和认证信息见[通信矩阵](../appendix/communication_matrix.md)。
+
 ### share_memory
 
 将模型迁移到共享 NPU 显存。

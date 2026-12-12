@@ -1,11 +1,13 @@
 # Environment Variables
 
-This document describes the environment variables related to MindIE SD, including log level, log output to stdout or file, log path, log rotation, verbose logging, and the operator and PyTorch plugin cache reuse switch for CI builds. It applies to users who need to configure MindIE SD logging behavior.
+This document describes MindIE SD environment variables for logging, fused attention operator selection, and CI builds, along with their settings and defaults.
 
 **Table 1** Environment variables
 
 | Environment Variable | Description | Configuration | Default |
 | -- | -- | -- | -- |
+| `MINDIE_SD_FA_TYPE` | Overrides the fused attention operator selected manually in `attention_forward`. | Applies when `fused=True`, `opt_mode="manual"`, and `use_env_override=True` (the default). Supported values are `prompt_flash_attn`, `fused_attn_score`, and `ascend_laser_attention`. | When unset or empty, uses the caller's `op_type`, which defaults to `fused_attn_score`. |
+| `MINDIESD_PLUGIN_VARIANT` | Selects a specific MindIE SD custom operator plugin on NPU. | Set before importing MindIE SD, for example, `export MINDIESD_PLUGIN_VARIANT=torch210` with PyTorch 2.10. Accepted values are `torch27`, `torch28`, `torch29`, `torch210`, `torch211`, `torch212`, and `torch213`. Use this override only when the wheel contains the selected variant and it matches the installed PyTorch major.minor version. | When unset or blank, a multi-version wheel selects the plugin by the PyTorch major.minor version. A fixed-layout wheel without variant directories loads `plugin/libPTAExtensionOPS.so`. Leave the override unset for this layout. |
 | MINDIE_LOG_LEVEL | MindIE SD log level. | Supports levels: "critical", "error", "warn", "info", "debug", and "null". When set to "null", logging is disabled. Supports component-specific configuration: `export MINDIE_LOG_LEVEL="sd:debug"` where "sd:" specifies the MindIE SD component (the prefix can be omitted). | info |
 | MINDIE_LOG_TO_STDOUT | MindIE SD log stdout control switch. | Supports "true", "1", "false", and "0". "true" or "1" enables, "false" or "0" disables. Supports component-specific configuration: `export MINDIE_LOG_TO_STDOUT="sd:true"` where "sd:" specifies the MindIE SD component (the prefix can be omitted). | true |
 | MINDIE_LOG_TO_FILE | MindIE SD log file persistence control switch. | Supports "true", "1", "false", and "0". "true" or "1" enables, "false" or "0" disables. Supports component-specific configuration: `export MINDIE_LOG_TO_FILE="sd:true"` where "sd:" specifies the MindIE SD component (the prefix can be omitted). | true |
@@ -13,3 +15,5 @@ This document describes the environment variables related to MindIE SD, includin
 | MINDIE_LOG_ROTATE | MindIE SD rotation configuration. | Supports rotation period "-s" with values: "daily", "weekly", "monthly", "yearly", and positive integers (interpreted as days). Supports max file size "-fs" in MB (e.g., "-fs 20"). Supports max file count "-r" (e.g., "-r 10"). Can combine all: `export MINDIE_LOG_ROTATE="-s 10 -fs 20 -r 10"`. | -s 30 -fs 20 -r 10 |
 | MINDIE_LOG_VERBOSE | MindIE SD verbose logging switch. | Supports "true", "1", "false", "0". "true" or "1" enables, "false" or "0" disables. Supports component-specific configuration: `export MINDIE_LOG_VERBOSE="sd:true"` where "sd:" specifies the MindIE SD component (the prefix can be omitted). | true |
 | SKIP_ALL_OPS_PLUGIN_BUILD | Operator and PyTorch plugin cache reuse switch for CI builds only. | When set to "1", complete cached operator artifacts allow the incremental build to skip kernel compilation. Plugin compilation is skipped only when the cached `libPTAExtensionOPS.so` can be loaded by the current PyTorch. Missing, incomplete, or unloadable artifacts automatically fall back to a full build. | 0 |
+
+On A5, selecting `prompt_flash_attn` or `ascend_laser_attention` in manual mode falls back to `fused_attn_score`. The `ascend_laser_attention` operator also falls back to `fused_attn_score` if the Q or KV sequence length is shorter than 2048.

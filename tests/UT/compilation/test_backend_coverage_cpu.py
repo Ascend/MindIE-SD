@@ -12,7 +12,6 @@
 
 """CPU contracts for graph backend routing, compatibility and capture boundaries."""
 
-import builtins
 import contextlib
 import importlib
 import os
@@ -186,24 +185,6 @@ def test_compile_fx_signature_compatibility(style, monkeypatch):
     assert seen == [(graph, inputs, options)]
 
 
-def test_fx_dump_is_optional_and_reports_write_errors(tmp_path, monkeypatch):
-    module = fx.symbolic_trace(lambda value: value + 1)
-    monkeypatch.delenv("MINDIE_SD_DUMP_FX_DIR", raising=False)
-    npu_ex._dump_fx_graph(module, "disabled")
-    assert not list(tmp_path.iterdir())
-    monkeypatch.setenv("MINDIE_SD_DUMP_FX_DIR", str(tmp_path))
-    npu_ex._dump_fx_graph(module, "cpu_graph")
-    paths = list(tmp_path.glob("cpu_graph_*.py"))
-    assert len(paths) == 1
-    assert paths[0].read_text(encoding="utf-8") == module.code
-    warning = Mock()
-    monkeypatch.setattr(npu_ex.logger, "warning", warning)
-    with monkeypatch.context() as scoped:
-        scoped.setattr(builtins, "open", Mock(side_effect=OSError("read-only destination")))
-        npu_ex._dump_fx_graph(module, "failed")
-    warning.assert_called_once()
-
-
 def npu_rotary_mul(value, cos, sin, mode):
     return cpu_fused_ops.rope(value, cos, sin, mode)
 
@@ -238,7 +219,9 @@ def test_npugraph_fusion_options_rewrite_real_rope_chain(monkeypatch):
 
 
 @pytest.mark.parametrize("force_eager,capture_available", [(False, False), (True, False), (True, True)])
-def test_npugraph_backend_real_aot_and_optional_capture(force_eager, capture_available, cpu_capture, monkeypatch):
+def test_npugraph_backend_real_aot_and_optional_capture(
+    force_eager, capture_available, cpu_capture, monkeypatch, tmp_path
+):
     compiled_graphs = []
 
     def compile_fx(graph, inputs, options):
@@ -247,6 +230,8 @@ def test_npugraph_backend_real_aot_and_optional_capture(force_eager, capture_ava
 
     monkeypatch.setattr(torch.npu, "npugraph_ex", SimpleNamespace(compile_fx=compile_fx), raising=False)
     monkeypatch.setattr(acl, "npu_graph_available", capture_available)
+    dump_dir = tmp_path / "fx"
+    monkeypatch.setenv("MINDIE_SD_DUMP_FX_DIR", str(dump_dir))
     configured = {"force_eager": force_eager}
     monkeypatch.setattr(CompilationConfig, "npugraph_ex_options", configured)
     module = fx.symbolic_trace(lambda value, scale: (value.sin() * scale,))
@@ -254,11 +239,12 @@ def test_npugraph_backend_real_aot_and_optional_capture(force_eager, capture_ava
     compiled = npu_ex.create_npugraph_ex_backend()(module, [values, 2])
     for offset in (0, 1):
         actual = values + offset
-        torch.testing.assert_close(compiled(actual, 2)[0], actual.sin() * 2)
+        torch.testing.assert_close(compiled(actual, 2)[0], actual.sin() * 2, rtol=0, atol=0)
     assert compiled_graphs
     assert compiled_graphs[0][1]["force_eager"] is force_eager
     assert configured == {"force_eager": force_eager}
     assert bool(cpu_capture) is (force_eager and capture_available)
+    assert not dump_dir.exists()
 
 
 def test_capture_static_inputs_scalar_keys_and_validation(cpu_capture, monkeypatch):
@@ -376,8 +362,10 @@ def test_backend_routes_patterns_and_breakpoints(mode, cpu_capture, monkeypatch)
         assert len(cpu_capture) >= 2
 
 
-def test_compile_freezing_preserves_selected_inputs_and_boxed_contract(monkeypatch):
+def test_compile_freezing_preserves_selected_inputs_and_boxed_contract(monkeypatch, tmp_path):
     monkeypatch.setattr(CompilationConfig, "enable_freezing", True)
+    dump_dir = tmp_path / "fx"
+    monkeypatch.setenv("MINDIE_SD_DUMP_FX_DIR", str(dump_dir))
     module = fx.symbolic_trace(lambda value: (value + 3,))
     values = torch.arange(4, dtype=torch.float32)
     monkeypatch.setattr(backend, "freeze", lambda original, graph, inputs: (module, [1]))
@@ -389,8 +377,9 @@ def test_compile_freezing_preserves_selected_inputs_and_boxed_contract(monkeypat
     compiled = backend.MindieSDBackend().compile(module, [torch.zeros(1), values])
     assert compiled._boxed_call is True
     boxed = [torch.zeros(1), values]
-    torch.testing.assert_close(compiled(boxed)[0], values + 3)
+    torch.testing.assert_close(compiled(boxed)[0], values + 3, rtol=0, atol=0)
     assert not boxed
+    assert not dump_dir.exists()
 
 
 def test_dynamo_probe_patch_only_changes_failed_optional_probes(monkeypatch):

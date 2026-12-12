@@ -25,8 +25,6 @@
 """
 
 import inspect
-import itertools
-import os
 from collections.abc import Callable
 from typing import Any
 
@@ -251,11 +249,8 @@ def _resolve_npugraph_ex_options(options: dict | None) -> dict:
     return opts
 
 
-_FX_DUMP_SEQ = itertools.count()
-
-
 def _apply_fusion_patterns(gm):
-    """按 FusionPatterns 开关施加 P2/P4 自定义融合 pass（dump 之后、compile_fx 之前）。
+    """按 FusionPatterns 开关在 compile_fx 前施加 P2/P4 自定义融合 pass。
 
     与 aclgraph_only 分支的接线保持同一开关集合；刻意不接入 with_compile 路径，
     保持其 A/B 基线干净。
@@ -271,27 +266,6 @@ def _apply_fusion_patterns(gm):
 
         RopeCastFusionPass()(gm)
     return gm
-
-
-def _dump_fx_graph(gm, tag: str) -> None:
-    """把进入 npugraph_ex pattern pass 前的 fx 图落盘（开发辅助，默认关闭）。
-
-    设置 ``MINDIE_SD_DUMP_FX_DIR`` 后，每次调用 ``compile_fx`` 前把 gm 的
-    forward 源码写入该目录。该 gm 正是 ``_optimize_fx``（pattern_fusion_pass）
-    的输入，源码中的算子调用即图上的真实 ``node.target``——自定义 pattern 的
-    匹配谓词（CallFunction 树）必须引用完全相同的 target 才能命中。
-    """
-    dump_dir = os.environ.get("MINDIE_SD_DUMP_FX_DIR")
-    if not dump_dir:
-        return
-    try:
-        os.makedirs(dump_dir, exist_ok=True)
-        path = os.path.join(dump_dir, f"{tag}_{next(_FX_DUMP_SEQ)}.py")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(gm.code)
-        logger.info("[MindIE-SD/compilation] dumped fx graph (pre pattern pass) to %s", path)
-    except OSError:
-        logger.warning("[MindIE-SD/compilation] failed to dump fx graph to %s", dump_dir, exc_info=True)
 
 
 def create_npugraph_ex_backend(options: dict | None = None) -> Callable:
@@ -328,9 +302,6 @@ def create_npugraph_ex_backend(options: dict | None = None) -> Callable:
         # copy 消减 pass（input_inplace_pass 默认启用）配套工作。
         def fw_compiler(compiled_gm, compiled_inputs):
             compiled_gm = _patch_type_raw_for_npugraph_ex(compiled_gm)
-            _dump_fx_graph(compiled_gm, "npugraph_ex_fx")
-            # P2/P4 融合 pass 落在 dump 之后：dump 保持“进入 pass 前的原始图”语义，
-            # 与 pattern 谓词基准一致；融合结果由编译日志/性能回归观察。
             compiled_gm = _apply_fusion_patterns(compiled_gm)
             return _call_npugraph_ex_compile_fx(torch, compiled_gm, compiled_inputs, opts)
 
