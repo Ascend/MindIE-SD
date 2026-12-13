@@ -1486,9 +1486,10 @@ REGISTER_TILING_TEMPLATE("EagleQuantBatchMatmulSwiglu", EagleQuantBatchMatmulSwi
 
 static ge::graphStatus EagleQuantBatchMatmulSwigluTilingFunc(gert::TilingContext *context) {
     OP_LOGE_IF(context == nullptr, ge::GRAPH_FAILED, "EagleQuantBatchMatmulSwiglu", "TilingContext is null!");
-    OP_LOGE_IF(
-        context->GetOptionalInputDesc(BIAS_INDEX) != nullptr || context->GetOptionalInputShape(BIAS_INDEX) != nullptr,
-        ge::GRAPH_FAILED, context->GetNodeName(), "bias is not supported; pass None.");
+    auto biasDesc = context->GetOptionalInputDesc(BIAS_INDEX);
+    OP_LOGE_IF(biasDesc != nullptr &&
+            (biasDesc->GetDataType() != ge::DT_FLOAT || context->GetOutputDesc(0)->GetDataType() != ge::DT_FLOAT16),
+        ge::GRAPH_FAILED, context->GetNodeName(), "VAE bias requires FP32 bias and FP16 output.");
     OP_LOGE_IF(context->GetOptionalInputDesc(OFFSET_INDEX) != nullptr ||
             context->GetOptionalInputShape(OFFSET_INDEX) != nullptr,
         ge::GRAPH_FAILED, context->GetNodeName(), "offset is not supported; pass None.");

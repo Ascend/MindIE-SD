@@ -1435,6 +1435,9 @@ ge::graphStatus EagleQuantBatchMatmulSwigluBasicTiling::CalcUbTiling() {
         "SwiGLU UB column stride must be in [16, 1024].");
     uint64_t rows = std::min(WORK_ELEMENTS / cols, uint64_t{255});
     uint64_t bytes = 28 * rows * cols + 8 * cols + 8 * ops::CeilAlign(rows, uint64_t{8});
+    if (inputParams_.hasBias) {
+        bytes += 12 * cols; // FP32 bias double buffer plus the existing bias scratch.
+    }
     OP_LOGE_IF(bytes > std::min(aicoreParams_.ubSize, AVAILABLE_UB), ge::GRAPH_FAILED, inputParams_.opName,
         "SwiGLU UB buffers exceed the available per-AIV budget.");
     tilingData_.params.ubCalcM = rows;
