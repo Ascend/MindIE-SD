@@ -99,10 +99,10 @@ permissions:
 
 env:
   # Same path the swr-login action writes; crane reads the auth from here.
-  # OBS_AK / OBS_SK are injected into each build_push job from repo secrets.
+  # OBS_AK / OBS_SK are injected into each Omni_image_make_push job from repo secrets.
   DOCKER_CONFIG: /home/user/.docker
   # Branch level of the OBS output path, from the `branch` input (workflow_dispatch or the caller's
-  # with:). If the platform fails to substitute it (empty or literal "${{ ... }}"), the build_push jobs
+  # with:). If the platform fails to substitute it (empty or literal "${{ ... }}"), the Omni_image_make_push jobs
   # fall back to the runner-injected ATOMGIT_REF_NAME.
   SD_BRANCH: ${{ inputs.branch }}
   # ccache 共享盘挂载路径（pvc-ascend-mindie -> /CCACHE）。
@@ -178,8 +178,8 @@ jobs:
 
   # Build the two architecture-specific cp312 ABI1 wheels before any image lane starts.
   # Both jobs consume the same build number allocated by stamp and upload into one OBS directory.
-  build_wheel_x86:
-    name: build_wheel_x86
+  Build_wheel_x86:
+    name: Build_wheel_x86
     needs: [ stamp ]
     runs-on: [ self-hosted, mindie, x86, cpu=32 ]
     container:
@@ -202,7 +202,7 @@ jobs:
           key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/wheel-build-number.txt"
           path: "stamp/"
 
-      - name: build x86 wheel
+      - name: Build_wheel_x86
         id: build_wheel
         run: |
           set -euo pipefail
@@ -242,8 +242,8 @@ jobs:
           object-prefix: "${{ steps.build_wheel.outputs.object_prefix }}"
           if-no-files-found: error
 
-  build_wheel_arm:
-    name: build_wheel_arm
+  Build_wheel_arm:
+    name: Build_wheel_arm
     needs: [ stamp ]
     runs-on: [ self-hosted, mindie, arm, cpu=32 ]
     container:
@@ -266,7 +266,7 @@ jobs:
           key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/wheel-build-number.txt"
           path: "stamp/"
 
-      - name: build arm wheel
+      - name: Build_wheel_arm
         id: build_wheel
         run: |
           set -euo pipefail
@@ -308,9 +308,9 @@ jobs:
 
   # Six independent lanes start only after stamp and both wheel builds complete.
   # Each lane retries a failed BuildKit build, then performs its own SWR push + export + OBS upload.
-  build_push:
-    name: build_push
-    needs: [ stamp, build_wheel_x86, build_wheel_arm ]
+  Omni_image_make_push:
+    name: Omni_image_make_push
+    needs: [ stamp, Build_wheel_x86, Build_wheel_arm ]
     runs-on: [ self-hosted, buildkitTest ]
     strategy:
       fail-fast: false

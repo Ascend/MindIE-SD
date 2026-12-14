@@ -48,7 +48,7 @@ jobs:
           agency_urn: iam::0d335fcedd00f3140f8ac01eaca892e0:agency:mindie_pr_trust
           provider_urn: iam::0d335fcedd00f3140f8ac01eaca892e0:oidcProvider:mindie_pr_trust
 
-      - name: Execute_shell
+      - name: Build_${{ inputs.runs_on_arch }}
         id: exec_shell_step
         run: |-
             set -e

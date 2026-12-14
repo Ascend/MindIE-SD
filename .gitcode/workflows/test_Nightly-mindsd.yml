@@ -78,9 +78,9 @@ stages:
     name: image build
     select: selected_by_default
     jobs:
-      Build_nightly_image:
-        name: Build_nightly_image
-        # 13 lanes (legacy + 12 cells) and all BuildKit parameters live in the called workflow.
+      Nightly_wheel_image:
+        name: Nightly_wheel_image
+        # stamp + x86/ARM wheel builds and the 6 device x arch image lanes all live in the called workflow.
         uses: .gitcode/workflows/test_Nightly-mindie-sd-buildkit.yml
         with:
           branch: "${{ atomgit.ref_name }}"
