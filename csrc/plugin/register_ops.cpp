@@ -116,7 +116,7 @@ TORCH_LIBRARY(mindiesd, m) {
         int? query_dtype=None, int? key_dtype=None, \
         int? value_dtype=None, ScalarType? output_dtype=None, \
         Tensor? query_dtype_scale=None, Tensor? key_dtype_scale=None, \
-        Tensor? value_dtype_scale=None) -> (Tensor, Tensor)");
+        Tensor? value_dtype_scale=None, Tensor? block_eff_rows=None) -> (Tensor, Tensor)");
     m.def("quant_flash_attn(Tensor query, Tensor key, Tensor value, \
         Tensor q_descale, Tensor k_descale, Tensor v_descale, \
         int q_quant_mode, int k_quant_mode, int v_quant_mode, \

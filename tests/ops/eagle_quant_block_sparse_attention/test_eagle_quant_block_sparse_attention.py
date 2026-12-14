@@ -5,6 +5,7 @@
 import json
 import math
 import pytest
+import torch
 from tests.ops.device_support import init_test_device, require_support
 from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_attention_accuracy_common import (
     OP,
@@ -186,6 +187,29 @@ CASES += [
 CASES += [dict(s, precision="mxfp8") for s in CASES if s["special"] != "q_scale_groups"]
 
 
+# Prefix presence must preserve the upstream O identity between LSE modes.
+CASES += [
+    scenario(
+        batch_size=1,
+        num_query_heads=2,
+        num_kv_heads=1,
+        query_seq_len=257,
+        kv_seq_len=513,
+        head_dim=dim,
+        precision="mxfp8",
+        layout=layout,
+        prefix=prefix,
+        eff_rows=mode,
+    )
+    for layout, dim, prefix, mode in [
+        ("BNSD", 64, "full", "preset"),
+        ("BNSD", 128, "mixed", "preset"),
+        ("TND", 64, "mixed", "uniform1-128"),
+        ("TND", 128, "mixed", "q128_kv96"),
+    ]
+]
+
+
 @pytest.fixture(scope="module", name="device")
 def npu_device(request):
     device = init_test_device().index
@@ -203,8 +227,6 @@ def npu_device(request):
 
 @pytest.mark.parametrize("s", CASES, ids=name)
 def test_small_cpu_golden_and_lse_identity(s, device, request):
-    import torch
-
     cpu, parameters = make_inputs(s)
     inputs = to_device(cpu, device)
     detail = metadata(inputs, s, parameters)
@@ -258,7 +280,6 @@ def test_reject_invalid_lse_flag(flag, device, request):
     detail = metadata(inputs, invalid, parameters)
     print(json.dumps(detail), flush=True)
     request.node.user_properties.append(("inputs", detail))
-    import torch
 
     # Establish that the same inputs and backend work before testing flag rejection.
     valid = dut(inputs, s)
@@ -273,7 +294,6 @@ def test_reject_invalid_lse_flag(flag, device, request):
 @pytest.mark.parametrize("precision", ["int8", "mxfp8"])
 @pytest.mark.parametrize("flag", [-1, 0, 1, 2])
 def test_fake_lse_flag_contract(layout, precision, flag, device):
-    import torch
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     s = scenario(
@@ -312,7 +332,6 @@ def test_fake_lse_flag_contract(layout, precision, flag, device):
 
 @pytest.mark.parametrize("precision", ["int8", "mxfp8"])
 def test_default_inner_precise_matches_mode_4(precision, device):
-    import torch
     from torch._subclasses.fake_tensor import FakeTensorMode
     from mindiesd.layers._custom_ops import eagle_quant_block_sparse_attention
 
@@ -341,7 +360,6 @@ def test_default_inner_precise_matches_mode_4(precision, device):
 
 @pytest.mark.parametrize("layout", ["BNSD", "TND"])
 def test_mxfp8_reject_kv_length_mismatch(layout, device):
-    import torch
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     s = scenario(
@@ -392,9 +410,37 @@ def test_mxfp8_fake_reject_kv_heads(layout, extra_heads, device):
             dut(fake, s)
 
 
+@pytest.mark.parametrize("layout,q_heads,kv_heads", [("BNSD", 3, 2), ("TND", 1, 2), ("TND", 0, 2), ("BNSD", 2, 0)])
+@pytest.mark.parametrize("prefix", ["none", "full"])
+def test_mxfp8_reject_invalid_gqa_heads(layout, q_heads, kv_heads, prefix, device):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    s = scenario(
+        precision="mxfp8",
+        layout=layout,
+        batch_size=1,
+        num_query_heads=4,
+        num_kv_heads=2,
+        query_seq_len=128,
+        kv_seq_len=128,
+        prefix=prefix,
+    )
+    cpu, _ = make_inputs(s)
+    for key, tensor in cpu.items():
+        heads = kv_heads if key in ("key", "value", "key_scale", "value_scale") else q_heads
+        cpu[key] = tensor.narrow(1, 0, heads).contiguous()
+    s.update(num_query_heads=q_heads, num_kv_heads=kv_heads)
+    inputs = to_device(cpu, device)
+    with pytest.raises(RuntimeError, match="call aclnnEagleQuantBlockSparseAttention failed"):
+        dut(inputs, s)
+    with FakeTensorMode() as mode:
+        fake = {key: mode.from_tensor(tensor) for key, tensor in inputs.items()}
+        with pytest.raises(RuntimeError, match="Q heads must be a positive multiple of KV heads"):
+            dut(fake, s)
+
+
 @pytest.mark.parametrize("precise", [0, 1, 5, 6, 7])
 def test_mxfp8_reject_other_inner_precise(precise, device):
-    import torch
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     s = scenario(precision="mxfp8", batch_size=1, num_query_heads=1, num_kv_heads=1, query_seq_len=128, kv_seq_len=128)
@@ -409,3 +455,363 @@ def test_mxfp8_reject_other_inner_precise(precise, device):
         fake = {key: mode.from_tensor(tensor) for key, tensor in inputs.items()}
         with pytest.raises(RuntimeError, match="inner_precise=4"):
             op(**fake, **attrs)
+
+
+@pytest.mark.parametrize(
+    "problem,message",
+    [
+        ("dtype", "INT32"),
+        ("rank", "covering both axes"),
+        ("batch", "covering both axes"),
+        ("qheads", "covering both axes"),
+        ("blocks", "covering both axes"),
+        ("axes", "covering both axes"),
+        ("mask_grid", "block grid"),
+        ("int8_qk", "requires MXFP8"),
+    ],
+)
+def test_block_eff_rows_schema(problem, message, device):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    # Use the registered schema and fake implementation with the same physical grid as S=257.
+    with FakeTensorMode():
+
+        def tensor(shape, dtype):
+            return torch.empty(shape, dtype=dtype, device=f"npu:{device}")
+
+        shape = (1, 2, 257, 128)
+        q = tensor(shape, torch.int8 if problem == "int8_qk" else torch.float8_e4m3fn)
+        qs = tensor((*shape[:-1], 2, 2), torch.uint8)
+        vs = tensor((1, 2, 5, 128, 2), torch.uint8)
+        mask = tensor((1, 2, 3, 2 if problem == "mask_grid" else 3), torch.int8)
+        row_shape = {
+            "rank": (1, 2, 3),
+            "batch": (2, 2, 3, 2),
+            "qheads": (1, 1, 3, 2),
+            "blocks": (1, 2, 2, 2),
+            "axes": (1, 2, 3, 1),
+        }.get(problem, (1, 2, 3, 2))
+        rows = tensor(row_shape, torch.int64 if problem == "dtype" else torch.int32)
+        with pytest.raises(RuntimeError, match=message):
+            torch.ops.mindiesd.eagle_quant_block_sparse_attention(
+                q,
+                q,
+                q,
+                block_sparse_mask=mask,
+                num_key_value_heads=2,
+                query_scale=qs,
+                key_scale=qs,
+                value_scale=vs,
+                block_eff_rows=rows,
+            )
+
+
+@pytest.mark.parametrize("layout,dim", [("BNSD", 128), ("TND", 64), ("BNSD", 64), ("TND", 128)])
+def test_mxfp8_block_eff_rows(layout, dim, device, record_property):
+    """Make a shift in a K token or a V scale visible in the weighted mean."""
+    qlens, klens = [129, 97], [2305, 1801]
+    nh, nk = 4, 2
+    ny = (max(klens) + 127) // 128
+    scale_lens = [((n + 63) // 64) for n in klens]
+
+    def allocate(seq_lengths, heads, tail, value, dtype):
+        shape = (2, heads, max(seq_lengths)) if layout == "BNSD" else (sum(seq_lengths), heads)
+        return torch.full((*shape, *tail), value, dtype=dtype)
+
+    def heads_first(tensor, b, seq_lengths):
+        if layout == "BNSD":
+            return tensor[b, :, : seq_lengths[b]]
+        return tensor.narrow(0, sum(seq_lengths[:b]), seq_lengths[b]).transpose(0, 1)
+
+    fp8 = torch.float8_e4m3fn
+    q = allocate(qlens, nh, (dim,), 0, fp8)
+    k = allocate(klens, nk, (dim,), 1, fp8)
+    v = allocate(klens, nk, (dim,), 1, fp8)
+    qs = allocate(qlens, nh, (dim // 64, 2), 127, torch.uint8)
+    ks = allocate(klens, nk, (dim // 64, 2), 127, torch.uint8)
+    vs = allocate(scale_lens, nk, (dim, 2), 127, torch.uint8)
+    for b, length in enumerate(klens):
+        heads_first(q, b, qlens)[1:, :, 32] = 1
+        signal = torch.where(torch.arange(384, length) % 3 == 2, 4.0, -2.0)
+        heads_first(v, b, klens)[:, 384:, :] = signal.to(fp8).view(1, -1, 1)
+        heads_first(ks, b, klens)[..., 0, 1] = (126 + torch.arange(length) % 3).to(torch.uint8)
+        scale = heads_first(vs, b, scale_lens)
+        scale[:, 4, :, 0], scale[:, 4, :, 1] = 128, 129
+        scale += b
+    mask = torch.ones(2, nh, 2, ny, dtype=torch.int8)
+    mask[:, 0] = 0
+    mask[:, 0, :, 0] = mask[:, 0, :, 2] = 1
+    mask[:, 3] = 0
+    rows = torch.full((2, nh, ny + 1, 2), 127, dtype=torch.int32)
+    rows[:, 0, 0, 1], rows[:, 0, 2, 1] = 17, 33
+    rows[:, 0, 0, 0], rows[:, 1, 0, 0] = 65, 97
+    rows[:, 2, :, 1] = -1
+    rows[:, 1, 1, 0] = 200
+    rows[:, 1, -2, 1] = 200
+
+    # Batch 1, Q head 2 uses KV head 1. Each V channel reads exactly one of
+    # three token classes, so a misplaced Q/K scale or V scale changes its output.
+    rows[1, 2, 0, 0] = 65
+    rows[1, 2, 0, 1], rows[1, 2, 2, 1] = 17, 33
+    groups = dim // 32
+    q_codes = torch.tensor([127, 125, 126, 124][:groups], dtype=torch.uint8)
+    k_codes = torch.tensor([125, 127, 124, 126][:groups], dtype=torch.uint8)
+    heads_first(q, 1, qlens)[2, :, ::32] = 1
+    q_parity = (torch.arange(qlens[1]) % 2).to(torch.uint8).view(-1, 1, 1)
+    heads_first(qs, 1, qlens)[2] = q_codes.view(-1, 2) + q_parity
+    key_scales = heads_first(ks, 1, klens)[1]
+    key_scales[:17] = k_codes.view(-1, 2)
+    key_scales[256:288] = q_codes.view(-1, 2)
+    key_scales[288] = (q_codes + 1).view(-1, 2)
+    channels = torch.arange(dim)
+    heads_first(vs, 1, scale_lens)[1] += (channels % 2).to(torch.uint8).view(1, -1, 1)
+    values = heads_first(v, 1, klens)[1]
+    for start, stop, lane, amplitude in ((0, 17, 0, 8), (256, 288, 1, 2), (288, 289, 2, 16)):
+        values[start:stop] = ((channels % 3 == lane) * amplitude).to(fp8)
+
+    args = tuple(t.to(f"npu:{device}") for t in (q, k, v, qs, ks, vs))
+    device_rows = rows.to(f"npu:{device}")
+    kwargs = {
+        "block_eff_rows": device_rows,
+        "block_shape": [128, 128],
+        "q_input_layout": layout,
+        "kv_input_layout": layout,
+        "num_key_value_heads": nk,
+        "scale_value": 1.0,
+        "inner_precise": 4,
+        "actual_seq_lengths": qlens,
+        "actual_seq_lengths_kv": klens,
+        "softmax_lse_flag": 0,
+        "query_scale": args[3],
+        "key_scale": args[4],
+        "value_scale": args[5],
+        "output_dtype": torch.bfloat16,
+    }
+
+    def forward(sparse, op):
+        sparse = sparse.to(f"npu:{device}")
+        result, lse = op(*args[:3], block_sparse_mask=sparse, **kwargs)
+        assert result.shape == args[0].shape and result.dtype == torch.bfloat16
+        assert lse.shape == (*result.shape[:-1], 1) and lse.dtype == torch.float32
+        return result.cpu()
+
+    from mindiesd.layers._custom_ops import eagle_quant_block_sparse_attention
+
+    result = forward(mask, torch.ops.mindiesd.eagle_quant_block_sparse_attention)
+    ids = torch.arange(ny, dtype=torch.int32).expand(mask.shape)
+    table = torch.where(mask.bool(), ids, ny).sort(-1).values
+    indexed = forward(table.masked_fill(table == ny, -1), eagle_quant_block_sparse_attention)
+    for b, (nq, nkey) in enumerate(zip(qlens, klens)):
+        actual = heads_first(result, b, qlens)
+        torch.testing.assert_close(actual, heads_first(indexed, b, qlens), rtol=0, atol=0)
+        host = tuple(
+            heads_first(t, b, lengths).unsqueeze(0)
+            for t, lengths in (
+                (q, qlens),
+                (k, klens),
+                (v, klens),
+                (qs, qlens),
+                (ks, klens),
+                (vs, scale_lens),
+            )
+        )
+        batch_s, encoded = _prefix_case((*host, mask[b : b + 1]), rows[b : b + 1])
+        expected = golden(encoded, dict(batch_s, scale_value=1.0), staged=True)[0][0]
+        metrics = compare_output(actual, expected, "O", "fp8_e4m3")
+        record_property(f"batch_{b}_metrics", metrics)
+        assert metrics["passed"]
+        pos = torch.arange(nkey)
+        for h in range(nh):
+            kh = h // (nh // nk)
+            for x, start in enumerate(range(0, nq, 128)):
+                stop = min(start + 128, nq)
+                valid = mask[b, h, x, pos // 128].bool() & (pos % 128 < rows[b, h, pos // 128, 1])
+                count = min(rows[b, h, x, 0].item(), stop - start) if valid.any() else 0
+                assert torch.count_nonzero(actual[h, start + count : stop]) == 0
+                if count and h == 2:
+                    # This head has distinct results by row and by channel. Check
+                    # each live element against the staged golden, including the
+                    # single token at original KV position 288 (second scale byte).
+                    live = slice(start, start + count)
+                    tile = actual[h, live]
+                    torch.testing.assert_close(tile, expected[h, live], rtol=0.015, atol=0)
+                elif count:
+                    logits = heads_first(q, b, qlens)[h, start, 32].float() * torch.exp2(
+                        heads_first(ks, b, klens)[kh, :, 0, 1].float() - 127
+                    )
+                    scales = heads_first(vs, b, scale_lens)[kh, pos // 64, 0, (pos // 32) % 2]
+                    encoded = heads_first(v, b, klens)[kh, :, 0].float()
+                    values = torch.exp2(scales.float() - 127) * encoded
+                    mean = (logits[valid].softmax(0) * values[valid]).sum()
+                    if h == 0:
+                        assert mean.item() == pytest.approx(1.7 * (2**b), abs=1e-5)
+                    tile = actual[h, start : start + count].float()
+                    torch.testing.assert_close(tile, mean.expand_as(tile), atol=0.04, rtol=0.04)
+
+
+def _prefix_inputs(q_len, kv_len):
+    """Single-head BNSD inputs with exact E4M3 zeros and unit E8M0 scales."""
+    dim = 64
+    q = torch.zeros(1, 1, q_len, dim, dtype=torch.float8_e4m3fn)
+    k = torch.zeros(1, 1, kv_len, dim, dtype=torch.float8_e4m3fn)
+    qs = torch.full((1, 1, q_len, 1, 2), 127, dtype=torch.uint8)
+    ks = torch.full((1, 1, kv_len, 1, 2), 127, dtype=torch.uint8)
+    vs = torch.full((1, 1, ((kv_len + 63) // 64), dim, 2), 127, dtype=torch.uint8)
+    nx, ny = ((q_len + 127) // 128), ((kv_len + 127) // 128)
+    mask = torch.ones(1, 1, nx, ny, dtype=torch.int8)
+    rows = torch.full((1, 1, max(nx, ny), 2), 128, dtype=torch.int32)
+    return (q, k, torch.zeros_like(k), qs, ks, vs, mask), rows
+
+
+def _prefix_case(host, rows=None):
+    q, k = host[:2]
+    keys = ("query", "key", "value", "query_scale", "key_scale", "value_scale", "block_sparse_mask")
+    s = scenario(
+        batch_size=q.shape[0],
+        num_query_heads=q.shape[1],
+        num_kv_heads=k.shape[1],
+        query_seq_len=q.shape[2],
+        kv_seq_len=k.shape[2],
+        head_dim=q.shape[3],
+        prefix="none" if rows is None else "mixed",
+        precision="mxfp8",
+    )
+    inputs = dict(zip(keys, host))
+    if rows is not None:
+        inputs["block_eff_rows"] = rows
+    return s, inputs
+
+
+def _check_prefix_output(host, rows, device, record_property, metric="metrics"):
+    s, cpu = _prefix_case(host, rows)
+    inputs = to_device(cpu, device)
+    result = dut(inputs, s)
+    expected = golden(cpu, s, staged=True)
+    metrics = compare(result, expected, s)
+    record_property(metric, metrics)
+    assert metrics["passed"]
+    return result[0].cpu()
+
+
+@pytest.mark.parametrize("table", [[[1], [3]], [[1, -1], [2, 3]]], ids=["width-1", "width-2-padded"])
+def test_mxfp8_compact_index_table(table, device):
+    host, _ = _prefix_inputs(256, 512)
+    s, cpu = _prefix_case(host)
+    for block in range(4):
+        cpu["value"][:, :, 128 * block : 128 * (block + 1)] = block + 1
+    cpu["block_sparse_mask"] = torch.tensor([[table]], dtype=torch.int32)
+    out, lse = dut(to_device(cpu, device), s)
+    for row, indices in enumerate(table):
+        selected = [idx for idx in indices if idx >= 0]
+        q = slice(128 * row, 128 * (row + 1))
+        # Zero logits give equal weights, with V constant within each selected block.
+        expected = sum(idx + 1 for idx in selected) / len(selected)
+        actual = out[0, 0, q].cpu().float()
+        torch.testing.assert_close(actual, torch.full_like(actual, expected), rtol=0, atol=0)
+        actual_lse = lse[0, 0, q].cpu()
+        torch.testing.assert_close(actual_lse, torch.full_like(actual_lse, math.log(128 * len(selected))))
+
+
+def test_mxfp8_block_eff_rows_shared_axes(device, record_property):
+    host, rows = _prefix_inputs(256, 384)
+    _, _, v, _, _, _, mask = host
+    mask[0, 0] = torch.tensor([[1, 0, 1], [0, 1, 1]])
+    rows[0, 0, :2, 0] = torch.tensor([1, 65])
+    rows[0, 0, :, 1] = torch.tensor([17, 32, 33])
+    v[:, :, :128], v[:, :, 128:256], v[:, :, 256:] = 1, 3, 5
+    result = _check_prefix_output(host, rows, device, record_property)[0, 0].float()
+
+    # Both Q blocks read the same 33-token prefix of KV block 2.
+    for live, mean in (
+        (slice(0, 1), (17 + 33 * 5) / 50),
+        (slice(128, 193), (32 * 3 + 33 * 5) / 65),
+    ):
+        target = torch.full_like(result[live], mean)
+        torch.testing.assert_close(result[live], target, rtol=0.005, atol=0)
+
+
+@pytest.mark.parametrize("last_prefix", [0, 64, 65], ids=["packed-448", "packed-512", "packed-576"])
+def test_mxfp8_block_eff_rows_packed_tile(last_prefix, device, record_property):
+    host, rows = _prefix_inputs(128, 640)
+    q, k, v = host[:3]
+    rows[0, 0, 0, 0] = 65
+    rows[0, 0, :, 1] = torch.tensor([128, 128, 128, 63, last_prefix])
+    q[..., 0] = 1
+    k[0, 0, 576, 0] = 16  # score 2 at the first valid column of the second tile
+    for token in (447, 577):
+        k[0, 0, token, 0] = 64
+        v[0, 0, token, 3::4] = 448
+    for lane, token in enumerate((446, 575, 576)):
+        v[0, 0, token, lane::4] = 256
+    result = _check_prefix_output(host, rows, device, record_property)[0, 0, :65].float()
+
+    # Original positions 446, 575 and 576 each contribute to a separate lane.
+    # When 576 enters, its new maximum also rescales the first tile's numerator and sum.
+    peak = math.exp(2) if last_prefix == 65 else 0.0
+    denominator = 447 + min(last_prefix, 64) + peak
+    means = torch.tensor([256, 256 if last_prefix >= 64 else 0, 256 * peak, 0]) / denominator
+    torch.testing.assert_close(result, means.repeat(16).expand_as(result), rtol=0.005, atol=0)
+
+
+def test_mxfp8_block_eff_rows_masked_kv_invariance(device, record_property):
+    data, _ = make_inputs(
+        scenario(
+            batch_size=1,
+            num_query_heads=1,
+            num_kv_heads=1,
+            query_seq_len=128,
+            kv_seq_len=384,
+            head_dim=64,
+            precision="mxfp8",
+            distribution="uniform",
+        )
+    )
+    host = tuple(
+        data[k] for k in ("query", "key", "value", "query_scale", "key_scale", "value_scale", "block_sparse_mask")
+    )
+    q, k, v, qs, ks, vs, mask = host
+    mask[0, 0, 0] = torch.tensor([1, 0, 1])
+    rows = torch.tensor([[[[65, 17], [0, 128], [0, 33]]]], dtype=torch.int32)
+    vs[0, 0, 0, :, 1] = 0x7E  # 0.5 for the fully masked tokens [32, 64).
+    baseline = _check_prefix_output(host, rows, device, record_property, "baseline_metrics")
+
+    # Vary only the unused high half. The low byte still scales live tokens.
+    changed_vs = vs.clone()
+    changed_vs[0, 0, 0, :, 1] = 0x81  # 4.0
+    scale_only = (q, k, v, qs, ks, changed_vs, mask)
+    rescaled = _check_prefix_output(scale_only, rows, device, record_property, "scale_metrics")
+    assert torch.equal(baseline.view(torch.int16), rescaled.view(torch.int16))
+
+    changed_k, changed_v = k.clone(), v.clone()
+    for excluded in (slice(17, 128), slice(128, 256), slice(289, 384)):
+        changed_k[:, :, excluded] = 448
+        changed_v[:, :, excluded] = -448
+    changed = (q, changed_k, changed_v, qs, ks, changed_vs, mask)
+    after = _check_prefix_output(changed, rows, device, record_property, "changed_metrics")
+    assert torch.equal(baseline.view(torch.int16), after.view(torch.int16))
+
+
+def test_mxfp8_block_eff_rows_v_slot_reuse(device, record_property):
+    # One Q task consumes four packed tiles on the same AIC: ping, pong, ping, pong.
+    host, rows = _prefix_inputs(128, 2305)
+    q, k, v = host[:3]
+    rows[0, 0, 0, 0] = 65
+    rows[0, 0, 8:, 1] = 0
+    rows[0, 0, 8:14, 1] = torch.tensor([1, 63, 128, 128, 128, 33])
+    # A constant score keeps the probabilities uniform. Its FP16 low byte is 0x7f
+    # (E4M3 NaN) in the UB shared by S and P: (8 + 1 - 1/128) / 8 = FP16 0x3c7f.
+    q[..., :3] = torch.tensor([8, 1, -0.125], dtype=q.dtype)
+    k[..., :3] = torch.tensor([1, 1, 0.0625], dtype=k.dtype)
+    v[..., 2:] = 1
+
+    # The two signed markers in each priming tile cancel. Tile 2 has a gap at
+    # [1,64) in ping. In pong, tile 3 pads [33,48) and skips [48,64).
+    v[0, 0, 16:32, 0] = 448
+    v[0, 0, 64:80, 0] = -448
+    v[0, 0, 512 + 32 : 512 + 64, 1] = 448
+    v[0, 0, 512 + 64 : 512 + 96, 1] = -448
+
+    live = _check_prefix_output(host, rows, device, record_property)[0, 0, :65]
+    assert torch.count_nonzero(live[:, 0]) == 0, "ping: contribution from an internal KV gap"
+    assert torch.count_nonzero(live[:, 1]) == 0, "pong: contribution from the 64-row MX tail"
+    torch.testing.assert_close(live[:, 2:], torch.ones_like(live[:, 2:]), rtol=0.01, atol=0)

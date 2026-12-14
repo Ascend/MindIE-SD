@@ -11,7 +11,9 @@
   FakeTensor 对 0/1 核对 O、LSE 的元数据，对 -1/2 核对报错；MXFP8 同时验证省略或传错 inner_precise。
   覆盖 BNSD/TND、D=64/128、O=FP16/BF16、256/257 尾块、KV=512+1、
   多 batch/GQA、dense、全空/部分空稀疏行及零 logits。
-  每条数值场景同时调用 LSE=0/1，按字节比较 O（含正负零）。
+  通用参数化用例 `test_small_cpu_golden_and_lse_identity` 对同一输入分别调用 LSE=0/1，按字节比较 O（含正负零）。
+  块内稀疏专项用例分别检查前缀共享、打包后的 512 列 tile 边界、无效 KV 和缓冲区复用。
+  其中块位图与索引表的对照固定使用 LSE=0，检查两种写法得到的 O 完全相同。
   TND 多 batch 使用实际长度 Q=[257,256]、KV=[513,512]，检查非对齐前序 batch 的 scale 偏移；
   长度列表是各 batch 长度，不是累计长度。
   增加 Q 尾行 1/31/32/33/63/64/65/95/96/97/127/128、空尾块、
@@ -20,8 +22,9 @@
   两种布局各覆盖 3 组稀疏 Q 块高与 Q 长度组合，即 (32,128)、(96,225)、(65,137)。
   偶数量化组的 Q 源数据乘以 1/8，分别检验从组内起步、跨组和尾行的 O 与 LSE。
 - 大 shape：Q=[1,32,2304,128]，K/V=[1,4,30757,128]，BNSD，O=BF16。
-  每种输入精度有 4 条精度及压测场景，覆盖 LSE=0/1 和 uniform/normal。精度入口默认选 INT8。
-  默认性能采集 CANN FP8 BSA 及两种 EQBSA 输入精度的 LSE 开关对照。
+  默认精度及压测覆盖 9 条场景。INT8 和 MXFP8 各有两条无前缀对照，分别使用 LSE=0 的 uniform 输入和 LSE=1 的 normal 输入。
+  MXFP8 另有 full（uniform 输入）和四种 mixed 前缀（normal 输入），默认均关闭 LSE。
+  默认性能采集相同的 9 条路径以及 CANN FP8 BSA，输入均为 normal。
 - EQBSA 默认稀疏块为 [128,128]，scale_value=1/sqrt(D)。INT8 的 Q scale 寻址回归使用上述三种块高。
   Q/K 每 64 token 做对称 absmax/127、RNE INT8 编码；V 按通道 absmax/448、
   RNE FP8 E4M3 编码，以 INT8 位模式存储。三个 scale 均为 FP32。
@@ -42,12 +45,18 @@
 
 ## Golden 和判定
 
-小 shape CPU golden 按源码数值阶段模拟：
-INT32 QK → Fixpipe scale + FP16 → FP16 Q/K scale 乘积及反量化 →
-FP16 max/exp/DN32 分组归约 → FP32 在线累计和；
-O 分支再模拟 FP8 P 的位级 RNA 编码、FP32 PV/在线 rescale、V scale/448 和最终输出转换。
-LSE 用最终 gm+log(gl)。空稀疏行期望 O=0、LSE=-inf；
-零 logits 另外对照独立解析结果 log(有效 key 数)。
+小 shape 在 CPU 上分阶段模拟算子，使用传给算子的量化输入。
+
+| 路径 | QK 与 logits | PV 与输出归一化 |
+| --- | --- | --- |
+| INT8 Q/K、FP8 V | QK 按 INT32 累加，乘 Fixpipe 系数并饱和转 FP16，再乘 FP16 的 Q/K scale 乘积。 | 使用按通道编码的 V 计算 PV，最终乘 V scale 并除以 `448 × gl`。 |
+| 全 MXFP8 | 用每组 E8M0 scale 解码 E4M3 Q/K/V，计算 QK，乘 Fixpipe 系数并转 FP16。 | 使用已解码的 V 计算 PV，最终除以 `448 × gl`。 |
+
+两条路径都按 tile 计算 FP16 行最大值、指数和 DN32 分组归约，在线累计 FP32 行和 `gl`。
+PV 使用乘 448 后按 E4M3 编码的 P，并按行最大值的变化重缩放此前的累加结果。
+块内稀疏用例在归约前屏蔽无效 KV，PV 中对应列的 P 取零。
+开启 LSE 时，参考值为最终行最大值 `gm + log(gl)`。空行期望 O=0、LSE=-inf。
+零 logits 用例另用 `log(有效 key 数)` 校验非空行的 LSE。
 
 大小 shape 的参考均先按 Arch3510 QUANT_PRE 编码处理 Fixpipe 系数：
 FP32 位模式只保留 bits 13..31，低 13 位无效，即 1 位符号、8 位指数、10 位尾数。
@@ -61,10 +70,11 @@ Fixpipe DEQF16 使用饱和 FP16 转换，而不是普通 IEEE 溢出得到 Inf 
 饱和模式含义见 [CANN 环境变量参考](https://www.hiascend.com/doc_center/source/zh/canncommercial/700/reference/envvar/CANN%207.0.0%20%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F%E5%8F%82%E8%80%83%2001.pdf)。
 CPU 采用软件 exp/log 模拟数值阶段，不声称复刻设备指令每一个 bit。
 
-大 shape 的 golden 全部在同一张 NPU 上拼接计算：
-同一份实际 INT8 Q/K → FP32 matmul → Fixpipe 饱和/FP16 logits/反量化 →
-FP32 masked softmax、FP32 PV、logsumexp。
-它保留 QK 的约定低精度阶段，P 和归约使用高精度对照，未回退 CPU attention。
+大 shape 的 golden 在运行算子的同一张 NPU 上组合计算。INT8 路径先将实际 Q/K 编码值转为 FP32 做矩阵乘，
+乘 Fixpipe 系数并饱和转 FP16，再应用 Q/K scale。MXFP8 路径先按 E8M0 scale 解码 Q/K/V，
+再计算 QK、乘 Fixpipe 系数并饱和转 FP16。两条路径都按二维块掩码选取可见位置。
+传入 `block_eff_rows` 时，再分别限制 Q、KV 的块内前缀。最后用 FP32 masked softmax 和 PV 计算 O，
+用 `logsumexp` 计算 LSE。这一参考直接使用 FP32 的 P，便于衡量算子中 P 量化引入的误差。
 
 | 输出 | 验收档位及原因 | atol=rtol | 最大误差兜底 |
 | --- | --- | --- | --- |
@@ -127,11 +137,21 @@ bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_a
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_prod_accuracy.sh --precision mxfp8 --softmax-lse-flag 1 --mode accuracy
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_prod_accuracy.sh --device-id 3 --mode stress --stress-runs 1000
 
-# 性能固定一张卡，对比 CANN 与 EQBSA，并测量 EQBSA 的 LSE 开销
+# 比较 CANN 与 INT8 EQBSA，同时测量 INT8 EQBSA 的 LSE 开销
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_msprof_op.sh --device-id 3 --impls cann_fp8_bsa,eqbsa
-# 只采 EQBSA 开关对照，可附加 --softmax-lse-flag 0 或 1
+# 只采 INT8 EQBSA 开关对照
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_msprof_op.sh --device-id 3 --impls eqbsa
+
+# MXFP8 默认 7 个场景，含 none 的 LSE 关、开两条路径
 bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_msprof_op.sh --precision mxfp8
+
+# 复现 MXFP8 六种前缀配置的性能对比，统一关闭 LSE，每场景独立采集 3 次
+bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_msprof_op.sh \
+  --precision mxfp8 --softmax-lse-flag 0 --test-count 3
+
+# 对四种 mixed 分布额外开启 LSE，检查 O 和 LSE 的精度
+bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_attention_prod_accuracy.sh \
+  --precision mxfp8 --prefix mixed --softmax-lse-flag 1 --mode accuracy
 ```
 
 小用例通过公共 device_support 选择可见逻辑卡，默认选 0，可由 MINDIE_TEST_DEVICE_ID 指定。
@@ -139,28 +159,35 @@ bash tests/ops/eagle_quant_block_sparse_attention/run_eagle_quant_block_sparse_a
 已支持设备上缺依赖/执行失败不得变为 skip。
 大精度支持多个互异物理卡号，每卡一个进程，按完整场景分配；父进程不初始化 NPU。
 同一场景本次的精度、golden、压测使用同一卡。
-新批次未指定卡时，调度入口调用仓内 `tests/tools/select_npu_device.py` 自动选一张卡。
+大 shape 的两个入口新建批次时，优先使用显式 `--device-id`，其次使用环境变量 `DEVICE_ID`。
+两者均未指定时，调用 `tests/tools/select_npu_device.py` 自动选一张卡。
 Python worker 先 set_device，再导入 MindIE-SD。sh 清除 ASCEND_RT_VISIBLE_DEVICES；
 独立大精度和性能 Python 入口发现该变量非空会报错。性能只接受一张卡。
 
 NPU 小形状用例覆盖 INT8 和 MXFP8 的常量 V 场景。Q、K 全零，V 全一，稠密掩码下分别取 256、257 个有效 key，直接校验算子输出 O 全一、LSE 等于有效 key 数的自然对数。
 仓库 `tests/scripts/run_suites.py --npu_only` 只收集唯一 test 文件，
 不会自动启动独立大精度、1000 轮压测或 msprof。
-pytest 通过不代表另外三种执行已通过。
+目录中的 `test_eff_rows_cursor.cpp` 和 `test_packed_v_scale.cpp` 是独立的 C++ 主机测试，
+分别检查有效前缀分段和打包后 V scale 的搬运位置。`eagle_quant_block_sparse_attention_fp4_golden.py`
+是 qmode2 的独立 FP4 对照脚本，使用 `mxfp4_fa_npu_input_align.py` 准备输入和参考结果。
+这几个文件均在本页三个 INT8/MXFP8 正式入口之外。
 
 ## 性能口径
 
-默认生产 shape 支持五条采样路径，使用相同 seed、BF16 原始 Q/K/V 和起始稀疏 mask。
+默认生产 shape 采集十条路径，使用相同 seed、BF16 原始 Q/K/V 和起始稀疏 mask。
 EQBSA 的开、关两路使用相同的编码输入，目标 kernel 为 `EagleQuantBlockSparseAttention`。
 CANN 基线适用于 B=1、BNSD、BF16 输出，复用原有的旋转、FP8 量化及 `BlockSparseAttention` 路径。
 它将相邻两列 [128,128] 稀疏块取并集，生成 [128,256] 的 mask。默认 shape 的 241 列变为
 121 列，因此 CANN 与 EQBSA 实际可见的 KV token 数可能不同。
 每轮在输入准备后同步，以目标 kernel 名及 `--launch-count=1 --kill=off` 采集一次前向。
 
-两边的计划样本齐全后，汇总分别报告以下指标。
+所有场景都报告 kernel Task Duration。对于 `none`（省略前缀输入），相应场景的计划样本齐全后，脚本另计算两项指标。
 
-- 跨实现加速比为 CANN 最小耗时 / EQBSA 关闭 LSE 的最小耗时。
-- EQBSA 的 LSE 开销为开启减去关闭的最小耗时差，以及该差值占关闭耗时的百分比。
+- 跨实现加速比为 CANN 最小耗时 / INT8 EQBSA 关闭 LSE 的最小耗时。
+- INT8 EQBSA 的 LSE 开销为开启减去关闭的最小耗时差，以及该差值占关闭耗时的百分比。
+
+单测六种 MXFP8 前缀时，从汇总表读取各场景的最小耗时。计算某场景相对 `none` 的耗时降幅，
+使用同批次、同一 LSE 设置下的 `(T_none - T_scene) / T_none × 100%`。
 
 Ascend 950 上每个场景默认 **3 轮独立采集**（`--test-count 3`）。预热按 Q、KV 长度乘积的平方根分档，
 小于 20000 为 20 次，[20000,30000) 为 10 次，[30000,50000) 为 2 次，达到 50000 为 1 次。
@@ -208,9 +235,19 @@ OpBasicInfo*.csv、dump 数据及摘要；仅唯一有效 Task Duration 和目�
 所有入口保存 final_summary.txt；性能另存 task_duration_summary.txt。
 日志/目录存在或子进程返回 0 本身不算采集成功。
 
-## 本地验证边界
+## 验收记录
 
-本次在 Windows 上完成语法、静态规则、CPU 造数/参考预检及调度状态验证。
+提交 `3b5da02` 在 Ascend 950 上重新编译后，按三个正式入口完成了以下验证。[PR #1077 测试报告](https://gitcode.com/Ascend/MindIE-SD/pull/1077)
+
+| 入口 | 实测结果 |
+| --- | --- |
+| 小 shape 精度与接口 | 169 项通过。 |
+| 大 shape 精度与压测 | 默认 9 个场景精度全部通过，每个场景完成 1000 轮固定输入逐位检查。四种 MXFP8 mixed 分布额外开启 LSE，4 个精度场景全部通过。 |
+| 大 shape 性能 | 默认 10 个场景各预热 2 次、独立采集 1 次，全部取得有效计时。六场景 MXFP8 性能对比在 PR 中单独列出，每场景取 3 次采样的最小值。 |
+
+### 历史 INT8 本地验证
+
+早期 INT8 版本在 Windows 上完成语法、静态规则、CPU 造数/参考预检及调度状态验证。
 以下历史验证数据对应 INT8 方案的 68 条小用例。58 条数值场景通过 CPU 造数和参考输出契约检查，
 其中原有 52 条的输入位模式与参考输出均与本次检视前一致。注册 FakeTensor 在 CPU 调度验证中覆盖 8 个组合。
 尾块修复的 CPU 分阶段复现精确重现服务器失败坐标的 O 和 LSE；屏蔽无效 logits 后
@@ -221,6 +258,25 @@ D=64/128、BNSD/TND、空行及多轮 rescale，验证写回边界、gm/gl 只�
 该模型不模拟设备 FP16/BF16 舍入或异步执行时序，不是 CANN 编译或 NPU 精度验收。
 本地调度替身覆盖 pytest 中断/续跑/完成后不重跑，性能 30→40 轮接续、零结果中断、
 强制终止后保留 10 条提交记录，以及压测原 baseline 恢复、换卡分段、损坏产物和 FAIL 拒绝覆盖。
-替身验证没有运行真实算子，不构成精度通过或性能测量；Linux 多进程及信号回收仍待实机检查。
-没有 Ascend 950 / CANN / torch_npu：真实 NPU pytest、大 shape 精度、
-1000 轮稳定性、非 0 卡进程归属和 msprof 采集仍需上板验收。
+这些中断与续跑结果来自本地调度替身。上表单独记录了真实算子的精度、压测和性能入口验收。
+
+## MXFP8 块内稀疏
+
+可选的 INT32 `block_eff_rows[B,Nq,L,2]` 与块位图或索引表配合使用，L 至少覆盖 Q/KV 两个轴的块数。
+块 (x,y) 保留左上前缀，Q 长度取 [b,h,x,0]，KV 长度取 [b,h,y,1]，裁剪到实际序列和块边界。
+无有效 KV 的 Q 行输出 O=0，开启 LSE 时输出负无穷。P 仍按上游 mode 4 的 448 倍量化约定计算。
+
+两个大 shape 入口均支持 `--precision mxfp8`。省略前缀筛选会覆盖下表六种配置。
+传入 `--prefix mixed` 会选择其中四种 mixed 分布，可用 `--eff-rows` 单选。
+
+| `--prefix` | `--eff-rows` | Q 块有效行数 | KV 块有效列数 |
+| --- | --- | --- | --- |
+| `none` | 省略 | 省略整个前缀输入，使用块内全部实际 Q 行 | 使用块内全部实际 KV 列 |
+| `full` | 省略 | 显式传 128 | 显式传 128 |
+| `mixed` | `uniform1-128` | 在 [1, 128] 均匀抽取整数 | 在同一闭区间独立抽取 |
+| `mixed` | `uniform64-128` | 在 [64, 128] 均匀抽取整数 | 在同一闭区间独立抽取 |
+| `mixed` | `q128_kv96` | 128 | 96 |
+| `mixed` | `q128_kv64-128` | 128 | 按原始 KV 块编号交替，偶数块取 64，奇数块取 128，从 0 编号 |
+
+随机前缀使用固定 seed 复现。显式传 `--prefix mixed --eff-rows preset` 可额外测试含零和边界值的前缀组合。
+性能场景中的 `normal` 表示 Q/K/V 的造数分布，前缀长度由上表独立指定。

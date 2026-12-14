@@ -58,6 +58,7 @@ template <bool QK_MX> struct EpilogueOnlineSoftmaxBsaQMode {
 };
 
 using EpilogueOnlineSoftmaxBsaQMode1 = EpilogueOnlineSoftmaxBsaQMode<false>;
+using EpilogueOnlineSoftmaxBsaQMode3 = EpilogueOnlineSoftmaxBsaQMode<true>;
 
 enum class QMode2SoftmaxAlgo { APPROX, EXP };
 
@@ -66,9 +67,7 @@ template <QMode2SoftmaxAlgo ALGO = QMode2SoftmaxAlgo::APPROX> struct EpilogueOnl
     using ArchTag = Arch::AtlasA5;
 };
 
-template <LseMode LSE_MODE_ = LseMode::NONE, LseFormat LSE_FORMAT_ = LseFormat::BNS1, bool Q_IS_TND_ = false,
-    bool MX = false>
-struct EpilogueAtlasA5BsaQMode1RescaleO {
+template <class Scaling, LseMode LSE_MODE_, LseFormat LSE_FORMAT_, bool Q_IS_TND_> struct EpilogueAtlasA5BsaRescaleO {
     static constexpr LseMode LSE_MODE = LSE_MODE_;
     static constexpr LseFormat LSE_FORMAT = LSE_FORMAT_;
     static constexpr bool Q_IS_TND = Q_IS_TND_;

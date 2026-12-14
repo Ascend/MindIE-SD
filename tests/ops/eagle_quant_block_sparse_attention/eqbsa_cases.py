@@ -15,7 +15,7 @@ from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_atten
     validate,
 )
 from tests.ops.eagle_quant_block_sparse_attention.eqbsa_state import read
-from tests.ops.eagle_quant_block_sparse_attention.performance_config import attention_warmup
+from tests.ops.eagle_quant_block_sparse_attention.performance_config import MIXED_EFF_ROWS, attention_warmup
 
 KERNELS = {
     "cann_fp8_bsa": "BlockSparseAttention",
@@ -61,25 +61,46 @@ def scene_preview(s):
 
 def selections(plan, perf=False):
     base = {k: plan[k] for k in PRODUCTION}
-    if perf:
-        eq_flags = [0, 1] if plan["softmax_lse_flag"] is None else [plan["softmax_lse_flag"]]
-        return [
-            scenario(
-                **base,
-                impl=impl,
-                precision="mxfp8" if impl == "mxfp8" else "int8",
-                softmax_lse_flag=flag,
-                distribution="normal",
+    # Keep both upstream LSE paths, and exercise each distinct prefix distribution once.
+    requested_flag = plan.get("softmax_lse_flag")
+    template = [("none", "preset", 0, "uniform"), ("none", "preset", 1, "normal")]
+    impls = (
+        plan.get("impls", ["eqbsa"])
+        if perf
+        else (
+            ["eqbsa", "mxfp8"]
+            if plan.get("precision") is None
+            else ["mxfp8" if plan["precision"] == "mxfp8" else "eqbsa"]
+        )
+    )
+    result = []
+    for impl in impls:
+        scenes = template if impl != "cann_fp8_bsa" else template[:1]
+        if impl == "mxfp8":
+            modes = (plan["eff_rows"],) if plan.get("eff_rows") else MIXED_EFF_ROWS
+            scenes = [*scenes, ("full", "preset", 0, "uniform"), *(("mixed", mode, 0, "normal") for mode in modes)]
+        for prefix, mode, flag, distribution in scenes:
+            if plan.get("prefix") not in (None, prefix) or (plan.get("eff_rows") and prefix != "mixed"):
+                continue
+            if plan.get("single_forward") and prefix != (plan.get("prefix") or "none"):
+                continue
+            if requested_flag is not None:
+                if (prefix == "none" or impl == "cann_fp8_bsa") and flag != requested_flag:
+                    continue
+                flag = requested_flag
+            distribution = "normal" if perf else plan.get("distribution") or distribution
+            result.append(
+                scenario(
+                    **base,
+                    impl=impl,
+                    precision="mxfp8" if impl == "mxfp8" else "int8",
+                    prefix=prefix,
+                    eff_rows=mode,
+                    softmax_lse_flag=flag,
+                    distribution=distribution,
+                )
             )
-            for impl in plan.get("impls", ["eqbsa"])  # Older saved plans only profiled EQBSA.
-            for flag in ([0] if impl == "cann_fp8_bsa" else eq_flags)
-        ]
-    return [
-        scenario(**base, precision=plan.get("precision", "int8"), softmax_lse_flag=flag, distribution=dist)
-        for flag, dist in [(0, "uniform"), (1, "normal"), (0, "normal"), (1, "uniform")]
-        if (plan.get("softmax_lse_flag") is None or flag == plan["softmax_lse_flag"])
-        and (plan.get("distribution") is None or dist == plan["distribution"])
-    ]
+    return result
 
 
 def warmup(s):
@@ -93,6 +114,9 @@ def parser(kind):
         description=f"EQBSA {kind}: mode 4 (default) uses INT8 Q/K + FP8 V, or MXFP8 Q/K/V + P multiplier 448 and cube P scale 1",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    defaults.update(prefix=None, eff_rows=None)
+    p.add_argument("--prefix", choices=("none", "full", "mixed"), help="Filter by MXFP8 block prefixes")
+    p.add_argument("--eff-rows", choices=(*MIXED_EFF_ROWS, "preset"), help="Select one mixed Q/KV prefix distribution")
     for key, default in PRODUCTION.items():
         opts = (
             {"type": int}
@@ -107,10 +131,12 @@ def parser(kind):
         help="EQBSA LSE mode; default: 0 for one forward, both 0 and 1 in a batch",
     )
     if kind == "accuracy":
-        p.add_argument("--precision", choices=("int8", "mxfp8"), help="EQBSA input precision; default: int8")
-        defaults.update(precision="int8")
+        p.add_argument("--precision", choices=("int8", "mxfp8"), help="EQBSA input precision; default: INT8 and MXFP8")
+        defaults.update(precision=None)
         p.add_argument(
-            "--distribution", choices=("normal", "uniform"), help="default: both distributions, four scenes total"
+            "--distribution",
+            choices=("normal", "uniform"),
+            help="override the input distribution for the selected scenes",
         )
         p.add_argument("--device-id", type=int, nargs="+", help="distinct physical cards; default: auto-select one")
         p.add_argument("--mode", choices=("all", "accuracy", "stress"), help="default: all accuracy, then all stress")
@@ -137,7 +163,7 @@ def parser(kind):
             defaults.update(test_count=DEFAULT_TEST_COUNT, warm_up=None, impls=list(KERNELS))
         else:
             p.add_argument("--impl", choices=tuple(KERNELS), help="single target workload; default: eqbsa")
-            defaults.update(impls=["eqbsa"], softmax_lse_flag=0)
+            defaults.update(impls=["eqbsa"], softmax_lse_flag=0, single_forward=True)
             p.add_argument("--msprof-mode", action="store_true", help="one target call, also the default behavior")
     if kind != "profile":
         p.add_argument("--resume", help="restore immutable batch and committed results; omitted values use old plan")
@@ -145,8 +171,6 @@ def parser(kind):
     p.add_argument("--dry-run", "--list-cases", action="store_true", help="preview without NPU access or result files")
     lines = ["Available complete scene tuples:"]
     examples = selections(defaults, perf=kind != "accuracy")
-    if kind == "accuracy":
-        examples += selections(dict(defaults, precision="mxfp8"))
     for s in examples:
         detail = scene_preview(s)
         selector = " ".join(f"--{k.replace('_', '-')} {s[k]}" for k in PRODUCTION)
@@ -155,6 +179,10 @@ def parser(kind):
             selector += f" --precision {s['precision']} --distribution {s['distribution']}"
         else:
             selector += f" --{'impls' if kind == 'perf' else 'impl'} {s['impl']}"
+        if s["impl"] == "mxfp8":
+            selector += f" --prefix {s['prefix']}"
+            if s["prefix"] == "mixed":
+                selector += f" --eff-rows {s['eff_rows']}"
         lines += [
             f"  {scene_name(s)}: Q={detail['query']['shape']}, K/V={detail['key']['shape']}, O={detail['attention_out']}, LSE={detail['softmax_lse']}",
             "    " + selector,
@@ -192,6 +220,12 @@ def parse(kind, argv=None):
     if resume and args.output_dir:
         p.error("resume and output-dir are mutually exclusive")
     devices = args.device_id if kind == "accuracy" else [args.device_id] if args.device_id is not None else None
+    if devices is None and not resume and kind != "profile":
+        import os
+
+        if os.getenv("DEVICE_ID"):
+            devices = [int(os.environ["DEVICE_ID"])]
+            args.device_id = devices if kind == "accuracy" else devices[0]
     if devices is not None and (min(devices) < 0 or len(set(devices)) != len(devices)):
         p.error("device-id requires distinct nonnegative physical IDs")
     if (
@@ -210,6 +244,8 @@ def parse(kind, argv=None):
         if plan["impls"] == ["cann_fp8_bsa"] and plan["softmax_lse_flag"] == 1:
             p.error("cann_fp8_bsa has LSE disabled; select eqbsa for --softmax-lse-flag 1")
     chosen = selections(plan, kind != "accuracy")
+    if not chosen or (kind == "profile" and len(chosen) != 1):
+        p.error("select a matching implementation, prefix, and a single --eff-rows for a mixed workload")
     for s in chosen:
         validate(s)
     if kind == "profile" and args.device_id is None and not args.dry_run:

@@ -95,7 +95,8 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
     const c10::optional<at::Tensor> &value_scale, const c10::optional<int64_t> &query_dtype,
     const c10::optional<int64_t> &key_dtype, const c10::optional<int64_t> &value_dtype,
     const c10::optional<at::ScalarType> &output_dtype, const c10::optional<at::Tensor> &query_dtype_scale,
-    const c10::optional<at::Tensor> &key_dtype_scale, const c10::optional<at::Tensor> &value_dtype_scale) {
+    const c10::optional<at::Tensor> &key_dtype_scale, const c10::optional<at::Tensor> &value_dtype_scale,
+    const c10::optional<at::Tensor> &block_eff_rows) {
     TORCH_CHECK(q_input_layout == "TND" || q_input_layout == "BNSD",
         "eagle_quant_block_sparse_attention: q_input_layout only supports 'TND' and 'BNSD', got ", q_input_layout);
     TORCH_CHECK(kv_input_layout == "TND" || kv_input_layout == "BNSD",
@@ -134,7 +135,6 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
     const char *qLayoutPtr = q_input_layout.c_str();
     const char *kvLayoutPtr = kv_input_layout.c_str();
 
-    // attenMaskOptional and blockTableOptional must be nullptr.
     c10::optional<at::Tensor> nulltensor = c10::nullopt;
 
     /* EXEC_NPU_CMD has ConvertType for c10::optional<at::IntArrayRef> only, not
@@ -198,7 +198,7 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
     // BF16/FP16 path: pass nulltensor (nullptr) for all three scales.
     // Quantized paths pass their scale tensors; MXFP4 dtype scales are wrapped as FLOAT8_E8M0.
     EXEC_NPU_CMD<EAGLE_QUANT_BLOCK_SPARSE_ATTENTION_NAME>(queryWrapper, keyWrapper, valueWrapper, block_sparse_mask,
-        nulltensor, // attenMaskOptional (nullptr)
+        block_eff_rows, // optional MXFP8 block prefixes
         block_shape,
         optSeqLen, // nullptr when not set
         optSeqLenKv, // nullptr when not set

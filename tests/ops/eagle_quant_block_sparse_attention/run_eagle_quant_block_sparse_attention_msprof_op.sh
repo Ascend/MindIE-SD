@@ -88,7 +88,7 @@ def summary(batch, reason):
         if values:
             groups[label] = values
             minima.append((label, "Task Duration", f"{min(values):.9g}", count))
-            if count == plan["test_count"]:
+            if count == plan["test_count"] and s["prefix"] == "none":
                 completed[s["impl"], s["softmax_lse_flag"]] = min(values)
     # One uninterrupted round table immediately followed by the single minimum table.
     lines = [reason] + table(progress) + [""] + table(rows) + [""] + table(minima)
@@ -236,6 +236,10 @@ def run_batch(batch, args, plan):
                 str(s["softmax_lse_flag"]),
                 "--msprof-mode",
             ]
+            if s["prefix"] != "none":
+                command += ["--prefix", s["prefix"]]
+            if s["prefix"] == "mixed":
+                command += ["--eff-rows", s["eff_rows"]]
             for key_name in PRODUCTION:
                 command += ["--" + key_name.replace("_", "-"), str(s[key_name])]
             print(f"START {key} DataDir={folder}", flush=True)

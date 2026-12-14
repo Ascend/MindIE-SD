@@ -38,6 +38,7 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
     const c10::optional<at::ScalarType> &output_dtype = c10::nullopt,
     const c10::optional<at::Tensor> &query_dtype_scale = c10::nullopt,
     const c10::optional<at::Tensor> &key_dtype_scale = c10::nullopt,
-    const c10::optional<at::Tensor> &value_dtype_scale = c10::nullopt);
+    const c10::optional<at::Tensor> &value_dtype_scale = c10::nullopt,
+    const c10::optional<at::Tensor> &block_eff_rows = c10::nullopt);
 
 #endif // EAGLE_QUANT_BLOCK_SPARSE_ATTENTION_MINDIE_SD_IMPL_H

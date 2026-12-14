@@ -913,6 +913,7 @@ def eagle_quant_block_sparse_attention(
     query_dtype_scale: Optional[torch.Tensor] = None,
     key_dtype_scale: Optional[torch.Tensor] = None,
     value_dtype_scale: Optional[torch.Tensor] = None,
+    block_eff_rows: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if block_shape is None:
         block_shape = [128, 128]
@@ -947,6 +948,8 @@ def eagle_quant_block_sparse_attention(
         kwargs["value_dtype"] = value_dtype
     if output_dtype is not None:
         kwargs["output_dtype"] = output_dtype
+    if block_eff_rows is not None:
+        kwargs["block_eff_rows"] = block_eff_rows
     return getattr(torch.ops.mindiesd, "eagle_quant_block_sparse_attention")(**kwargs)
 
 
@@ -975,6 +978,7 @@ def eagle_quant_block_sparse_attention_fake(
     query_dtype_scale: Optional[torch.Tensor] = None,
     key_dtype_scale: Optional[torch.Tensor] = None,
     value_dtype_scale: Optional[torch.Tensor] = None,
+    block_eff_rows: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if softmax_lse_flag not in (0, 1):
         raise RuntimeError("eagle_quant_block_sparse_attention: softmax_lse_flag must be 0 or 1")
@@ -988,6 +992,8 @@ def eagle_quant_block_sparse_attention_fake(
             raise RuntimeError("Q/K/V ranks must match input layout")
         if key.shape[1] != num_key_value_heads or value.shape[1] != num_key_value_heads:
             raise RuntimeError("MXFP8 K/V head counts must both match num_key_value_heads")
+        if num_key_value_heads <= 0 or query.shape[1] == 0 or query.shape[1] % num_key_value_heads != 0:
+            raise RuntimeError("MXFP8 Q heads must be a positive multiple of KV heads")
         token_axis = 2 if rank == 4 else 0
         if key.shape[token_axis] != value.shape[token_axis]:
             raise RuntimeError("MXFP8 K/V token counts must match")
@@ -1012,6 +1018,28 @@ def eagle_quant_block_sparse_attention_fake(
             raise RuntimeError("MXFP8 fixed P scale requires inner_precise=4.")
         if output_dtype not in (None, torch.float16, torch.bfloat16):
             raise RuntimeError("MXFP8 output must be float16 or bfloat16")
+    if block_eff_rows is not None:
+        if query.dtype != torch.float8_e4m3fn or block_eff_rows.dtype != torch.int32:
+            raise RuntimeError("block_eff_rows requires MXFP8 Q/K and INT32 prefix lengths")
+        x, y = [128, 128] if block_shape is None else block_shape
+        if x <= 0 or y <= 0 or y % 128:
+            raise RuntimeError("block_shape must be positive and the KV block width a multiple of 128")
+        if q_input_layout == "BNSD":
+            batch, heads, sq, _ = query.shape
+            skv = key.shape[2]
+        else:
+            batch, heads = len(actual_seq_lengths), query.shape[1]
+            sq, skv = max(actual_seq_lengths, default=0), max(actual_seq_lengths_kv, default=0)
+        nx, ny = (sq + x - 1) // x, (skv + y - 1) // y
+        if block_sparse_mask is None or tuple(block_sparse_mask.shape) != (batch, heads, nx, ny):
+            raise RuntimeError("block_sparse_mask must cover the Q and KV block grid")
+        if (
+            block_eff_rows.ndim != 4
+            or block_eff_rows.shape[:2] != (batch, heads)
+            or block_eff_rows.shape[2] < max(nx, ny)
+            or block_eff_rows.shape[3] != 2
+        ):
+            raise RuntimeError("Expected block_eff_rows[B,qHeads,maxBlockNum,2] covering both axes")
     is_mxfp4 = query_dtype is not None and query_dtype == getattr(torch_npu, "float4_e2m1fn_x2", None)
     out_shape = (*query.shape[:-1], query.shape[-1] * 2) if is_mxfp4 else query.shape
     if output_dtype is not None:

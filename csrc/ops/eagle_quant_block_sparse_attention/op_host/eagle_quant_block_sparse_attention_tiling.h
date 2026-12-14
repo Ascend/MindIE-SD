@@ -115,6 +115,7 @@ TILING_DATA_FIELD_DEF_STRUCT(BsaMask2IdxTiling, BsaMask2IdxTileInfo);
 TILING_DATA_FIELD_DEF_STRUCT(BsaBaseTiling, BsaBaseTileInfo);
 TILING_DATA_FIELD_DEF_STRUCT(BsaMmPhaseL1Tiling, BsaMmPhaseL1TileInfo);
 TILING_DATA_FIELD_DEF(uint32_t, sparsePatternMode);
+TILING_DATA_FIELD_DEF(uint32_t, maxBlockNumEff);
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(EagleQuantBlockSparseAttention, EagleQuantBlockSparseAttentionTilingData)
 
@@ -219,6 +220,7 @@ class BSATiling {
     float scaleValue_ = 0.0f;
     uint32_t maskType_ = 0;
     uint32_t sparsePatternMode_ = 0;
+    uint32_t maxBlockNumEff_ = 0;
     uint32_t innerPrecise_ = BsaInnerCalcPrec::LOW_HIGH_MIXED;
     bool softmaxLseFlag_ = false;
 

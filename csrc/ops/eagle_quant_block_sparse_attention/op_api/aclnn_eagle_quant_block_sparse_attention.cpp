@@ -141,7 +141,8 @@ static aclnnStatus ParseblockShapeOptional(const aclIntArray *blockShapeOptional
 static aclnnStatus ValidateParams(const aclTensor *query, const aclTensor *key, const aclTensor *value,
     const aclTensor *queryScale, const aclTensor *keyScale, const aclTensor *valueScale,
     const aclTensor *queryLevel0Scale, const aclTensor *keyLevel0Scale, const aclTensor *valueLevel0Scale,
-    const aclTensor *attentionOut, char *qInputLayout, char *kvInputLayout, const aclIntArray *blockShapeOptional) {
+    const aclTensor *attentionOut, char *qInputLayout, char *kvInputLayout, int64_t numKeyValueHeads,
+    const aclIntArray *blockShapeOptional) {
     CHECK_RET(CheckMandatoryTensors(query, key, value) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR);
 
     if (!CheckDataType(query, key, value)) {
@@ -184,11 +185,21 @@ static aclnnStatus ValidateParams(const aclTensor *query, const aclTensor *key, 
         return ACLNN_ERR_PARAM_INVALID;
     }
 
+    const auto &queryShape = query->GetViewShape();
     const auto &keyShape = key->GetViewShape();
     const auto &valueShape = value->GetViewShape();
     const size_t rank = kvIsBNSD ? 4 : 3;
     const size_t tokenAxis = kvIsBNSD ? 2 : 0;
-    CHECK_RET(keyShape.GetDimNum() == rank && valueShape.GetDimNum() == rank, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(queryShape.GetDimNum() == rank && keyShape.GetDimNum() == rank && valueShape.GetDimNum() == rank,
+        ACLNN_ERR_PARAM_INVALID);
+    const int64_t qHeads = queryShape.GetDim(1);
+    if (numKeyValueHeads <= 0 || qHeads <= 0 || qHeads % numKeyValueHeads != 0 ||
+        keyShape.GetDim(1) != numKeyValueHeads || valueShape.GetDim(1) != numKeyValueHeads) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+            "Q heads (%ld) must be a positive multiple of KV heads (%ld), and K/V must match numKeyValueHeads.", qHeads,
+            numKeyValueHeads);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     if (keyShape.GetDim(tokenAxis) != valueShape.GetDim(tokenAxis)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "K and V must have the same token count in layout %s.", kvLayout.c_str());
         return ACLNN_ERR_PARAM_INVALID;
@@ -295,7 +306,7 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
     aclOpExecutor **executor) {
     aclnnStatus ret = ValidateParams(query, key, value, queryScaleOptional, keyScaleOptional, valueScaleOptional,
         queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional, attentionOut, qInputLayout,
-        kvInputLayout, blockShape);
+        kvInputLayout, numKeyValueHeads, blockShape);
     if (ret != ACLNN_SUCCESS) {
         return ret;
     }
@@ -304,6 +315,15 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
             CHECK_RET(scale != nullptr, ACLNN_ERR_PARAM_NULLPTR);
             CHECK_RET(scale->GetDataType() == DataType::DT_FLOAT8_E8M0, ACLNN_ERR_PARAM_INVALID);
         }
+    }
+
+    if (attenMaskOptional != nullptr &&
+        (query->GetDataType() != DataType::DT_FLOAT8_E4M3FN || key->GetDataType() != DataType::DT_FLOAT8_E4M3FN ||
+            attenMaskOptional->GetDataType() != DataType::DT_INT32 ||
+            attenMaskOptional->GetViewShape().GetDimNum() != 4 || attenMaskOptional->GetViewShape().GetDim(3) != 2 ||
+            blockSparseMask == nullptr)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "blockEffRows requires MXFP8 Q/K, a block pattern and INT32[B,H,L,2].");
+        return ACLNN_ERR_PARAM_INVALID;
     }
 
     ret = ValidateAdditionalParams(innerPrecise, attentionOut, workspaceSize, executor);

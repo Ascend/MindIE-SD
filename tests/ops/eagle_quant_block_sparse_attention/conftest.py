@@ -65,7 +65,11 @@ def pytest_collection_modifyitems(config, items):
     plan = {
         "nodeids": nodeids,
         "device": device,
-        "scenarios": {item.nodeid: item.callspec.params for item in local if item.nodeid in nodeids},
+        "scenarios": {
+            item.nodeid: getattr(getattr(item, "callspec", None), "params", {})
+            for item in local
+            if item.nodeid in nodeids
+        },
     }
     batch = Batch("small", plan, resume)
     config._eqbsa_batch, config._eqbsa_reports = batch, {}
@@ -109,9 +113,7 @@ def pytest_runtest_makereport(item, call):
     )
     if report.when != "teardown":
         return
-    if not any(r["when"] == "call" for r in reports) and not any(r["outcome"] == "skipped" for r in reports):
-        return  # No numerical verdict after a failed setup.
-    if any(r["when"] != "call" and r["outcome"] == "failed" for r in reports):
+    if config._eqbsa_signal is not None:
         return
     status = (
         "FAIL"
@@ -142,7 +144,7 @@ def pytest_sessionfinish(session, exitstatus):
         records = [(key, batch.get(key)) for key in batch.plan["parameters"]["nodeids"]]
         failed = any(r and r["status"] == "FAIL" for _, r in records)
         complete = all(r and r["status"] == "PASS" for _, r in records)
-        lines = ["COMPLETE" if complete else "PARTIAL", "Status  Case  Metrics/diagnostics"]
+        lines = ["FAIL" if failed else "COMPLETE" if complete else "PARTIAL", "Status  Case  Metrics/diagnostics"]
         if not any(r for _, r in records):
             lines.append("No completed results")
         for key, record in records:

@@ -28,6 +28,7 @@
 #if (__CCE_AICORE__ == 310)
 #include "arch35/eagle_quant_block_sparse_attention_kernel_arch35_base.h"
 #include "arch35/eagle_quant_block_sparse_attention_kernel_arch35_qmode1.h"
+#include "arch35/eagle_quant_block_sparse_attention_kernel_arch35_qmode3.h"
 #include "arch35/eagle_quant_block_sparse_attention_kernel_arch35_qmode2.h"
 #endif
 
@@ -95,13 +96,15 @@ __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, 
     using BlockMmadPV = Gemm::Block::BlockMmadTla<DispatchPolicyPV, L1TileShapePV, L0TileShapePV, ElementP, ElementV,
         ElementOTmp, void, TileCopyPV>;
     // rescale O
-    using DispatchPolicyRescaleO =
-        Epilogue::EpilogueAtlasA5BsaQMode1RescaleO<lseMode, lseFormat, qFormat == Format::TND, quantMode == 3>;
+    using DispatchPolicyRescaleO = std::conditional_t<quantMode == 3,
+        Epilogue::EpilogueAtlasA5BsaQMode3RescaleO<lseMode, lseFormat, qFormat == Format::TND>,
+        Epilogue::EpilogueAtlasA5BsaQMode1RescaleO<lseMode, lseFormat, qFormat == Format::TND>>;
     using TileCopyRescaleO = Epilogue::Tile::TileCopyRescaleO<ArchTag, ElementO, LayoutO, LayoutOTmp>;
     using EpilogueRescaleO = Epilogue::Block::BlockEpilogue<DispatchPolicyRescaleO, ElementO, ElementOTmp, ElementS,
         TileCopyRescaleO, Arch::PositionL0C>;
 
-    using BsaRegularKernelArch35 = BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, BlockMmadQK,
+    using KernelMode = std::conditional_t<quantMode == 3, BsaRegularKernelArch35QMode3, BsaRegularKernelArch35QMode1>;
+    using BsaRegularKernelArch35 = BsaRegularKernelArch35<KernelMode, EpilogueMask2Idx, BlockMmadQK,
         EpilogueOnlineSoftmax, BlockMmadPV, EpilogueRescaleO, qFormat, kvFormat>;
     BsaKernelParamsArch35 params{q, k, v, mask, blockTables, query_scale, key_scale, value_scale, actualQseqlen,
         actualKvseqlen, blockSparseMask, o, workspace, lse, tiling};

@@ -15,6 +15,7 @@ from tests.ops.eagle_quant_block_sparse_attention.eqbsa_cases import parse, prin
 from tests.ops.eagle_quant_block_sparse_attention.eqbsa_state import Batch, identity, read, save, select_device, tee_log
 from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_attention_accuracy_common import (
     bit_difference,
+    check_prefix_baseline,
     compare,
     contract,
     defined_outputs,
@@ -156,6 +157,7 @@ def worker_case(batch, phase, s, device, key, folder):
                 torch.npu.synchronize()
                 contract(out, s)
                 baseline = {k: v.detach().cpu().clone() for k, v in defined_outputs(out, s).items()}
+                check_prefix_baseline(baseline, inputs, s)
                 del out
                 if input_hashes(inputs) != hashes:
                     raise AssertionError("baseline call changed input bits")
@@ -260,7 +262,9 @@ def summary(batch, reason):
                 failed = any(r and r["status"] == "FAIL" for r in [baseline, *rows])
                 any_results |= bool(count or failed)
                 status = "FAIL" if failed else "PASS" if count == len(rows) else "PARTIAL"
-                lines.append(f"{key} {status} {count}/{len(rows)} devices={sorted({r['device'] for r in rows if r})}")
+                lines.append(
+                    f"{key} {status} {count}/{len(rows)} devices={sorted({r['device'] for r in [baseline, *rows] if r})}"
+                )
                 lines.extend(json.dumps(r) for r in [baseline, *rows] if r and r["status"] == "FAIL")
     if not any_results:
         lines.append("No completed results")

@@ -94,6 +94,11 @@ def preview(s):
         "attention_out": {"shape": qshape, "dtype": s["output_dtype"]},
         "softmax_lse": {"shape": qshape[:-1] + [1], "dtype": "float32", "defined": bool(s["softmax_lse_flag"])},
     }
+    if s.get("prefix", "none") != "none":
+        detail["block_eff_rows"] = {
+            "shape": [b, nq, max(detail["block_sparse_mask"]["shape"][2:]), 2],
+            "dtype": "int32",
+        }
     if s.get("precision") == "mxfp8":
         for key in ("query", "key", "value"):
             detail[key]["dtype"] = "float8_e4m3fn"
@@ -109,10 +114,14 @@ def preview(s):
 
 def name(s):
     block = f"_block{s['q_block_size']}x{BLOCK_SHAPE[1]}" if "q_block_size" in s else ""
+    prefix = s.get("prefix", "none")
+    suffix = "" if prefix == "none" else "_" + prefix
+    if prefix == "mixed":
+        suffix += "_" + s.get("eff_rows", "preset")
     return (
         f"{'mxfp8_' if s.get('precision') == 'mxfp8' else ''}{s['layout']}_B{s['batch_size']}_N{s['num_query_heads']}-{s['num_kv_heads']}_"
         f"Q{s['query_seq_len']}_KV{s['kv_seq_len']}_D{s['head_dim']}_{s['output_dtype']}_"
-        f"lse{s['softmax_lse_flag']}_{s['distribution']}_{s['special']}{block}"
+        f"lse{s['softmax_lse_flag']}_{s['distribution']}_{s['special']}{block}{suffix}"
     )
 
 
@@ -233,6 +242,53 @@ def encode_mx_value(value):
     return data[..., :size].transpose(-1, -2).contiguous(), scale.transpose(-3, -2).contiguous()
 
 
+def make_block_eff_rows(mask, block_shape, mode):
+    import torch
+
+    if mode == "none":
+        return None
+    batch_size, heads, nx, ny = mask.shape
+    rows = torch.empty(batch_size, heads, max(nx, ny), 2, dtype=torch.int32)
+    if mode == "full":
+        rows[..., 0] = block_shape[0]
+        rows[..., 1] = block_shape[1]
+    elif mode == "mixed":
+        block_id = torch.arange(rows.shape[2])
+        head_id = torch.arange(heads).view(1, -1, 1)
+        batch_id = torch.arange(batch_size).view(-1, 1, 1)
+        phase = block_id + 3 * head_id + batch_id
+        prefix_lengths = torch.tensor((0, 1, 17, 31, 32, 33, 63, 64, 65, 97, 127, 128), dtype=torch.int32)
+        rows[..., 0] = prefix_lengths[phase % len(prefix_lengths)].clamp_max(block_shape[0])
+        rows[..., 1] = prefix_lengths[(phase + 3) % len(prefix_lengths)].clamp_max(block_shape[1])
+    else:
+        raise ValueError(f"unknown prefix mode {mode}")
+    return rows
+
+
+def make_prod_eff_rows(mask, prefix, eff_rows, seed, block_shape=BLOCK_SHAPE):
+    import torch
+
+    if eff_rows == "preset":
+        return make_block_eff_rows(mask, block_shape, prefix)
+    if prefix != "mixed":
+        raise ValueError(f"--eff-rows {eff_rows} requires --prefix mixed")
+    batch_size, heads, nx, ny = mask.shape
+    shape = (batch_size, heads, max(nx, ny), 2)
+    if eff_rows in ("q128_kv64-128", "q128_kv96"):
+        rows = torch.full(shape, 128, dtype=torch.int32, device="cpu")
+        if eff_rows == "q128_kv96":
+            rows[..., 1] = 96
+        else:
+            rows[:, :, ::2, 1] = 64
+        return rows
+    if eff_rows in ("uniform1-128", "uniform64-128"):
+        low = 1 if eff_rows == "uniform1-128" else 64
+        generator = torch.Generator(device="cpu").manual_seed(seed)
+        # The last dimension holds separate draws for the Q and KV prefixes.
+        return torch.randint(low, 129, shape, dtype=torch.int32, device="cpu", generator=generator)
+    raise ValueError(f"unknown --eff-rows value {eff_rows}")
+
+
 def make_inputs(s):
     """Encode Q/K per 64 actual tokens and V per channel on the CPU."""
     import torch
@@ -240,6 +296,14 @@ def make_inputs(s):
     src, mask, parameters = make_source_inputs(s)
     spec = preview(s)
     data = {"block_sparse_mask": mask}
+    if s.get("prefix", "none") != "none":
+        data["block_eff_rows"] = make_prod_eff_rows(
+            mask,
+            s["prefix"],
+            s.get("eff_rows", "preset"),
+            s["seed"],
+            (s.get("q_block_size", BLOCK_SHAPE[0]), BLOCK_SHAPE[1]),
+        )
     tnd = s["layout"] == "TND"
     if s.get("precision") == "mxfp8":
         for key in ("query", "key"):
@@ -345,7 +409,7 @@ def contract(outputs, s, finite=True):
         lse = outputs[1]
         valid = (
             torch.isfinite(lse) | torch.isneginf(lse)
-            if s["special"] in ("empty", "partial_empty")
+            if s["special"] in ("empty", "partial_empty") or s.get("prefix", "none") != "none"
             else torch.isfinite(lse)
         )
         if not valid.all().item():
@@ -355,6 +419,31 @@ def contract(outputs, s, finite=True):
 def defined_outputs(outputs, s):
     # flag=0 returns an allocated but unwritten LSE tensor; only its contract exists.
     return {"O": outputs[0], **({"LSE": outputs[1]} if s["softmax_lse_flag"] else {})}
+
+
+def check_prefix_baseline(baseline, inputs, s):
+    """Verify empty rows independently, including when only stress was requested."""
+    import torch
+
+    if "block_eff_rows" not in inputs:
+        return
+    rows = inputs["block_eff_rows"].cpu()
+    blocks = inputs["block_sparse_mask"].cpu()
+    q_block, kv_block = attributes(s)["block_shape"]
+    offset = 0
+    for b, (nq, nk) in enumerate(zip(lengths(s, "query"), lengths(s, "kv"))):
+        q = torch.arange(nq)
+        ny = (nk + kv_block - 1) // kv_block
+        live_kv = rows[b, :, :ny, 1] > 0
+        live_block = (blocks[b, :, :, :ny].bool() & live_kv[:, None, :]).any(-1)
+        active = live_block[:, q // q_block] & (q % q_block < rows[b, :, q // q_block, 0])
+        for output_name, out in baseline.items():
+            view = out[b, :, :nq] if s["layout"] == "BNSD" else out[offset : offset + nq].transpose(0, 1)
+            if output_name == "O" and (view[~active] != 0).any().item():
+                raise AssertionError("inactive Q rows must be exactly zero in the stress baseline")
+            if output_name == "LSE" and not torch.equal(torch.isneginf(view.squeeze(-1)), ~active):
+                raise AssertionError("only inactive Q rows may have -inf LSE in the stress baseline")
+        offset += nq
 
 
 def batch_views(data, s, batch):
@@ -400,7 +489,25 @@ def _fixpipe_deq_scale(scale):
     return struct.unpack("<f", struct.pack("<I", bits & 0xFFFFE000))[0]
 
 
-def _kernel_tile(q, k, v, qs, ks, vs, selected, scale):
+def _kv_tiles(selected, length, prefixes):
+    import torch
+
+    # The MX Cube packs every live KV prefix in 64-token pairs before splitting at 512.
+    parts = []
+    for block in selected:
+        start = block * 128
+        n = min(128, length - start)
+        if prefixes is not None:
+            n = min(n, max(0, int(prefixes[block])))
+        if n:
+            part = torch.arange(start, start + n)
+            if prefixes is not None:
+                part = torch.nn.functional.pad(part, (0, -n % 64), value=-1)
+            parts.append(part)
+    return torch.cat(parts).split(512) if parts else ()
+
+
+def _kernel_tile(q, k, v, qs, ks, vs, selected, scale, prefixes=None):
     """INT32 QK -> FP16 Fixpipe/dequant/exp -> FP8 P/V -> FP32 online O/LSE."""
     import torch
 
@@ -408,10 +515,9 @@ def _kernel_tile(q, k, v, qs, ks, vs, selected, scale):
     gm = torch.full((q.shape[0],), -60000.0, dtype=torch.float16)
     gl = torch.zeros(q.shape[0], dtype=torch.float32)
     go = torch.zeros((q.shape[0], q.shape[1]), dtype=torch.float32)
-    for start in range(0, len(selected), 4):
-        indices = torch.cat(
-            [torch.arange(i * 128, min((i + 1) * 128, k.shape[0])) for i in selected[start : start + 4]]
-        )
+    tiles = _kv_tiles(selected, k.shape[0], prefixes)
+    for tile in tiles:
+        indices = tile.clamp_min(0)
         # Fixpipe DEQF16 is saturating (it does not support INF_NAN mode).
         # See the Ascend 950 asc_copy_l0c2ub quant_pre contract linked in README.
         if qs is None:  # MX operands already include their block scales.
@@ -420,6 +526,8 @@ def _kernel_tile(q, k, v, qs, ks, vs, selected, scale):
             scores = ((q.int() @ k[indices].int().t()).float() * scale).clamp(-65504, 65504).half()
             dequant = (qs * ks[indices // 64]).half()
             scores = (scores * dequant[None, :]).half()
+        if prefixes is not None:
+            scores[:, tile < 0] = -math.inf
         new_max = torch.maximum(gm, scores.amax(-1))
         alpha = (gm - new_max).half().exp().half().float()
         p = (scores - new_max[:, None]).half().exp().half()
@@ -427,10 +535,12 @@ def _kernel_tile(q, k, v, qs, ks, vs, selected, scale):
         # The kernel's positive FP16->FP8 RNA bit encoding (including its minimum code).
         multiplier = 448
         bits = (((p * multiplier).half().view(torch.int16).int().clamp_min(8256) - 8128) >> 7).to(torch.uint8)
+        if prefixes is not None:
+            bits[:, tile < 0] = 0
         pv = bits.view(torch.float8_e4m3fn).float() @ v[indices].float()
         go = go * alpha[:, None] + pv
         gm = new_max
-    if not selected:
+    if not tiles:
         return go, torch.full_like(gl, -math.inf)
     if qs is None:
         return go / (gl * 448)[:, None], gm.float() + gl.log()
@@ -447,6 +557,7 @@ def golden(data, s, staged=False):
     if not staged and data["query"].device.type != "npu":
         raise ValueError("large golden must run on the same NPU as DUT")
     batch_out, batch_lse = [], []
+    rows = data.get("block_eff_rows")
     q_block = s.get("q_block_size", BLOCK_SHAPE[0])
     for b in range(s["batch_size"]):
         views = batch_views(data, s, b)
@@ -470,6 +581,13 @@ def golden(data, s, staged=False):
             while row < q.shape[1]:
                 end = min((row // QUANT_BLOCK + 1) * QUANT_BLOCK, (row // q_block + 1) * q_block, q.shape[1])
                 mask = data["block_sparse_mask"][b, h, row // q_block]
+                x = row // q_block
+                if rows is not None and staged:
+                    live_end = x * q_block + max(0, int(rows[b, h, x, 0]))
+                    if live_end <= row:
+                        row = end
+                        continue
+                    end = min(end, live_end)
                 if staged:
                     selected = [i for i in range((k.shape[1] + 127) // 128) if mask[i].item()]
                     tile_o, tile_lse = _kernel_tile(
@@ -480,7 +598,8 @@ def golden(data, s, staged=False):
                         None if mx else views["key_scale"][kh],
                         None if mx else views["value_scale"][kh],
                         selected,
-                        s["head_dim"] ** -0.5,
+                        s.get("scale_value", s["head_dim"] ** -0.5),
+                        None if rows is None else rows[b, h, :, 1],
                     )
                 else:
                     # All arithmetic, including dequantization, remains on NPU.
@@ -493,6 +612,11 @@ def golden(data, s, staged=False):
                         scores = (scores * dequant.repeat_interleave(64)[: k.shape[1]][None, :]).half()
                     scores = scores.float()
                     keep = mask.repeat_interleave(128)[: k.shape[1]].bool()
+                    if rows is not None:
+                        pos = torch.arange(k.shape[1], device=k.device)
+                        keep = keep & (pos % 128 < rows[b, h, :, 1].repeat_interleave(128)[: k.shape[1]])
+                        qpos = torch.arange(row, end, device=q.device) - x * q_block
+                        scores = scores.masked_fill(qpos[:, None] >= rows[b, h, x, 0], -math.inf)
                     scores = scores.masked_fill(~keep[None, :], -math.inf)
                     tile_lse = scores.logsumexp(-1)
                     p = torch.nan_to_num(scores.softmax(-1), nan=0.0)
@@ -519,21 +643,39 @@ def input_hashes(data):
 def bit_difference(actual, expected):
     import torch
 
-    a, g = actual.detach().cpu().contiguous(), expected.detach().cpu().contiguous()
-    changed = (
-        a.view(torch.uint8).reshape(-1, a.element_size()) != g.view(torch.uint8).reshape(-1, g.element_size())
-    ).any(-1)
-    delta = (a.double() - g.double()).abs()
-    finite = torch.isfinite(delta)
-    return {
-        "changed_elements": changed.sum().item(),
-        "changed_ratio": changed.double().mean().item(),
-        "first_changed_flat_index": changed.nonzero()[0].item() if changed.any() else None,
-        "max_abs": delta[finite].max().item() if finite.any() else None,
-        "max_relative": (delta[finite] / g.double()[finite].abs().clamp_min(1e-300)).max().item()
-        if finite.any()
-        else None,
-    }
+    a, g = (t.detach().cpu().contiguous().flatten() for t in (actual, expected))
+    count, first = 0, None
+    maxima = {"max_abs": (0.0, None), "max_relative": (0.0, None)}
+    chunk = 1 << 18
+    for start in range(0, a.numel(), chunk):
+        x, y = a[start : start + chunk], g[start : start + chunk]
+        changed = (x.view(torch.uint8) != y.view(torch.uint8)).reshape(-1, x.element_size()).any(1)
+        indices = changed.nonzero().flatten()
+        if not indices.numel():
+            continue
+        count += indices.numel()
+        if first is None:
+            first = start + indices[0].item()
+        x, y = x[indices].double(), y[indices].double()
+        absolute = (x - y).abs().nan_to_num(nan=float("inf"), posinf=float("inf"))
+        relative = torch.where(absolute == 0, 0.0, absolute / y.abs()).nan_to_num(nan=float("inf"), posinf=float("inf"))
+        for key, values in (("max_abs", absolute), ("max_relative", relative)):
+            value, position = values.max(dim=0)
+            if maxima[key][1] is None or value.item() > maxima[key][0]:
+                maxima[key] = (value.item(), start + indices[position].item())
+    result = {"changed_elements": count, "changed_ratio": count / max(1, a.numel()), "first_changed_flat_index": first}
+    for key, (value, index) in maxima.items():
+        result[key] = value
+        result[key + "_at"] = (
+            None
+            if index is None
+            else {
+                "coord": [v.item() for v in torch.unravel_index(torch.tensor(index), actual.shape)],
+                "actual": a[index].item(),
+                "baseline": g[index].item(),
+            }
+        )
+    return result
 
 
 def compare_output(actual, reference, key, tolerance, large=False, basis=None):
@@ -620,4 +762,11 @@ def compare(actual, reference, s, large=False):
         key: compare_output(value, reference_named[key], key, "fp8_e4m3" if key == "O" else "fp16", large)
         for key, value in actual_named.items()
     }
+    if s.get("prefix", "none") != "none":
+        import torch
+
+        inactive = torch.isneginf(reference[1]).to(actual[0].device)
+        exact_zero = ((actual[0] == 0) | ~inactive).all().item()
+        metrics["O"]["inactive_rows_zero"] = exact_zero
+        metrics["O"]["passed"] &= exact_zero
     return {"outputs": metrics, "passed": all(v["passed"] for v in metrics.values())}

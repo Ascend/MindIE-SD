@@ -27,6 +27,20 @@
 
 namespace NpuArch::Gemm::Block {
 
+struct Mm2L1TileHelper {
+    uint32_t mm2L1TileM;
+    uint32_t mm2L1TileN;
+    uint32_t mm2L1TileKLeft;
+    uint32_t mm2L1TileKRight;
+    uint32_t pL1BufNum;
+    uint32_t vL1BufNum;
+
+    __aicore__ inline Mm2L1TileHelper() {}
+
+    __aicore__ inline Mm2L1TileHelper(uint32_t m, uint32_t n, uint32_t kl, uint32_t kr, uint32_t pbn, uint32_t vbn)
+        : mm2L1TileM(m), mm2L1TileN(n), mm2L1TileKLeft(kl), mm2L1TileKRight(kr), pL1BufNum(pbn), vL1BufNum(vbn) {}
+};
+
 struct Arch35MmadOpt {
     static constexpr int DYNAMIC_LOOP = -1;
 

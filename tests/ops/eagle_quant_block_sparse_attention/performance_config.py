@@ -6,6 +6,9 @@
 import argparse
 
 
+MIXED_EFF_ROWS = ("uniform1-128", "uniform64-128", "q128_kv96", "q128_kv64-128")
+
+
 def attention_warmup(query_seq_len, kv_seq_len):
     """Choose warmup by sqrt(Sq * Skv), using exact integer boundaries."""
     if query_seq_len <= 0 or kv_seq_len <= 0:

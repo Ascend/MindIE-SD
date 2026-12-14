@@ -25,6 +25,7 @@
 #include <cstring>
 #include "log/log.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -284,6 +285,11 @@ ge::graphStatus BSATiling::CheckQKVDtype(gert::TilingContext *bsaContext) {
 
 ge::graphStatus BSATiling::CheckQKVDimVal(
     gert::TilingContext *bsaContext, uint32_t kHeads, uint32_t vHeads, uint32_t kHeadDim, uint32_t vHeadDim) {
+    if (numHeads_ == 0 || kvHeads_ == 0 || numHeads_ % kvHeads_ != 0) {
+        OP_LOGE(bsaContext->GetNodeName(), "Q heads (%u) must be a positive multiple of KV heads (%u).", numHeads_,
+            kvHeads_);
+        return ge::GRAPH_FAILED;
+    }
     if (embeddingSize_ != kHeadDim || embeddingSize_ != vHeadDim) {
         OP_LOGE(bsaContext->GetNodeName(),
             "Tensor query/key/value must have consistent headDim with each other, "
@@ -490,9 +496,8 @@ ge::graphStatus BSATiling::CheckSparsePattern(gert::TilingContext *bsaContext, c
         return ge::GRAPH_FAILED;
     }
     if (blockSparseMaskShape->GetStorageShape().GetDimNum() != 4) {
-        printf("Current DimNum%d\n", blockSparseMaskShape->GetStorageShape().GetDimNum());
-        //OP_LOGE(bsaContext->GetNodeName(), "BlockSparseMask must have 4 dims.");
-        //return ge::GRAPH_FAILED;
+        OP_LOGE(bsaContext->GetNodeName(), "BlockSparseMask must have 4 dimensions.");
+        return ge::GRAPH_FAILED;
     }
     uint32_t bsmBatch = blockSparseMaskShape->GetStorageShape().GetDim(0); // batch_size
     uint32_t bsmNumHead = blockSparseMaskShape->GetStorageShape().GetDim(1); // num_heads
@@ -543,11 +548,46 @@ ge::graphStatus BSATiling::ParseSparsePattern(gert::TilingContext *bsaContext) {
 }
 
 ge::graphStatus BSATiling::ParseAttenMask(gert::TilingContext *bsaContext) {
-    const auto *attenMaskTensor = bsaContext->GetOptionalInputTensor(ATTEN_MASK_INDEX);
-    if (attenMaskTensor != nullptr) {
-        OP_LOGE(bsaContext->GetNodeName(), "AttenMask is NOT YET supported.");
+    const auto *rows = bsaContext->GetOptionalInputShape(ATTEN_MASK_INDEX);
+    if (rows == nullptr) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const auto *desc = bsaContext->GetOptionalInputDesc(ATTEN_MASK_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(bsaContext, desc);
+    if (dataType_ != ge::DT_FLOAT8_E4M3FN || desc->GetDataType() != ge::DT_INT32 || batch_ == 0 ||
+        blockShapeX_ > INT32_MAX || blockShapeY_ > INT32_MAX) {
+        OP_LOGE(bsaContext->GetNodeName(), "blockEffRows requires MXFP8, INT32 prefixes and valid batch/block sizes.");
         return ge::GRAPH_FAILED;
     }
+    int64_t maxQ = maxQSeqlen_;
+    int64_t maxKv = maxKvSeqlen_;
+    if (!useUniformQSeqlen_) {
+        OP_CHECK_NULL_WITH_CONTEXT(bsaContext, qSeqLenList_);
+        OP_CHECK_NULL_WITH_CONTEXT(bsaContext, kvSeqLenList_);
+        const bool bnsd = qInputLayout_ == RFAQInputLayout::BNSD_Q;
+        for (uint32_t b = 0; b < batch_; ++b) {
+            const int64_t q = qSeqLenList_[b];
+            const int64_t kv = kvSeqLenList_[b];
+            if (q < 0 || kv < 0 || q > INT32_MAX || kv > INT32_MAX ||
+                (bnsd && (q > maxQSeqlen_ || kv > maxKvSeqlen_))) {
+                OP_LOGE(bsaContext->GetNodeName(), "Invalid actual sequence length for blockEffRows.");
+                return ge::GRAPH_FAILED;
+            }
+            maxQ = std::max(maxQ, q);
+            maxKv = std::max(maxKv, kv);
+        }
+    }
+    const int64_t nx = (maxQ + blockShapeX_ - 1) / blockShapeX_;
+    const int64_t ny = (maxKv + blockShapeY_ - 1) / blockShapeY_;
+    const auto &grid = bsaContext->GetInputShape(BLOCK_SPARSE_MASK_INDEX)->GetStorageShape();
+    const auto &shape = rows->GetStorageShape();
+    if (nx == 0 || ny == 0 || grid.GetDimNum() != 4 || grid.GetDim(2) != nx || grid.GetDim(3) != ny ||
+        shape.GetDimNum() != 4 || shape.GetDim(0) != batch_ || shape.GetDim(1) != numHeads_ ||
+        shape.GetDim(2) < std::max(nx, ny) || shape.GetDim(2) > UINT32_MAX || shape.GetDim(3) != 2) {
+        OP_LOGE(bsaContext->GetNodeName(), "Expected blockEffRows[B,qHeads,maxBlockNum,2] covering the block grid.");
+        return ge::GRAPH_FAILED;
+    }
+    maxBlockNumEff_ = static_cast<uint32_t>(shape.GetDim(2));
     return ge::GRAPH_SUCCESS;
 }
 
@@ -715,10 +755,6 @@ ge::graphStatus BSATiling::CalculateTaskSplit(gert::TilingContext *bsaContext) {
     // 计算总的Q块数量和最大KV块数量
     totalQBlocks_ = 0;
 
-    if (kvHeads_ == 0) {
-        OP_LOGE(bsaContext->GetNodeName(), "kvHeads_ is 0, cannot calculate groupSize");
-        return ge::GRAPH_FAILED;
-    }
     if (batch_ == 0) {
         OP_LOGE(bsaContext->GetNodeName(), "batch_ is 0 in CalculateTaskSplit");
         return ge::GRAPH_FAILED;
@@ -759,10 +795,10 @@ ge::graphStatus BSATiling::CalculateTaskSplit(gert::TilingContext *bsaContext) {
 }
 
 void BSATiling::CalcWorkspaceTilingParams950(gert::TilingContext *bsaContext) {
-    selectIdxSize_ = (sparsePatternMode_ == SPARSE_PATTERN_MODE_TABLE)
-        ? 0
-        : batch_ * numHeads_ * xBlockNumAligned_ * yBlockNumAligned_ * sizeof(int32_t);
-    selectNumIdxSize_ = batch_ * numHeads_ * xBlockNumAligned_ * sizeof(int32_t);
+    uint64_t sparseRows = static_cast<uint64_t>(batch_) * numHeads_ * xBlockNumAligned_;
+    selectIdxSize_ =
+        (sparsePatternMode_ == SPARSE_PATTERN_MODE_TABLE) ? 0 : sparseRows * yBlockNumAligned_ * sizeof(int32_t);
+    selectNumIdxSize_ = sparseRows * sizeof(int32_t);
     const auto *blockSparseMaskShape = bsaContext->GetInputShape(BLOCK_SPARSE_MASK_INDEX);
     maxKvBlockNum_ = blockSparseMaskShape->GetStorageShape().GetDim(3);
     workSpaceSize_ = libapiSize_ + selectIdxSize_ + selectNumIdxSize_;
@@ -874,6 +910,7 @@ ge::graphStatus BSATiling::FillTilingData(gert::TilingContext *bsaContext) {
     tilingData_->set_maxQSeqlen(maxQSeqlen_);
     tilingData_->set_maxKvSeqlen(maxKvSeqlen_);
     tilingData_->set_sparsePatternMode(sparsePatternMode_);
+    tilingData_->set_maxBlockNumEff(maxBlockNumEff_);
     // BNSD格式下当actualSeqLengths为nullptr时，使用maxQSeqlen和maxKvSeqlen作为统一值
     tilingData_->set_useUniformQSeqlen(useUniformQSeqlen_ ? 1 : 0);
     tilingData_->set_useUniformKvSeqlen(useUniformKvSeqlen_ ? 1 : 0);

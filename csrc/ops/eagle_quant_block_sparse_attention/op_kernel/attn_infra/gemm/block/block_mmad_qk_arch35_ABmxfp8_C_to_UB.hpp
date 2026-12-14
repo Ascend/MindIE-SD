@@ -222,11 +222,43 @@ struct BlockMmadTla<MmadAtlasA5BsaQK, L1TileShape_, L0TileShape_, float8_e4m3_t,
         return outterLoopItr * curLoopNum + curLoopItr;
     }
 
+    template <bool fullWindow, class TensorA, class TensorL1A>
+    __aicore__ inline void LoadPackedKSegments(TensorA &gmK, TensorL1A &l1K, const BsaKernelArch35::PackedKvTile &tile,
+        uint32_t windowStart, uint32_t windowWidth, uint32_t embed) {
+        using CopyGmToL1A = typename TileCopy_::template CopyGmToL1A<TensorA>;
+        CopyGmToL1A copyGmToL1A;
+        for (uint32_t i = 0; i < tile.segmentCount; ++i) {
+            auto part = tile.segments[i];
+            if constexpr (!fullWindow) {
+                part = part.InWindow(windowStart, windowWidth);
+                if (part.validRows == 0) {
+                    continue;
+                }
+            }
+            auto shape = tla::MakeShape(part.validRows, embed);
+            auto src = GetTile(gmK, tla::MakeCoord(part.srcStart, 0), shape);
+            auto dst = GetTile(l1K, tla::MakeCoord(part.dstStart, 0), shape);
+            copyGmToL1A(dst, src);
+            CopyMxScale(l1KScale[activeKScaleBuf][part.dstStart * (embed / 32)],
+                gmKScale[static_cast<uint64_t>(part.srcStart) * kScaleHeadStride * (embed / 32)], part.validRows, embed,
+                kScaleHeadStride);
+        }
+    }
+
     template <class TensorA, class TensorL1A>
     __aicore__ inline void SparseKL1TileNLoad(TensorA &gATensor, TensorL1A &l1ATensorTla,
         AscendC::GlobalTensor<int32_t> gSparseBlockIdx, uint32_t gatheredKvSTileIdx, uint32_t kvSeqlen,
         uint32_t kvSBaseTile, uint32_t blockShapeY, uint32_t yBlockNumAval, uint32_t yBlockNumRsvd,
-        uint32_t l1BTileNAct, uint32_t embed, uint32_t kvSBaseTileInnerOffset) {
+        uint32_t l1BTileNAct, uint32_t embed, uint32_t kvSBaseTileInnerOffset,
+        const BsaKernelArch35::PackedKvTile *packed) {
+        if (packed != nullptr) {
+            if (kvSBaseTileInnerOffset == 0 && l1BTileNAct >= packed->packedWidth) {
+                LoadPackedKSegments<true>(gATensor, l1ATensorTla, *packed, kvSBaseTileInnerOffset, l1BTileNAct, embed);
+            } else {
+                LoadPackedKSegments<false>(gATensor, l1ATensorTla, *packed, kvSBaseTileInnerOffset, l1BTileNAct, embed);
+            }
+            return;
+        }
         using CopyGmToL1A = typename TileCopy_::template CopyGmToL1A<TensorA>;
         CopyGmToL1A copyGmToL1A;
         uint32_t baseTileStartOffset = gatheredKvSTileIdx * kvSBaseTile + kvSBaseTileInnerOffset;
@@ -284,7 +316,8 @@ struct BlockMmadTla<MmadAtlasA5BsaQK, L1TileShape_, L0TileShape_, float8_e4m3_t,
     __aicore__ inline void operator()(TensorA &gATensor, TensorC &ubCTensor,
         AscendC::GlobalTensor<int32_t> gSparseBlockIdx, GemmCoord actualOriShape, uint32_t gatheredKvSTileIdx,
         uint32_t kvSeqlen, uint32_t kvSBaseTile, uint32_t blockShapeY, uint32_t yBlockNumAval, uint32_t yBlockNumRsvd,
-        uint32_t &l0ABufId, uint32_t &l0BBufId, Arch::CrossCoreFlag mm1ToSmFlag, float scaleValue = 0.0f) {
+        uint32_t &l0ABufId, uint32_t &l0BBufId, Arch::CrossCoreFlag mm1ToSmFlag, float scaleValue = 0.0f,
+        const BsaKernelArch35::PackedKvTile *packed = nullptr) {
         using CopyL0CToDst = typename TileCopy_::template CopyL0CToDst<TensorC>;
         CopyL0CToDst copyL0CToDstSub0;
         CopyL0CToDst copyL0CToDstSub1;
@@ -320,7 +353,7 @@ struct BlockMmadTla<MmadAtlasA5BsaQK, L1TileShape_, L0TileShape_, float8_e4m3_t,
             AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1AEventId);
             activeKScaleBuf = l1ABufId;
             SparseKL1TileNLoad(gATensor, l1ATensorTla, gSparseBlockIdx, gatheredKvSTileIdx, kvSeqlen, kvSBaseTile,
-                blockShapeY, yBlockNumAval, yBlockNumRsvd, l1TileNAct, embed, nL1Offset);
+                blockShapeY, yBlockNumAval, yBlockNumRsvd, l1TileNAct, embed, nL1Offset, packed);
             AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1AEventId);
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1AEventId);
             uint32_t nL0LoopNum = Arch35MmadOpt::LoopNum(l1TileNAct, L0_TILE_N);
