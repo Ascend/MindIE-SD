@@ -46,6 +46,10 @@ __all__ = [
     'rms_norm_indexed_scale_shift',
     'rms_norm_indexed_scale_shift_dynamic_mx_quant',
     'sparse_attention',
+    'quantized_vsa_tile_attention',
+    'vsa_attention',
+    'vsa_region_attention',
+    'fasth3_ref2va_attention',
     'sol_attn',
     'split_qkv_norm_rope_concat',
     'triton_split_qkv_norm_rope_concat',
@@ -95,6 +99,12 @@ from .layers import (  # noqa: E402
     transpose_dynamic_quant,
 )
 from .layers.flash_attn.quant_flash_attn import prepare_mxfp4_attention_metadata  # noqa: E402
+from .layers.flash_attn.vsa_tile_attention import (  # noqa: E402
+    fasth3_ref2va_attention,
+    quantized_vsa_tile_attention,
+    vsa_attention,
+    vsa_region_attention,
+)
 from .layers.norm_rope_concat import norm_rope_concat  # noqa: E402
 from .layers.index_modulation import rms_norm_indexed_scale_shift  # noqa: E402
 from .rf_attention import RFMultiSpanPlan, build_rf_attention_plan, rf_multi_span_permutation  # noqa: E402

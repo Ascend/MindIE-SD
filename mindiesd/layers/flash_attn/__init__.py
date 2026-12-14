@@ -16,6 +16,12 @@ from ._block_causal import block_causal_attention
 from .quant_flash_attn import quant_attention
 from .attention_forward_varlen import attention_forward_varlen
 from .sparse_flash_attn import sparse_attention
+from .vsa_tile_attention import (
+    fasth3_ref2va_attention,
+    quantized_vsa_tile_attention,
+    vsa_attention,
+    vsa_region_attention,
+)
 from ..triton_utils import _HAS_TRITON, _extension_module
 
 if _HAS_TRITON and _extension_module is not None:
@@ -37,5 +43,9 @@ __all__ = [
     "quant_attention",
     "attention_forward_varlen",
     "sparse_attention",
+    "quantized_vsa_tile_attention",
+    "vsa_attention",
+    "vsa_region_attention",
+    "fasth3_ref2va_attention",
     "SparseLinearAttention",
 ]
