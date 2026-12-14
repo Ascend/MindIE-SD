@@ -136,7 +136,12 @@ class FlashAttentionScoreKernelBaseFullquant {
     BuffersPolicy3buff<BufferType::GM, SyncType::CROSS_CORE_SYNC_FORWARD> bmm2ResGmBuffers;
 
     BufferManager<BufferType::UB> ubBufferManager;
-    BuffersPolicyDB<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> bmm1Buffers;
+    // One 64 KiB FP32 score tile leaves room for both the PV tile and the running output on each AIV.
+    static constexpr bool singleScoreBuffer =
+        !enableC8V16 && bmm2Write2Ub && UseDnD256PvUb<INPUT_T>(isInfer, useDn, s2BaseSize, dVTemplateType);
+    std::conditional_t<singleScoreBuffer, BuffersPolicySingleBuffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>,
+        BuffersPolicyDB<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>>
+        bmm1Buffers;
     using bmm2ResBufferType = typename KernelBaseFullQuant::Bmm2ResBuffSel<useDn, isFp8>::Type;
     bmm2ResBufferType bmm2Buffers;
 
@@ -372,7 +377,7 @@ __aicore__ inline void FlashAttentionScoreKernelBaseFullquant<ChildClass, CubeBl
                 bmm2Buffers.Get().SetCrossCore();
             }
         } else {
-            ubBufferManager.Init(pipe, mm1ResultSize * 2 + mm2ResultSize);
+            ubBufferManager.Init(pipe, mm1ResultSize * (singleScoreBuffer ? 1 : 2) + mm2ResultSize);
             bmm2Buffers.Init(ubBufferManager, mm2ResultSize);
             if ASCEND_IS_AIV {
                 bmm2Buffers.Get().SetCrossCore();
@@ -384,11 +389,13 @@ __aicore__ inline void FlashAttentionScoreKernelBaseFullquant<ChildClass, CubeBl
     bmm1Buffers.Init(ubBufferManager, mm1ResultSize);
     if ASCEND_IS_AIV {
         if constexpr (useNz || (useC8V16Score && s2BaseSize == 512)) {
-            bmm1Buffers.Get().SetCrossCore<true>();
-            bmm1Buffers.Get().SetCrossCore<true>();
+            bmm1Buffers.Get().template SetCrossCore<true>();
+            bmm1Buffers.Get().template SetCrossCore<true>();
         } else {
             bmm1Buffers.Get().SetCrossCore();
-            bmm1Buffers.Get().SetCrossCore();
+            if constexpr (!singleScoreBuffer) {
+                bmm1Buffers.Get().SetCrossCore();
+            }
         }
     }
 }

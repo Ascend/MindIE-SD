@@ -6,8 +6,8 @@
 
 | 路径 | Q/K/V quant mode | `inner_precise` | V 量化块 | 说明 |
 |------|------------------|-----------------|----------|------|
-| `original` | `7/7/7` | `0` | `256x128` | K256/V256 原始路径，性能基线 |
-| `c8v16` | `7/7/7` | `4` | `256x128` | K256/V256 C8V16 |
+| `original` | `7/7/7` | `0` | `256 × head_dim` | K256/V256 原始路径，性能基线 |
+| `c8v16` | `7/7/7` | `4` | `256 × head_dim` | K256/V256 C8V16 |
 | `v512` | `7/7/11` | `4` | `512x128` | K256/V512x128 C8V16 |
 | `v512_d64` | `7/7/12` | `4` | `512x64` | K256/V512x64 C8V16 |
 
@@ -26,12 +26,13 @@ V512 两条路径必须使用 `inner_precise=4`。
 ## 第一层：小 shape CPU Golden
 
 - layout：BNSD
-- 3 个零 V 用例检查 D64/D128、FP16/BF16 输出格式及全零结果。
-- 9 个 CPU Golden 用例覆盖 MHA/GQA。四条量化路径均保留 Q128、KV513 的 GQA 回归；另选 5 组边界，Q/KV 长度分别为 127/255、128/256、129/257、127/511 和 129/512。
+- 零 V 用例检查 D64、D128、D256 的输出格式及全零结果。
+- CPU Golden 用例覆盖 MHA/GQA、单个 KV 块和跨块尾部。D128 覆盖四条路径，D256 覆盖 `original` 和 `c8v16`。
 - 量化前：BF16；量化后：FP8 E4M3；输出：BF16
 - `513` 同时覆盖完整 V512 tile 和尾块
 - DUT 与 Golden 共用量化后的 Q/K/V 和 scale
-- CPU Golden 按 C8V16 的 FP16 online-softmax、P 的 FP8 RNA 和 LastDiv 阶段计算
+- `original` 参考使用 FP32 online softmax 和 E4M3 就近舍入（RNE）。C8V16 参考使用 FP16 online softmax、FP16 成对求和和 RNA 转换。
+- D256 普通 FP8 另用一组在 FP16 下会舍入到相同值的 QK 分数，对照省略 `quant_scale1`、显式 448 和显式 1 的输出。
 
 FP8 Cube MMA 无法由 CPU FP32 `matmul` 位级复刻，因此逐元素门禁使用 FLOAT8 E4M3 混合容差：`rtol=0.25`、`atol=0.0625`、匹配率至少 `0.99`、全张量最大绝对误差不超过 `4`。同时要求 cosine ≥ `0.99`、norm_ratio ∈ `[0.9,1.1]`。
 
@@ -41,21 +42,23 @@ python -m pytest --test-mode=NPU tests/ops/fused_infer_attention_score/test_fuse
 
 ## 第二层：大 shape NPU Golden
 
-大 shape 精度与性能共用以下两套尺寸，均采用 BNSD、FP8 E4M3 Q/K/V、FP32 scale 和 BF16 输出。每套覆盖四条量化路径，共 8 个场景；小 shape 不随此集合展开。
+精度、压测和性能共用下表的 12 个默认场景。D128 的 GQA 和 MHA 各运行 `original`、`c8v16`、`v512`、`v512_d64` 四条路径，D256 的 GQA 和 MHA 各运行 `original` 和 `c8v16`。用 `--path` 可单独选择路径。输入为 BNSD、FP8 E4M3 Q/K/V、FP32 反量化系数，输出为 BF16。所有大 shape 入口均省略 `quant_scale1`，使用算子的默认 P scale 448。
 
 | 场景 | Q / attention_out | K / V |
 |------|-------------------|-------|
 | GQA，默认顺序第一套 | [1,32,2304,128] | [1,4,30757,128] |
 | MHA，长序列 | [1,40,75600,128] | [1,40,75600,128] |
+| GQA，D=256 | [1,32,2304,256] | [1,4,30757,256] |
+| MHA，长序列 D=256 | [1,40,75600,256] | [1,40,75600,256] |
 
-输入在 CPU 按实际尺寸生成，按各路径的 block 编码为 FP8，不补齐物理 shape。精度在 8 个场景内交叉安排正态和均匀分布。正态逐输入、固定 seed 采样 mean ∈ [-5,5]、std ∈ [0.1,2]，不钳位样本；均匀分布采用 [-5,5]。性能使用正态分布，各轮保持相同 seed 和输入。
+输入在 CPU 按实际尺寸生成，按各路径的 block 编码为 FP8，不补齐物理 shape。精度在 所选场景内交叉安排正态和均匀分布。正态逐输入、固定 seed 采样 mean ∈ [-5,5]、std ∈ [0.1,2]，不钳位样本；均匀分布采用 [-5,5]。性能使用正态分布，各轮保持相同 seed 和输入。
 
 Golden 为同一份量化前 BF16 输入上的 NPU npu_fusion_attention，包含量化误差。硬门禁为 cosine ≥ 0.99、norm_ratio ∈ [0.9,1.1]；逐元素 FP8 E4M3 档的 rtol=atol=0.125、匹配率 0.99、最大误差上限 max(1,32×实际 BF16 ULP) 作为软约束打印，不改变大 shape 的通过判定。
 
 ```bash
 unset ASCEND_RT_VISIBLE_DEVICES
 
-# 无设备预览，默认两套 shape × 四路径
+# 无设备预览默认的 12 个场景
 bash tests/ops/fused_infer_attention_score/run_fused_infer_attention_score_prod_accuracy.sh --dry-run
 
 # 只跑 75600 场景的单次精度；可用多个物理卡按完整场景并行

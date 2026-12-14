@@ -193,6 +193,8 @@ static constexpr ConfigParams ConfigValue[] = {
         inferDTemplateType::Aligned64}, //27
     {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned512, inferDTemplateType::Aligned128,
         inferDTemplateType::Aligned128}, //28
+    {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
+        inferDTemplateType::Aligned256}, //29
 };
 
 #define Config_S1Aligned64_S2Aligned256_DAligned64_DVAligned64 0
@@ -224,6 +226,7 @@ static constexpr ConfigParams ConfigValue[] = {
 #define Config_S1Aligned64_S2Aligned256_DAligned64_DVAligned128 26
 #define Config_S1Aligned128_S2Aligned512_DAligned64_DVAligned64 27
 #define Config_S1Aligned128_S2Aligned512_DAligned128_DVAligned128 28
+#define Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256 29
 
 // PseMode
 #define PSE_MODE_PSE_OUTER_MUL_ADD_TYPE 0

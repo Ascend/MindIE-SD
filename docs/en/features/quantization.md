@@ -215,8 +215,9 @@ outputs dequantized back to original precision. `FP8RotateQuantFA` selects the q
 
 | Mode | Q/K/V quant mode | inner_precise | V quant block |
 | ------ | ------ | ------ | ------ |
-| HIGH_PRECISION (default) | `7/7/7` | omitted (original high-precision path) | 256×128 |
-|C8V16_TILING512| `7/7/12` | `4` (C8V16) | 512×64 |
+| HIGH_PRECISION (default) | `7/7/7` | omitted for FP32 softmax | 256×128 for D128, 256×256 for D256 |
+| C8V16 | `7/7/7` | `4` | 256×128 for D128, 256×256 for D256 |
+| C8V16_TILING512 | `7/7/12` | `4` | 512×64, D128 only |
 
 Later features should be added as new enum members instead of unbound quant switches.
 
@@ -259,7 +260,7 @@ from mindiesd import FP8FAMode, QuantConfig, quantize
 model = quantize(
     model,
     "path/to/exported/quantization/config",
-    quant_config=QuantConfig(fp8_fa_mode=FP8FAMode.C8V16_TILING512),
+    quant_config=QuantConfig(fp8_fa_mode=FP8FAMode.C8V16_TILING512),  # Use FP8FAMode.C8V16 for D256.
 )
 ```
 

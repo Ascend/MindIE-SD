@@ -56,6 +56,7 @@ class QuantAlgorithm(StrEnum):
 
 class FP8FAMode(StrEnum):
     HIGH_PRECISION = "HIGH_PRECISION"
+    C8V16 = "C8V16"
     C8V16_TILING512 = "C8V16_TILING512"
 
 

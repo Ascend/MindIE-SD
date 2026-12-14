@@ -45,7 +45,8 @@ def make_inputs(args):
         (args.batch_size, args.num_kv_heads, args.kv_seq_len, args.head_dim),
     )
     originals, quantized, scales = [], [], []
-    blocks = ((128, 128), (256, 128), (case.value_token_block, case.value_channel_block))
+    value_columns = args.head_dim if case.value_token_block == 256 else case.value_channel_block
+    blocks = ((128, args.head_dim), (256, args.head_dim), (case.value_token_block, value_columns))
     for role, shape, block in zip(("query", "key", "value"), shapes, blocks):
         print(
             f"stage=cpu_input role={role} shape={shape} distribution={args.distribution} seed={args.seed}", flush=True
@@ -143,8 +144,9 @@ def parse_args():
 
 
 def validate_args(args):
-    if args.device_id < 0 or args.batch_size != 1 or args.head_dim != 128:
-        raise ValueError("Require device-id >= 0, batch-size=1 and head-dim=128")
+    supported_dims = (128, 256) if args.path in ("original", "c8v16") else (128,)
+    if args.device_id < 0 or args.batch_size != 1 or args.head_dim not in supported_dims:
+        raise ValueError(f"Require device-id >= 0, batch-size=1 and head-dim in {supported_dims}")
     if min(args.num_query_heads, args.num_kv_heads, args.query_seq_len, args.kv_seq_len) <= 0:
         raise ValueError("Head counts and sequence lengths must be positive")
     if args.num_query_heads % args.num_kv_heads:
@@ -154,8 +156,8 @@ def validate_args(args):
 def main():
     args = parse_args()
     print(
-        f"BNSD Q={(1, args.num_query_heads, args.query_seq_len, 128)} "
-        f"K=V={(1, args.num_kv_heads, args.kv_seq_len, 128)} path={args.path} "
+        f"BNSD Q={(1, args.num_query_heads, args.query_seq_len, args.head_dim)} "
+        f"K=V={(1, args.num_kv_heads, args.kv_seq_len, args.head_dim)} path={args.path} "
         "QKV=FP8_E4M3 scales=FP32 output=BF16 calls=1",
         flush=True,
     )

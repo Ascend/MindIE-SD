@@ -30,9 +30,6 @@ K_BLOCK = 256
 V_BLOCK = 256
 COL_BLOCK = 128
 QUANT_MODE = 7
-P_SCALE_C8V16 = 448.0
-S2_BASE_C8V16 = 256
-FP16_SOFTMAX_MIN = -65504.0
 FP16_TO_FP8_MIN_BITS = 8256
 FP16_TO_FP8_BIAS_OFFSET = 8128
 FP16_TO_FP8_MANTISSA_SHIFT = 7
@@ -126,7 +123,7 @@ def _fp16_pairwise_sum(values_fp16):
     return reduced.float()
 
 
-def cpu_c8v16_fp8_fia_golden(
+def cpu_fp8_fia_golden(
     query_fp8,
     key_fp8,
     value_fp8,
@@ -134,21 +131,18 @@ def cpu_c8v16_fp8_fia_golden(
     key_scale,
     value_scale,
     softmax_scale,
+    *,
+    c8v16,
     out_dtype=torch.bfloat16,
-    s2_tile=S2_BASE_C8V16,
-    p_scale=P_SCALE_C8V16,
+    s2_tile=256,
+    p_scale=448.0,
     q_row_block=Q_BLOCK,
     k_row_block=K_BLOCK,
     v_row_block=V_BLOCK,
     qk_col_block=COL_BLOCK,
     v_col_block=COL_BLOCK,
 ):
-    """C8V16 FP8 FullQuant CPU golden (mode 7/7/7, D=128, S2 tile=256).
-
-    Matches kernel numerical stages, not textbook FA:
-    Cube FP8 Q@K^T, fixpipe * (softmax_scale * sQ * sK) to FP16,
-    FP16 online softmax, P = RNA(exp * 448), FP8 P@V, LastDiv * sV / (sum * 448).
-    """
+    """Tile-wise FP8 attention with FP32/RNE or C8V16 FP16/RNA softmax and P quantization."""
     query = query_fp8.float().cpu()
     key = key_fp8.float().cpu()
     value = value_fp8.float().cpu()
@@ -181,14 +175,15 @@ def cpu_c8v16_fp8_fia_golden(
         key_scale_block = key_scale_block[:, :, None, None, :]
         block_score = block_score * query_scale[..., d_block : d_block + 1] * key_scale_block
         score = block_score if score is None else score + block_score
-    score = (score * softmax_scale).to(torch.float16)
+    softmax_dtype = torch.float16 if c8v16 else torch.float32
+    score = (score * softmax_scale).to(softmax_dtype)
 
     output = torch.zeros(batch, num_kv_heads, group_size, query_seq_len, head_dim, dtype=torch.float32)
     output_sum = torch.zeros(batch, num_kv_heads, group_size, query_seq_len, 1, dtype=torch.float32)
     output_max = torch.full(
         (batch, num_kv_heads, group_size, query_seq_len, 1),
-        FP16_SOFTMAX_MIN,
-        dtype=torch.float16,
+        -torch.inf,
+        dtype=softmax_dtype,
     )
     for start_s2 in range(0, kv_seq_len, s2_tile):
         end_s2 = min(start_s2 + s2_tile, kv_seq_len)
@@ -199,10 +194,14 @@ def cpu_c8v16_fp8_fia_golden(
             alpha = torch.ones_like(tile_max)
         else:
             new_max = torch.maximum(tile_max, output_max)
-            alpha = torch.exp((output_max - new_max).float()).to(torch.float16)
-        prob = torch.exp((tile_score - new_max).float()).to(torch.float16)
-        tile_sum = _fp16_pairwise_sum(prob)
-        prob_fp8 = _fp16_to_fp8_e4m3_rna(prob.float() * p_scale)
+            alpha = torch.exp((output_max - new_max).float()).to(softmax_dtype)
+        prob = torch.exp((tile_score - new_max).float()).to(softmax_dtype)
+        if c8v16:
+            tile_sum = _fp16_pairwise_sum(prob)
+            prob_fp8 = _fp16_to_fp8_e4m3_rna(prob.float() * p_scale)
+        else:
+            tile_sum = prob.sum(dim=-1, keepdim=True)
+            prob_fp8 = (prob * p_scale).to(torch.float8_e4m3fn).float()
         tile_value = grouped_value[:, :, :, start_s2:end_s2, :]
         tile_out = torch.zeros(batch, num_kv_heads, group_size, query_seq_len, head_dim, dtype=torch.float32)
         value_d_blocks = value_scale.shape[-1]

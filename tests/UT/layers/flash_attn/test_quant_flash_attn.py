@@ -394,6 +394,7 @@ class TestQuantFlashAttn(unittest.TestCase):
             (None, 256, 7),
             ("HIGH_PRECISION", 256, 7),
             (FP8FAMode.HIGH_PRECISION, 256, 7),
+            ("c8v16", 256, 7),
             ("c8v16_tiling512", 512, 12),
             (FP8FAMode.C8V16_TILING512, 512, 12),
         ):
@@ -410,6 +411,24 @@ class TestQuantFlashAttn(unittest.TestCase):
                 quant_attention(self.q, self.q, self.q, fp8_fa_mode=mode)
                 self.assertEqual(quantize.call_args_list[2].kwargs["block_size"], v_block)
                 self.assertEqual(execute.call_args.kwargs["value_quant_mode"], v_mode)
+
+    def test_fp8_d256_modes(self):
+        q = torch.zeros(1, 2, 32, 256, dtype=self.q.dtype)
+        with (
+            patch.object(fp8, "_fa_block_quant_preprocess", side_effect=lambda x, **kw: (x, torch.ones(1))) as quantize,
+            patch.object(
+                torch.ops.mindiesd, "fused_infer_attention_score_v2", create=True, return_value=(q,)
+            ) as execute,
+        ):
+            with self.assertRaisesRegex(ValueError, "head_dim=256"):
+                quant_attention(q, q, q, fp8_fa_mode="C8V16_TILING512")
+            quantize.assert_not_called()
+            for mode, inner in ((None, None), (FP8FAMode.C8V16, 4)):
+                quantize.reset_mock()
+                quant_attention(q, q, q, fp8_fa_mode=mode)
+                self.assertEqual([call.kwargs["col_block_size"] for call in quantize.call_args_list], [256] * 3)
+                self.assertEqual(execute.call_args.kwargs.get("inner_precise"), inner)
+                self.assertEqual(execute.call_args.kwargs["value_quant_mode"], 7)
 
     def test_legacy_fp8_ignores_unconsumed_options(self):
         layer = importlib.import_module("mindiesd.quantization.layer")

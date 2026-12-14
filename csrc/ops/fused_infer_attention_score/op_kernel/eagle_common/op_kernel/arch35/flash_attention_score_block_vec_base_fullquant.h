@@ -84,8 +84,11 @@ class FABlockVecBaseFullquant {
     static constexpr TPosition bmm2OutPos = GetC2Position(dVTemplateType,
         UbOutCondition<INPUT_T>(
             IsSameType<INPUT_T, float>::value, pseMode, hasAtten, hasDrop, hasRope, s1BaseSize == 64),
-        (s2BaseSize == 256 && s1BaseSize == 64), isMlaFullQuant);
+        (s2BaseSize == 256 && s1BaseSize == 64), isMlaFullQuant, false,
+        UseDnD256PvUb<INPUT_T>(isInfer, useDn, s2BaseSize, dVTemplateType));
     static constexpr bool bmm2Write2Ub = bmm2OutPos == TPosition::VECCALC;
+    // Leave room for two FP32 score tiles and the full running output on the DN D256 path.
+    static constexpr uint32_t mm2InElements = useDn && !bmm2Write2Ub && isFp8 && dTemplateAlign64 == 256 ? 2048 : 8192;
     static constexpr uint64_t SYNC_V1_C2_FLAG[3] = {2, 3, 4};
     static constexpr bool isW8In = IsSameType<INPUT_T, fp8_e5m2_t>::value || IsSameType<INPUT_T, fp8_e4m3fn_t>::value ||
         IsSameType<INPUT_T, hifloat8_t>::value || IsSameType<INPUT_T, int8_t>::value;
@@ -251,7 +254,9 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::InitCommonGl
                 pScaleGm.SetGlobalBuffer((__gm__ float *)pScale);
                 constInfo.pScale = this->pScaleGm.GetValue(0);
             } else {
-                constInfo.pScale = useC8V16Score ? 448.0f : 1.0f;
+                constInfo.pScale = isInfer && !isMxfp8FullQuant && !hasRope && IsSameType<INPUT_T, fp8_e4m3fn_t>::value
+                    ? 448.0f
+                    : 1.0f;
             }
         }
 
@@ -1310,7 +1315,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2O
         if (runInfo.s2LoopCount < runInfo.s2LoopLimit) {
             if constexpr (isFp8 || isInt8) {
                 if (unlikely(runInfo.s2LoopCount == 1)) {
-                    if constexpr (useC8V16Score && dTemplateAlign64 == 128) {
+                    if constexpr (useC8V16Score && (dTemplateAlign64 == 128 || dTemplateAlign64 == 256)) {
                         FlashUpdateFp32StatC8V16Select<INPUT_T, dTemplateAlign64, true, v512D64>(vec2ResUb, mmRes,
                             vec2ResUb, expUb, runInfo.vec2S1RealSize, deSCaleVValue, deScaleVValue1, deSCalePreVValue,
                             deScaleVPreValue1);
@@ -1320,7 +1325,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2O
                             deSCalePreVValue);
                     }
                 } else {
-                    if constexpr (useC8V16Score && dTemplateAlign64 == 128) {
+                    if constexpr (useC8V16Score && (dTemplateAlign64 == 128 || dTemplateAlign64 == 256)) {
                         FlashUpdateFp32StatC8V16Select<INPUT_T, dTemplateAlign64, false, v512D64>(vec2ResUb, mmRes,
                             vec2ResUb, expUb, runInfo.vec2S1RealSize, deSCaleVValue, deScaleVValue1, deSCalePreVValue,
                             deScaleVPreValue1);
@@ -1338,7 +1343,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2O
             if constexpr (isFp8 || isInt8) {
                 if (unlikely(runInfo.s2LoopCount == 1)) {
                     LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
-                    if constexpr (useC8V16Score && dTemplateAlign64 == 128) {
+                    if constexpr (useC8V16Score && (dTemplateAlign64 == 128 || dTemplateAlign64 == 256)) {
                         FlashUpdateLastFp32StatC8V16Select<INPUT_T, dTemplateAlign64, true, v512D64>(vec2ResUb, mmRes,
                             vec2ResUb, expUb, sumUb, runInfo.vec2S1RealSize, deSCaleVValue, deScaleVValue1,
                             deSCalePreVValue, deScaleVPreValue1);
@@ -1349,7 +1354,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2O
                     }
                 } else {
                     LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
-                    if constexpr (useC8V16Score && dTemplateAlign64 == 128) {
+                    if constexpr (useC8V16Score && (dTemplateAlign64 == 128 || dTemplateAlign64 == 256)) {
                         FlashUpdateLastFp32StatC8V16Select<INPUT_T, dTemplateAlign64, false, v512D64>(vec2ResUb, mmRes,
                             vec2ResUb, expUb, sumUb, runInfo.vec2S1RealSize, deSCaleVValue, deScaleVValue1,
                             deSCalePreVValue, deScaleVPreValue1);
@@ -1370,7 +1375,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2O
     if (runInfo.s2LoopCount == runInfo.s2LoopLimit) {
         if (unlikely(runInfo.s2LoopCount == 0)) {
             LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
-            if constexpr (useC8V16Score && dTemplateAlign64 == 128) {
+            if constexpr (useC8V16Score && (dTemplateAlign64 == 128 || dTemplateAlign64 == 256)) {
                 LastDivFp32StatC8V16Select<INPUT_T, dTemplateAlign64, v512D64>(
                     vec2ResUb, vec2ResUb, sumUb, runInfo.vec2S1RealSize, deSCaleVValue, deScaleVValue1);
             } else {
@@ -1480,7 +1485,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2D
         if (unlikely(runInfo.s2LoopCount == 0)) {
             DataCopy(vec2ResUb, bmm2Ub, vec2CalcSize);
         } else {
-            int64_t vec2ExpBufOffset = ComputeOffsetForSoftmax(runInfo, vec2S1Idx) * 2;
+            int64_t vec2ExpBufOffset = ComputeOffsetForSoftmax(runInfo, vec2S1Idx) * (useC8V16Score ? 2 : 1);
             float deSCalePreVValue = 1.0f;
             float deScaleVPreValue1 = 1.0f;
             if constexpr (isFp8) {
@@ -1603,7 +1608,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2(
         ProcessVec2DSplit(mmRes, runInfo, constInfo);
     } else {
         // bmm2 result is on GM and global update data on UB
-        runInfo.vec2S1BaseSize = 8192 / dTemplateAlign64;
+        runInfo.vec2S1BaseSize = mm2InElements / dTemplateAlign64;
         int64_t vec2LoopLimit = CeilDiv(runInfo.halfS1RealSize, runInfo.vec2S1BaseSize);
         LocalTensor<T> vec2ResUb = this->stage2OutBuf.template Get<T>();
         WaitFlag<HardEvent::MTE3_V>(mte3ToVId[0]);
@@ -1668,7 +1673,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::ProcessVec2(
             if (unlikely(runInfo.s2LoopCount == 0)) {
                 DataCopy(vec2ResInner, bmm2Ub, vec2CalcSize);
             } else {
-                int64_t vec2ExpBufOffset = ComputeOffsetForSoftmax(runInfo, vec2S1Idx) * 2;
+                int64_t vec2ExpBufOffset = ComputeOffsetForSoftmax(runInfo, vec2S1Idx) * (useC8V16Score ? 2 : 1);
                 float deSCalePreVValue = 1.0f;
                 float deScaleVPreValue1 = 1.0f;
                 if constexpr (isFp8) {
@@ -2070,7 +2075,7 @@ __aicore__ inline void FABlockVecBaseFullquant<TEMPLATE_BASE_ARGS>::InitLocalBuf
     uint32_t mm1ResultSize = s1BaseSize / CV_RATIO * s2BaseSize * sizeof(T);
     uint32_t mm2ResultSize = s1BaseSize / CV_RATIO * dTemplateAlign64 * sizeof(T);
     if constexpr (!bmm2Write2Ub) {
-        tPipe->InitBuffer(mm2InBuf, 32768); // bmm2结果在Gm，vector2开启多层循环，每次处理32KB
+        tPipe->InitBuffer(mm2InBuf, mm2InElements * sizeof(float));
     }
     if constexpr (s2BaseSize == 256) { // s1BaseSize = 128
         if constexpr (s1BaseSize == 128) { // s1BaseSize = 128 s2BaseSize = 256
@@ -2273,10 +2278,8 @@ class FABlockVecFullquantDummy {
   public:
     static constexpr uint32_t s1BaseSize = (uint32_t)s1TemplateType;
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
-    static constexpr TPosition bmm2OutPos = GetC2Position(dVTemplateType,
-        BaseApi::UbOutCondition<INPUT_T>(
-            IsSameType<INPUT_T, float>::value, pseMode, hasAtten, hasDrop, hasRope, s1BaseSize == 64),
-        (s2BaseSize == 256 && s1BaseSize == 64), false);
+    static constexpr TPosition bmm2OutPos =
+        FABlockVecBaseFullquant<FABlockVecFullquantDummy, TEMPLATE_ARGS>::bmm2OutPos;
     static constexpr bool bmm2Write2Ub = bmm2OutPos == TPosition::VECCALC;
 
     __aicore__ inline FABlockVecFullquantDummy(){};

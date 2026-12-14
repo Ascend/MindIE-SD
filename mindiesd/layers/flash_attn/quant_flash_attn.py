@@ -133,10 +133,11 @@ def quant_attention(
             Precision-specific options, parsed at this entry point. Unknown
             options raise TypeError instead of being forwarded or ignored.
             fp8_fa_mode (str or FP8FAMode, optional, defaults to None):
-                Block-FP8 mode. None selects HIGH_PRECISION: Q/K/V sequence
-                blocks are 128/256/256 and V column blocks are 128.
+                None selects HIGH_PRECISION. HIGH_PRECISION and C8V16 use Q/K/V
+                sequence blocks 128/256/256 and column blocks of 256 for D256,
+                otherwise 128. C8V16 selects FIA inner_precise=4.
                 C8V16_TILING512 uses sequence blocks 128/256/512, V column
-                blocks 64 and FIA inner_precise=4. The corresponding FP8FAMode
+                blocks 64 and FIA inner_precise=4 and requires D128. The corresponding FP8FAMode
                 enum values are also accepted; hardware support is required.
 
             MXFP4 options (only with precision="mxfp4"):

@@ -215,8 +215,9 @@ FA（Flash Attention）量化针对注意力计算中的 Q/K/V 激活值进行�
 
 | 模式 | Q/K/V quant mode | `inner_precise` | V 量化块 |
 | ------ | ------ | ------ | ------ |
-|HIGH_PRECISION（默认） | `7/7/7` | 不显式传入（原高精度路径） | 256×128 |
-|C8V16_TILING512 | `7/7/12` | `4`（C8V16） | 512×64 |
+| HIGH_PRECISION（默认） | `7/7/7` | 省略，使用 FP32 softmax | D128 为 256×128，D256 为 256×256 |
+| C8V16 | `7/7/7` | `4` | D128 为 256×128，D256 为 256×256 |
+| C8V16_TILING512 | `7/7/12` | `4` | 512×64，仅支持 D128 |
 
 后续新特性以新的枚举成员扩展，不要再拆成互不绑定的量化开关。
 
@@ -257,7 +258,7 @@ from mindiesd import FP8FAMode, QuantConfig, quantize
 model = quantize(
     model,
     "导出的量化配置文件路径",
-    quant_config=QuantConfig(fp8_fa_mode=FP8FAMode.C8V16_TILING512),
+    quant_config=QuantConfig(fp8_fa_mode=FP8FAMode.C8V16_TILING512),  # D256 使用 FP8FAMode.C8V16
 )
 ```
 

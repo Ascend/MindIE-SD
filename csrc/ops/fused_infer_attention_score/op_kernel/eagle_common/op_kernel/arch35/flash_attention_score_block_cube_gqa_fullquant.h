@@ -134,8 +134,10 @@ class FABlockCubeGqaFullquant {
     static constexpr TPosition bmm2OutPos = GetC2Position(dVTemplateType,
         UbOutCondition<INPUT_T>(
             IsSameType<INPUT_T, float>::value, pseMode, hasAtten, hasDrop, hasRope, s1BaseSize == 64),
-        (s2BaseSize == 256 && s1BaseSize == 64), isMlaFullQuant);
+        (s2BaseSize == 256 && s1BaseSize == 64), isMlaFullQuant, false,
+        UseDnD256PvUb<INPUT_T>(isInfer, useDn, s2BaseSize, dVTemplateType));
     static constexpr bool bmm2Write2Ub = bmm2OutPos == TPosition::VECCALC;
+    static constexpr bool splitD = (uint16_t)dVTemplateType > (uint16_t)DTemplateType::Aligned256;
     static constexpr FixpipeConfig BMM2_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, bmm2Write2Ub};
     using mm2ResPos = typename std::conditional<bmm2Write2Ub, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>,
         Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_FORWARD>>::type;
@@ -564,6 +566,9 @@ __aicore__ inline void FABlockCubeGqaFullquant<TEMPLATE_ARGS>::IterateBmm2(mm2Re
                     mm2A.GetTensor<INPUT_T>()[pL1Offset], mm2BTensor[vL1Offset], mmL0ABuffers, mmL0BBuffers,
                     mm2ResL0C.GetTensor<T>(), param);
             }
+        } else if constexpr (useDn && isFp8 && s2BaseSize == 256 && dVBaseSize == 256) {
+            MatmulN<INPUT_T, INPUT_T, T, 128, 128, 256, ABLayout::MK, ABLayout::KN>(
+                mm2A.GetTensor<INPUT_T>(), mm2BTensor, mmL0ABuffers, mmL0BBuffers, mm2ResL0C.GetTensor<T>(), param);
         } else if constexpr (isFp8) {
             MatmulFull<INPUT_T, INPUT_T, T, 128, (uint32_t)dVTemplateType, 128, ABLayout::MK, ABLayout::KN>(
                 mm2A.GetTensor<INPUT_T>(), mm2BTensor, mmL0ABuffers, mmL0BBuffers, mm2ResL0C.GetTensor<T>(), param);
@@ -1227,7 +1232,8 @@ __aicore__ inline void FABlockCubeGqaFullquant<TEMPLATE_ARGS>::IterateBmm1Dn(
         0, // isLeftTranspose
         1 // isRightTranspose
     };
-    MatmulBase<INPUT_T, INPUT_T, T, 128, 128, dBaseSize, ABLayout::MK, ABLayout::KN>(mm1A.GetTensor<INPUT_T>(),
+    constexpr uint32_t qkBaseK = isFp8 && dBaseSize == 256 ? 128 : dBaseSize;
+    MatmulBase<INPUT_T, INPUT_T, T, 128, 128, qkBaseK, ABLayout::MK, ABLayout::KN>(mm1A.GetTensor<INPUT_T>(),
         mm1B.GetTensor<INPUT_T>(), mmL0ABuffers, mmL0BBuffers, mm1ResL0C.GetTensor<T>(), param);
 
     if (unlikely(runInfo.s2LoopCount == runInfo.s2LoopLimit)) {
@@ -1318,6 +1324,7 @@ class FABlockCubeGqaFullquantDummy {
     using SCORE_T = typename FABlockCubeGqaFullquant<TEMPLATE_ARGS>::SCORE_T;
     static constexpr TPosition bmm2OutPos = FABlockCubeGqaFullquant<TEMPLATE_ARGS>::bmm2OutPos;
     static constexpr bool bmm2Write2Ub = FABlockCubeGqaFullquant<TEMPLATE_ARGS>::bmm2Write2Ub;
+    static constexpr bool splitD = FABlockCubeGqaFullquant<TEMPLATE_ARGS>::splitD;
     __aicore__ inline FABlockCubeGqaFullquantDummy(){};
     __aicore__ inline void InitCubeBlock(TPipe *pipe, BufferManager<BufferType::L1> *l1BufferManagerPtr,
         __gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *blockTable,

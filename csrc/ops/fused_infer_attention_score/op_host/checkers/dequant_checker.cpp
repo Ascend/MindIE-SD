@@ -1931,7 +1931,8 @@ ge::graphStatus DequantChecker::CheckDSizeFullquant(const FiaTilingInfo &fiaInfo
             return ge::GRAPH_FAILED;
         }
     } else if (enableQKVPerblockQuant_) {
-        if (!((fiaInfo.qkHeadDim == NUM_64 && fiaInfo.vHeadDim == NUM_64) ||
+        if (!((fiaInfo.qkHeadDim == NUM_256 && fiaInfo.vHeadDim == NUM_256) ||
+                (fiaInfo.qkHeadDim == NUM_64 && fiaInfo.vHeadDim == NUM_64) ||
                 (fiaInfo.qkHeadDim == NUM_128 && fiaInfo.vHeadDim == NUM_128))) {
             std::string shapeMsg = ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape()) + " and " +
                 ToString(fiaInfo.opParamInfo.value.shape->GetStorageShape());

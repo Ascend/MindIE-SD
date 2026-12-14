@@ -325,10 +325,15 @@ using namespace regbaseutil;
 #else
 #define INVOKE_GQA_FULLQUANT_V_QUANT_DISPATCH(templateClass, vec1ResultSize, qkvSize, ...) \
     do { \
-        PFA_REGBASE_COPY_TILING_DATA(tiling); \
-        if (tilingData->inputParamsRegbase.rsv1 == 12) { \
-            INVOKE_GQA_FULLQUANT_GENERAL_OP_IMPL_ASCEND950_FA_BASEAPI( \
-                templateClass, vec1ResultSize, qkvSize, __VA_ARGS__, true); \
+        if constexpr (static_cast<uint32_t>(s2TemplateType) == 512) { \
+            PFA_REGBASE_COPY_TILING_DATA(tiling); \
+            if (tilingData->inputParamsRegbase.rsv1 == 12) { \
+                INVOKE_GQA_FULLQUANT_GENERAL_OP_IMPL_ASCEND950_FA_BASEAPI( \
+                    templateClass, vec1ResultSize, qkvSize, __VA_ARGS__, true); \
+            } else { \
+                INVOKE_GQA_FULLQUANT_GENERAL_OP_IMPL_ASCEND950_FA_BASEAPI( \
+                    templateClass, vec1ResultSize, qkvSize, __VA_ARGS__, false); \
+            } \
         } else { \
             INVOKE_GQA_FULLQUANT_GENERAL_OP_IMPL_ASCEND950_FA_BASEAPI( \
                 templateClass, vec1ResultSize, qkvSize, __VA_ARGS__, false); \

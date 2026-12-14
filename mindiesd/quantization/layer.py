@@ -33,31 +33,6 @@ MXFP4_GROUP_SIZES_W4A4 = [1, 1, 32]
 MXFP4_GROUP_SIZES_W4A8 = [0, 0, 32]
 MXFP4_SCALE_ALG_C7 = 2
 MXFP4_DST_TYPE_MAX_C7 = 7.25
-FA_PER_BLOCK_QUANT_MODE = 7
-FA_V512_D64_QUANT_MODE = 12
-FA_C8V16_INNER_PRECISE = 4
-_FP8_FA_MODE_SPEC = {
-    FP8FAMode.HIGH_PRECISION: {
-        "q_block": 128,
-        "k_block": 256,
-        "v_block": 256,
-        "v_col_block": 128,
-        "query_quant_mode": FA_PER_BLOCK_QUANT_MODE,
-        "key_quant_mode": FA_PER_BLOCK_QUANT_MODE,
-        "value_quant_mode": FA_PER_BLOCK_QUANT_MODE,
-        "inner_precise": None,
-    },
-    FP8FAMode.C8V16_TILING512: {
-        "q_block": 128,
-        "k_block": 256,
-        "v_block": 512,
-        "v_col_block": 64,
-        "query_quant_mode": FA_PER_BLOCK_QUANT_MODE,
-        "key_quant_mode": FA_PER_BLOCK_QUANT_MODE,
-        "value_quant_mode": FA_V512_D64_QUANT_MODE,
-        "inner_precise": FA_C8V16_INNER_PRECISE,
-    },
-}
 
 
 def _prepare_mxfp4_weight(weight, use_nz=False):

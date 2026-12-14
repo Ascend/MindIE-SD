@@ -13,7 +13,7 @@
 """Single-forward FP8RotateQuantFA workload for ``msprof op``.
 
 Shape and dtype match the FIA large-shape DiT eaglefia tiling512 row 34 case.
-``--mode`` selects HIGH_PRECISION or C8V16_TILING512. One process runs one mode
+``--mode`` selects HIGH_PRECISION, C8V16 or C8V16_TILING512. One process runs one mode
 so msprof records are not mixed.
 """
 
@@ -27,7 +27,7 @@ import sys
 import torch
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
-_FIA_TEST_DIR = os.path.abspath(os.path.join(_TEST_DIR, "..", "ops", "fused_infer_attention_score"))
+_FIA_TEST_DIR = os.path.abspath(os.path.join(_TEST_DIR, "..", "..", "ops", "fused_infer_attention_score"))
 if _FIA_TEST_DIR not in sys.path:
     sys.path.insert(0, _FIA_TEST_DIR)
 
@@ -76,8 +76,9 @@ def validate_args(args):
         raise ValueError("head counts must be greater than 0")
     if args.num_heads % args.num_kv_heads != 0:
         raise ValueError("--num-heads must be divisible by --num-kv-heads")
-    if args.head_dim != 128:
-        raise ValueError("FP8RotateQuantFA C8V16_TILING512 profiling supports --head-dim 128 only")
+    supported_dims = (128,) if args.mode == FP8FAMode.C8V16_TILING512 else (128, 256)
+    if args.head_dim not in supported_dims:
+        raise ValueError(f"{args.mode} profiling supports head dimensions {supported_dims}")
     if not math.isfinite(args.enhance_mode) or args.enhance_mode <= 0:
         raise ValueError("--enhance-mode must be finite and greater than 0")
 

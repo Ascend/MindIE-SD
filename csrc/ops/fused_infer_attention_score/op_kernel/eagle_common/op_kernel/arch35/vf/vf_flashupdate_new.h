@@ -38,7 +38,7 @@ constexpr uint16_t REDUCE_SIZE = 1;
 template <typename INPUT_T, uint16_t srcD, bool isUpdatePre>
 __simd_vf__ inline void FlashUpdateFp32StatC8V16VF(__ubuf__ float *dstUb, __ubuf__ float *curUb, __ubuf__ float *preUb,
     __ubuf__ float *expMaxUb, const uint16_t m, const float deScaleV, const float deScaleVPre) {
-    static_assert(srcD == 128, "C8V16 Vector2 requires D=128");
+    static_assert(srcD == 128 || srcD == 256, "C8V16 Vector2 requires D=128 or 256");
     constexpr uint16_t floatRepSize = 64;
     constexpr uint16_t rowUnroll = 2;
     MaskReg pregFloat = CreateMask<float, MaskPattern::ALL>();
@@ -130,13 +130,17 @@ __aicore__ inline void FlashUpdateFp32StatC8V16(const LocalTensor<float> &dstTen
     __ubuf__ float *preUb = (__ubuf__ float *)preTensor.GetPhyAddr();
     __ubuf__ float *expMaxUb = (__ubuf__ float *)expMaxTensor.GetPhyAddr();
     FlashUpdateFp32StatC8V16VF<INPUT_T, srcD, isUpdatePre>(dstUb, curUb, preUb, expMaxUb, m, deScaleV, deScaleVPre);
+    if constexpr (srcD == 256) {
+        FlashUpdateFp32StatC8V16VF<INPUT_T, srcD, isUpdatePre>(
+            dstUb + 128, curUb + 128, preUb + 128, expMaxUb, m, deScaleV, deScaleVPre);
+    }
 }
 
 template <typename INPUT_T, uint16_t srcD, bool isUpdatePre>
 __simd_vf__ inline void FlashUpdateLastFp32StatC8V16VF(__ubuf__ float *dstUb, __ubuf__ float *curUb,
     __ubuf__ float *preUb, __ubuf__ float *expMaxUb, __ubuf__ float *expSumUb, const uint16_t m, const float deScaleV,
     const float deScaleVPre) {
-    static_assert(srcD == 128, "C8V16 Vector2 requires D=128");
+    static_assert(srcD == 128 || srcD == 256, "C8V16 Vector2 requires D=128 or 256");
     constexpr uint16_t floatRepSize = 64;
     constexpr uint16_t rowUnroll = 2;
     MaskReg pregFloat = CreateMask<float, MaskPattern::ALL>();
@@ -241,12 +245,16 @@ __aicore__ inline void FlashUpdateLastFp32StatC8V16(const LocalTensor<float> &ds
     __ubuf__ float *expSumUb = (__ubuf__ float *)expSumTensor.GetPhyAddr();
     FlashUpdateLastFp32StatC8V16VF<INPUT_T, srcD, isUpdatePre>(
         dstUb, curUb, preUb, expMaxUb, expSumUb, m, deScaleV, deScaleVPre);
+    if constexpr (srcD == 256) {
+        FlashUpdateLastFp32StatC8V16VF<INPUT_T, srcD, isUpdatePre>(
+            dstUb + 128, curUb + 128, preUb + 128, expMaxUb, expSumUb, m, deScaleV, deScaleVPre);
+    }
 }
 
 template <typename INPUT_T, uint16_t srcD>
 __simd_vf__ inline void LastDivFp32StatC8V16VF(
     __ubuf__ float *dstUb, __ubuf__ float *curUb, __ubuf__ float *expSumUb, const uint16_t m, const float deScaleV) {
-    static_assert(srcD == 128, "C8V16 Vector2 requires D=128");
+    static_assert(srcD == 128 || srcD == 256, "C8V16 Vector2 requires D=128 or 256");
     constexpr uint16_t floatRepSize = 64;
     constexpr uint16_t rowUnroll = 2;
     MaskReg pregFloat = CreateMask<float, MaskPattern::ALL>();
@@ -312,6 +320,9 @@ __aicore__ inline void LastDivFp32StatC8V16(const LocalTensor<float> &dstTensor,
     __ubuf__ float *curUb = (__ubuf__ float *)curTensor.GetPhyAddr();
     __ubuf__ float *expSumUb = (__ubuf__ float *)expSumTensor.GetPhyAddr();
     LastDivFp32StatC8V16VF<INPUT_T, srcD>(dstUb, curUb, expSumUb, m, deScaleV);
+    if constexpr (srcD == 256) {
+        LastDivFp32StatC8V16VF<INPUT_T, srcD>(dstUb + 128, curUb + 128, expSumUb, m, deScaleV);
+    }
 }
 
 template <typename INPUT_T, uint16_t srcD, bool isUpdatePre>

@@ -202,6 +202,12 @@ __aicore__ constexpr bool UbOutCondition(
     return false;
 }
 
+template <typename INPUT_T>
+__aicore__ constexpr bool UseDnD256PvUb(bool isInfer, bool useDn, uint32_t s2Size, regbaseutil::DTemplateType dV) {
+    return isInfer && useDn && IsSameType<INPUT_T, fp8_e4m3fn_t>::value && s2Size == 256 &&
+        dV == regbaseutil::DTemplateType::Aligned256;
+}
+
 __aicore__ constexpr TPosition GetC2Position(regbaseutil::DTemplateType dTemplateType, bool ubOutCondition,
     bool isNdS2Size256, bool isMlaFullQuant, bool isMlaNoQuant = false, bool optionalDn = false) {
     if (optionalDn) {

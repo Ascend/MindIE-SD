@@ -42,7 +42,7 @@ STOP = threading.Event()
 
 def parse_args(kind):
     parser = argparse.ArgumentParser(
-        description=f"FIA {kind}: default all 8 path/shape combinations.",
+        description=f"FIA {kind}: default all supported path/shape combinations.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--path", choices=FIA_QUANT_CASE_BY_NAME)
@@ -89,6 +89,8 @@ def scenarios_for(args, kind):
     scenarios = []
     for shape in select_shapes(args):
         for path in selected_paths(args.path):
+            if shape.head_dim == 256 and path not in ("original", "c8v16"):
+                continue
             index = list(FIA_QUANT_CASE_BY_NAME).index(path)
             distribution = "normal" if kind == "performance" or index % 2 == 0 else "uniform"
             label = f"Q={shape.query_shape};KV={shape.kv_shape};{path};BNSD;FP8->BF16;{distribution}"
@@ -101,6 +103,8 @@ def scenarios_for(args, kind):
                     "distribution": distribution,
                 }
             )
+    if not scenarios:
+        raise ValueError("D=256 requires original or c8v16 with V256 quantization")
     return scenarios
 
 

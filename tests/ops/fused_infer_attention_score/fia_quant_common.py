@@ -107,6 +107,8 @@ class FiaProdShape:
 PROD_SHAPES = (
     FiaProdShape(1, 32, 4, 2304, 30757, 128),
     FiaProdShape(1, 40, 40, 75600, 75600, 128),
+    FiaProdShape(1, 32, 4, 2304, 30757, 256),
+    FiaProdShape(1, 40, 40, 75600, 75600, 256),
 )
 
 

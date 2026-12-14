@@ -48,11 +48,19 @@ _FP8_FA_MODE_SPEC = {
         "q_block": 128,
         "k_block": 256,
         "v_block": 256,
-        "v_col_block": 128,
         "query_quant_mode": FA_PER_BLOCK_QUANT_MODE,
         "key_quant_mode": FA_PER_BLOCK_QUANT_MODE,
         "value_quant_mode": FA_PER_BLOCK_QUANT_MODE,
         "inner_precise": None,
+    },
+    "C8V16": {
+        "q_block": 128,
+        "k_block": 256,
+        "v_block": 256,
+        "query_quant_mode": FA_PER_BLOCK_QUANT_MODE,
+        "key_quant_mode": FA_PER_BLOCK_QUANT_MODE,
+        "value_quant_mode": FA_PER_BLOCK_QUANT_MODE,
+        "inner_precise": FA_C8V16_INNER_PRECISE,
     },
     "C8V16_TILING512": {
         "q_block": 128,
@@ -110,11 +118,6 @@ def _validate_fia_inputs(query, key, value, kwargs):
 
 
 def _normalize_torch_npu_dtype(value):
-    try:
-        import torch_npu
-    except ImportError:
-        return value
-
     for dtype_name, cann_dtype in _TORCH_NPU_CANN_DTYPE_NAMES:
         torch_npu_dtype = getattr(torch_npu, dtype_name, None)
         if torch_npu_dtype is None:
@@ -163,6 +166,10 @@ def _fp8_attention_forward(query, key, value, *, layout, scale, pre_tokens, next
         _, sequence_length, num_heads, _ = query.shape
         num_kv_heads = key.shape[2]
     spec = _FP8_FA_MODE_SPEC[mode]
+    head_dim = query.shape[-1]
+    if head_dim == 256 and mode == FP8FAMode.C8V16_TILING512:
+        raise ValueError("C8V16_TILING512 does not support head_dim=256. Use C8V16 or HIGH_PRECISION.")
+    col_block = 256 if head_dim == 256 else 128
 
     if q_rot is not None:
         query = torch.matmul(query, q_rot)
@@ -170,15 +177,15 @@ def _fp8_attention_forward(query, key, value, *, layout, scale, pre_tokens, next
         key = torch.matmul(key, k_rot)
 
     q, q_scale = _fa_block_quant_preprocess(
-        query, block_size=spec["q_block"], dst_type=torch_npu.float8_e4m3fn, layout=layout
+        query, block_size=spec["q_block"], col_block_size=col_block, dst_type=torch_npu.float8_e4m3fn, layout=layout
     )
     k, k_scale = _fa_block_quant_preprocess(
-        key, block_size=spec["k_block"], dst_type=torch_npu.float8_e4m3fn, layout=layout
+        key, block_size=spec["k_block"], col_block_size=col_block, dst_type=torch_npu.float8_e4m3fn, layout=layout
     )
     v, v_scale = _fa_block_quant_preprocess(
         value,
         block_size=spec["v_block"],
-        col_block_size=spec["v_col_block"],
+        col_block_size=spec.get("v_col_block", col_block),
         dst_type=torch_npu.float8_e4m3fn,
         layout=layout,
     )

@@ -1184,6 +1184,13 @@ ge::graphStatus FusedInferAttentionScoreTilingImpl::SplitPolicy(
 }
 
 void FusedInferAttentionScoreTilingImpl::ApplySinnerSouterOverrides(const FiaTilingInfo &fiaInfo) {
+    if (fiaInfo.fullQuantMode == FiaFullQuantMode::QKV_PER_BLOCK_FULL_QUANT && fiaInfo.qkHeadDim == DSIZE_256 &&
+        fiaInfo.vHeadDim == DSIZE_256) {
+        sOuterFactor_ = SOUTER_64;
+        dnFlag_ = true;
+        sInnerFactor_ = SINNER_256;
+        return;
+    }
     dnFlag_ = CheckEnableDN(fiaInfo);
     isQKVActualSeqLengthsRightFlag_ = CheckQKVActualSeqLengthsRight(fiaInfo);
     if (dnFlag_ && isQKVActualSeqLengthsRightFlag_ && fiaInfo.qkHeadDim == fiaInfo.vHeadDim &&
@@ -1353,6 +1360,8 @@ void FusedInferAttentionScoreTilingImpl::UpdateTilingKeyConfig(const FiaTilingIn
         {false, SOUTER_128, SINNER_256, DSIZE_64, DSIZE_64, Config_S1Aligned128_S2Aligned256_DAligned64_DVAligned64},
         {false, SOUTER_64, SINNER_128, DSIZE_576, DSIZE_512, Config_S1Aligned64_S2Aligned128_DAligned576_DVAligned512},
         {false, SOUTER_64, SINNER_256, DSIZE_256, DSIZE_256, Config_S1Aligned64_S2Aligned256_DAligned256_DVAligned256},
+        {false, SOUTER_128, SINNER_256, DSIZE_256, DSIZE_256,
+            Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256},
         {false, SOUTER_128, SINNER_256, DSIZE_128, DSIZE_128,
             Config_S1Aligned128_S2Aligned256_DAligned128_DVAligned128},
         {false, SOUTER_128, SINNER_128, DSIZE_128, DSIZE_64, Config_S1Aligned128_S2Aligned128_DAligned128_DVAligned64},
@@ -1514,7 +1523,9 @@ ge::graphStatus FusedInferAttentionScoreTilingImpl::CheckMindIESDFp8PerblockTili
 
     const bool layoutSupported = tilingKeyInfo_.inputLayout == InOutLayoutType_BNSD_BNSD ||
         tilingKeyInfo_.inputLayout == InOutLayoutType_BSH_BSH || tilingKeyInfo_.inputLayout == InOutLayoutType_NTD_NTD;
-    const bool perBlockV256Config = tilingKeyInfo_.config == Config_S1Aligned128_S2Aligned256_DAligned64_DVAligned64 ||
+    const bool perBlockD256Config = tilingKeyInfo_.config == Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256;
+    const bool perBlockV256Config = perBlockD256Config ||
+        tilingKeyInfo_.config == Config_S1Aligned128_S2Aligned256_DAligned64_DVAligned64 ||
         tilingKeyInfo_.config == Config_S1Aligned128_S2Aligned256_DAligned128_DVAligned128;
     // V512x128/V512x64 describes the public V quantization block. Both modes use
     // the proven S2=512, D/DV=128 kernel configuration for an actual D=128 head.
@@ -1603,7 +1614,9 @@ ge::graphStatus FusedInferAttentionScoreTilingImpl::SetWorkspaceNormal(
     }
     uint32_t s1BasicBlock = sOuterFactor_ * CV_RATIO;
     uint32_t calcTypeSize = sizeof(float);
-    if ((!dnFlag_ && dSize > DSIZE_128) || (dnFlag_ && dSize > DSIZE_192)) {
+    const bool perBlockD256PvUb = tilingKeyInfo_.quantMode == FULLQUANT_MODE_QKV_PERBLOCK &&
+        tilingKeyInfo_.config == Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256;
+    if (!perBlockD256PvUb && ((!dnFlag_ && dSize > DSIZE_128) || (dnFlag_ && dSize > DSIZE_192))) {
         bmm2Bytes = s1BasicBlock * bmm2ResBlockSize * calcTypeSize;
         if (dVBasicBlock > DSIZE_256) {
             vec2Bytes = s1BasicBlock * dVBasicBlock * calcTypeSize;

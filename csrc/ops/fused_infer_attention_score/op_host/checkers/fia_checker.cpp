@@ -117,9 +117,12 @@ ge::graphStatus FIAChecker::CheckMindIESDFp8PerblockScope(const FiaTilingInfo &f
         OP_LOGE(fiaInfo.opName, "MindIE-SD FIA only supports BNSD, BSH, BSND or NTD input_layout."),
         return ge::GRAPH_FAILED);
 
-    const bool dSupported =
-        fiaInfo.qkHeadDim == fiaInfo.vHeadDim && (fiaInfo.qkHeadDim == 64U || fiaInfo.qkHeadDim == 128U);
-    OP_CHECK_IF(!dSupported, OP_LOGE(fiaInfo.opName, "MindIE-SD FIA only supports D/DV both 64 or both 128."),
+    const bool dSupported = fiaInfo.qkHeadDim == fiaInfo.vHeadDim &&
+        (fiaInfo.qkHeadDim == 64U || fiaInfo.qkHeadDim == 128U || (fiaInfo.qkHeadDim == 256U && inputLayout != "NTD"));
+    OP_CHECK_IF(!dSupported,
+        OP_LOGE(fiaInfo.opName,
+            "D and DV must match. Supported dimensions are 64, 128, "
+            "and 256 for non-NTD per-block V256 inputs."),
         return ge::GRAPH_FAILED);
 
     const bool unsupportedFeature = fiaInfo.attenMaskFlag || fiaInfo.pseShiftFlag || fiaInfo.enableAlibiPse ||

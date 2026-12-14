@@ -99,7 +99,7 @@ def test_normalize_dtype_arg_maps_torch_npu_pseudo_dtypes(monkeypatch):
         float8_e8m0fnu=object(),
         float4_e2m1fn_x2=object(),
     )
-    monkeypatch.setitem(sys.modules, "torch_npu", fake_torch_npu)
+    monkeypatch.setattr(sys.modules[_normalize_dtype_arg.__module__], "torch_npu", fake_torch_npu)
 
     assert _normalize_dtype_arg(fake_torch_npu.hifloat8) == 290
     assert _normalize_dtype_arg(fake_torch_npu.float8_e8m0fnu) == 293
