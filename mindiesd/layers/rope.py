@@ -10,12 +10,9 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-import os
-from pathlib import Path
-
 import torch
 import torch_npu
-from ..utils import ParametersInvalid, file_utils
+from ..utils import ParametersInvalid
 
 
 def check_input_params(x, cos, sin, rotated_mode, head_first, fused):
@@ -31,32 +28,47 @@ def check_input_params(x, cos, sin, rotated_mode, head_first, fused):
         raise ParametersInvalid(f"The data type of input head_first must be bool, but got {type(head_first)}.")
     if not isinstance(fused, bool):
         raise ParametersInvalid(f"The data type of input fused must be bool, but got {type(fused)}.")
-    if x.dim() != 4:    # 4: BNSD/BSND/SBND输入dim
+    if x.dim() != 4:  # 4: BNSD/BSND/SBND输入dim
         raise ParametersInvalid(f"The dimensional of input x must be a 4, but got {x.dim()}.")
-    if cos.dim() not in [2, 4]:    # 2: SD输入dim; 4: 11SD/1S1D/S11D输入dim
+    if cos.dim() not in [2, 4]:  # 2: SD输入dim; 4: 11SD/1S1D/S11D输入dim
         raise ParametersInvalid(f"The dimensional of input cos must be a 2 or 4, but got {cos.dim()}.")
-    if sin.dim() not in [2, 4]:    # 2: SD输入dim; 4: 11SD/1S1D/S11D输入dim
+    if sin.dim() not in [2, 4]:  # 2: SD输入dim; 4: 11SD/1S1D/S11D输入dim
         raise ParametersInvalid(f"The dimensional of input sin must be a 2 or 4, but got {sin.dim()}.")
     if cos.dim() != sin.dim():
-        raise ParametersInvalid(f"The dimensional of input cos must be equal to the dimensional of input sin, "
-                                f"but {cos.dim()} != {sin.dim()}.")
+        raise ParametersInvalid(
+            f"The dimensional of input cos must be equal to the dimensional of input sin, "
+            f"but {cos.dim()} != {sin.dim()}."
+        )
 
 
 def reshape_for_broadcast(x, cos, sin, head_first=False):
     ndim = x.ndim
     if head_first:
-        shape = [d if i == ndim - 2 or i == ndim - 1 else 1 for i, d in enumerate(x.shape)]
+        seq_dim = ndim - 2
+    elif cos.shape[0] == x.shape[1]:
+        seq_dim = 1
+    elif cos.shape[0] == x.shape[0]:
+        seq_dim = 0
     else:
-        shape = [d if i == 1 or i == ndim - 1 else 1 for i, d in enumerate(x.shape)]
-    return cos.view(*shape), sin.view(*shape)
+        raise ParametersInvalid(
+            f"The sequence length of cos/sin ({cos.shape[0]}) does not match input x shape {tuple(x.shape)}."
+        )
+    if cos.shape != sin.shape or cos.shape[0] != x.shape[seq_dim] or cos.shape[-1] != x.shape[-1]:
+        raise ParametersInvalid(
+            f"Incompatible cos/sin shapes {tuple(cos.shape)} and {tuple(sin.shape)} for input x {tuple(x.shape)}."
+        )
+    shape = [d if i in (seq_dim, ndim - 1) else 1 for i, d in enumerate(x.shape)]
+    return cos.reshape(*shape), sin.reshape(*shape)
 
 
-def rotary_position_embedding(x: torch.Tensor,
-                              cos: torch.Tensor,
-                              sin: torch.Tensor,
-                              rotated_mode: str = "rotated_half",
-                              head_first: bool = False,
-                              fused: bool = True) -> torch.Tensor:
+def rotary_position_embedding(
+    x: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    rotated_mode: str = "rotated_half",
+    head_first: bool = False,
+    fused: bool = True,
+) -> torch.Tensor:
     """
     Apply rotary embeddings to input tensors using the given frequency tensor.
 
@@ -84,7 +96,7 @@ def rotary_position_embedding(x: torch.Tensor,
     """
 
     check_input_params(x, cos, sin, rotated_mode, head_first, fused)
-    if cos.dim() == 2 and sin.dim() == 2:    # 2: SD输入dim
+    if cos.dim() == 2 and sin.dim() == 2:  # 2: SD输入dim
         cos, sin = reshape_for_broadcast(x, cos, sin, head_first=head_first)
 
     mode = None
@@ -93,8 +105,10 @@ def rotary_position_embedding(x: torch.Tensor,
     elif rotated_mode == "rotated_interleaved":
         mode = "interleave"
     else:
-        raise ParametersInvalid(f"Unsupported rotated_mode: {rotated_mode}. The supported "
-                                "rotated_mode must be 'rotated_half' or 'rotated_interleaved'")
+        raise ParametersInvalid(
+            f"Unsupported rotated_mode: {rotated_mode}. The supported "
+            "rotated_mode must be 'rotated_half' or 'rotated_interleaved'"
+        )
 
     x_in = x.to(cos.dtype)
 
