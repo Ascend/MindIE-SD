@@ -16,7 +16,7 @@ Y, SY = dynamic_mx_quant(S16)                 # 32 元素一块，输出 MXFP8 �
 
 ## 张量契约
 
-所有张量均为 byte tensor（benchmark/ATK 的 dtype 集合没有 fp8/fp4 项）。
+所有张量均为 byte tensor（benchmark/ATK 的 dtype 集合没有 FP8/FP4 项）。
 
 | 名称 | FP8 模式 | FP4 模式 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Y, SY = dynamic_mx_quant(S16)                 # 32 元素一块，输出 MXFP8 �
 随后每 32 个输出共享一个 E8M0 scale，因此每行有 `N/64` 个 scale 字节，每两个
 字节一对，共 `N/128` 对。
 
-入口会在分配输出和启动 kernel 之前集中校验：四个输入必须为同设备的 `uint8`
+入口会在分配输出和启动 Kernel 之前集中校验：四个输入必须为同设备的 `uint8`
 连续 byte tensor，shape 必须与 FP8/FP4 各自的布局一致，且 `in_fp4` / `out_fp4`
 只能取 0 或 1；不满足时直接抛出 `ValueError`。
 
@@ -53,11 +53,11 @@ CPU golden 位于 `tests/ops/qbmm_swiglu_mxquant/reference.py`，随算子测试
 ## 实现要点
 
 - 参照 CATLASS `mx_matmul` 与官方 `QuantMatmulActivationQuant` 的尾块模式：
-  M/N 只拷贝有效 extent，K 尾块在片内 `fill(0)`；E8M0 scale 的 K 组数在 host
+  M/N 只拷贝有效 extent，K 尾块在片内 `fill(0)`；E8M0 scale 的 K 组数在 Host
   补齐为 127（`fill` 只支持 0，且 0 不是 E8M0 的中性值）。
-- 小 M 使用 `TILE_M=16/32`，减少 pad 行的 cube/fixpipe 工作量。
-- 代码内置可选的两 kernel split-K 路径（`_ENABLE_SPLITK`，默认关闭），用于
-  M≤32、K≥2048、N_out≤1024 的长 K 链形状；默认走融合单 kernel。
+- 小 M 使用 `TILE_M=16/32`，减少 pad 行的 Cube/Fixpipe 工作量。
+- 代码内置可选的两 Kernel split-K 路径（`_ENABLE_SPLITK`，默认关闭），用于
+  M≤32、K≥2048、N_out≤1024 的长 K 链形状；默认走融合单 Kernel。
 
 ## 验证
 
@@ -66,14 +66,14 @@ CPU golden 位于 `tests/ops/qbmm_swiglu_mxquant/reference.py`，随算子测试
 | 200 例泛化 sweep | 200/200 通过，y 匹配率 min 0.999783，scale 匹配率 min 1.0 |
 | ATK 4 例 | 4/4，100%，Pass |
 | ATK 500 例泛化 | 500/500，Pass |
-| 与官方 `quant_matmul_activation_quant` 60 例 mxFP8 对比 | 60/60，cross y/scale 匹配率 1.0 |
+| 与官方 `quant_matmul_activation_quant` 60 例 MXFP8 对比 | 60/60，cross y/scale 匹配率 1.0 |
 
-性能（Ascend 950DT，msprof kernel）：
+性能（Ascend 950DT，msProf Kernel）：
 
-| 用例 | kernel | 对小算子拼接基线 |
+| 用例 | Kernel | 对小算子拼接基线 |
 | --- | ---: | ---: |
 | model1 FP8→FP8（13640×5376×28672） | 5458.8 us | 1.359x |
 | model2 FP8→FP8（56240×5376×28672） | 23270.3 us | 1.303x |
 | model1 FP4→FP4 | 3241.3 us | 2.288x |
 
-200 例泛化 kernel 中位 12.62 us；small/medium/large 分档中位 9.62 / 19.64 / 5458.0 us。
+200 例泛化 Kernel 中位 12.62 us；small/medium/large 分档中位 9.62 / 19.64 / 5458.0 us。

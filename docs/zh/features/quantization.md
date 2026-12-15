@@ -13,7 +13,7 @@ MindIE SD 提供两类量化能力，分别作用于模型的不同部分：
 
 量化是将模型的权重（weight）和激活值（activation）从高精度（如 FP32）映射到低精度（如 INT8、FP8）的过程。低精度计算可以减少显存占用和带宽需求，提升推理吞吐。
 
-量化根据是否需要重训练，分为训练后量化（Post-Training Quantization, PTQ）和量化感知训练（Quantization-Aware Training，QAT）。本章节以 PTQ 量化为主，主要分为以下三种类型：
+量化根据是否需要重训练，分为训练后量化（Post-Training Quantization，PTQ）和量化感知训练（Quantization-Aware Training，QAT）。本章节以 PTQ 量化为主，主要分为以下三种类型：
 
 - **动态量化**：仅离线量化权重，在推理时动态计算激活值的量化因子。
 - **静态量化**：权重和激活值都是离线量化。
@@ -61,7 +61,7 @@ MindIE SD 提供两类量化能力，分别作用于模型的不同部分：
 | --- | --- | --- |
 | 建立 INT8 基线 | `W8A8` / `W8A8_DYNAMIC` | [MinMax](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/minmax/usage_minmax.md) 作为参数估计起点；激活离群明显时，在工具侧增加 [SmoothQuant](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/smooth_quant/usage_smooth_quant.md)，平滑激活与权重分布后再导出。动态路径在推理时计算激活 scale |
 | 没有校准数据，优先保留激活精度 | `W8A16` | [HQQ](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/hqq/usage_hqq.md) 使用 INT8 per-channel 权重、浮点激活，无需校准数据；适合先降低权重存储开销 |
-| MXFP8 权重重构误差较大 | `W8A8_MXFP8` | [MSE_Round](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/mse_round/usage_mse_round.md) 比较每个 block 的 ceil/floor shared exponent，按 MSE 选择权重缩放；推理侧仍使用 MXFP8 动态激活量化 |
+| MXFP8 权重重构误差较大 | `W8A8_MXFP8` | [MSE_Round](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/mse_round/usage_mse_round.md) 比较每个 Block 的 ceil/floor shared exponent，按 MSE 选择权重缩放；推理侧仍使用 MXFP8 动态激活量化 |
 | MXFP4 压缩与计算 | `W4A4_MXFP4_DYNAMIC` | 优先尝试 [Ceil_X](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/ceil_x/usage_ceil_x.md)，工具默认除数为 7.25，通过 ceil shared exponent 减少大值截断；精度不满足时再评估工具侧搜索或局部回退 |
 | MXFP4 分块缩放误差明显 | `W4A4_MXFP4_FOUROVERSIX_DYNAMIC` | [FouroverSix](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/fouroversix/usage_fouroversix.md) 在 Scale-to-4 与 Scale-to-6 中按块选择重构误差更小的方案。工具侧优化权重；本仓该路径另外对激活使用 4/6 自适应算子，仅支持 Ascend 950PR&950DT系列产品，要求 bf16、尾轴 32 对齐 |
 | MXFP4 异常通道影响较大 | `W4A4_MXFP4_DUALSCALE` | [DualScale](https://gitcode.com/Ascend/msmodelslim/blob/master/docs/zh/knowledge_base/quantization_algorithm/dual_scale/usage_dual_scale.md) 引入第二级 scale；仅在目标模型和算子支持对应两级尺度布局时使用，不能直接替换普通 MXFP4 权重 |
@@ -184,7 +184,7 @@ for i, timestep in enumerate(timesteps):
 - `model_quant_type` 必填，值必须为字符串，且精确匹配 `QuantAlgorithm` 的枚举值，例如 `W8A8` 或 `W4A4_MXFP4`。该字段是文件级元数据，不作为层配置。
 - 支持可选的 AscendV1 导出元数据：`version`、`kv_cache_type`、`kv_quant_type`、`fa_quant_type`、`reduce_quant_type` 必须为字符串；`group_size` 必须为非负整数，不能为布尔值；`metadata`、`optional` 必须为 JSON 对象。MindIE SD 不消费的字符串字段不限制为当前导出器枚举值，以保持对新版本导出器的前向兼容。这些字段经校验后排除在层配置之外，不会启用分组、KV-cache、通信或旋转特性。`metadata`、`optional` 内部对象属于导出器扩展信息，不被解释，也不会用于打开额外文件。
 - 其余字段为动态层名或张量名，名称不能全为空白或包含 ASCII 控制字符；值必须为字符串，取值为 `QuantAlgorithm` 的枚举值（忽略大小写）或精确的 `FLOAT`。
-- 不符合上述格式的字段会被拒绝，不再被静默忽略。动态名称不是固定白名单：陌生名称只要对应合法算法值，仍作为层条目处理。包括元数据对象在内的所有 JSON 数值必须为有限值。
+- 不符合上述格式的字段会被拒绝，不再被静默忽略。动态名称不是固定允许列表：陌生名称只要对应合法算法值，仍作为层条目处理。包括元数据对象在内的所有 JSON 数值必须为有限值。
 - 校验失败抛出 `ParametersInvalid`，消息指明问题字段或 JSON 的行列位置；不会继续打开权重文件。
 
 此校验检查描述文件的结构、类型与取值，不验证动态名称是否对应真实模型层，也不验证权重张量的形状、数值或量化精度。原有路径、软链接、文件大小和权限检查仍然生效。
@@ -261,7 +261,7 @@ model = quantize(
 )
 ```
 
-FA 量化层通过 `FP8RotateQuantFA` 模块实现，见本节的旋转→块量化→FP8 Attention 流程说明。`C8V16_TILING512` 依赖 FIA 的 C8V16 + V512 路径（`inner_precise=4`、`value_quant_mode=12`）。
+FA 量化层通过 `FP8RotateQuantFA` 模块实现，见本节的旋转→块量化→FP8 Attention流程说明。`C8V16_TILING512` 依赖 FIA 的 C8V16 + V512 路径（`inner_precise=4`、`value_quant_mode=12`）。
 
 MXFP4 FA 使用示例：
 
@@ -287,11 +287,11 @@ for i, timestep in enumerate(timesteps):
 
 FA 没有离线权重约束，因此可以在不同时间步选择任意算法；Linear/MM 则只能在同一 MXFP4 权重下切换激活精度。
 
-`QuantConfig` 中的 `mxfp4_scale_alg` 会透传到动态 MX 量化路径，用于对齐 CANN `aclnnDynamicQuantV2` 的 C7 推理参数；未设置时保持旧接口默认行为。相关接口说明可参考 CANN `aclnnDynamicQuantV2` 文档：<https://gitcode.com/cann/ops-nn/blob/master/quant/dynamic_quant_v2/docs/aclnnDynamicQuantV2.md>。模型侧 timestep 设置方式可参考 Wan2.2 文本生成视频推理循环：<https://modelers.cn/models/MindIE/Wan2.2/blob/main/wan/text2video.py>。
+`QuantConfig` 中的 `mxfp4_scale_alg` 会透传到动态 MX 量化路径，用于对齐 CANN `aclnnDynamicQuantV2` 的 C7 推理参数；未设置时保持旧接口默认行为。相关接口说明可参考 [CANN aclnnDynamicQuantV2 接口文档](https://gitcode.com/cann/ops-nn/blob/master/quant/dynamic_quant_v2/docs/aclnnDynamicQuantV2.md)。模型侧 timestep 设置方式可参考 [Wan2.2 文本生成视频推理循环](https://modelers.cn/models/MindIE/Wan2.2/blob/main/wan/text2video.py)。
 
 #### 注意事项
 
 - 硬件要求：`FP8_DYNAMIC`、`MXFP8_DYNAMIC` 和 `MXFP4_DYNAMIC` 三种 FA 量化算法（分别对应 `fp8`、`mxfp8`、`mxfp4` 精度）仅 Ascend 950PR&950DT系列产品支持；Atlas 800I A2/A3 不支持上述算法。
 - Q/K/V 输入布局支持 `BNSD` 和 `BSND`。
-- K/V 头数可以少于 Q（GQA, Grouped Query Attention, 分组查询注意力）。`FP8RotateQuantFA` 按 K 的头数向 FIA 传入 `num_key_value_heads`。
-- 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msmodelslim 预先导出，详情请参见 msmodelslim 工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。
+- K/V 头数可以少于 Q（GQA，Grouped Query Attention，分组查询注意力）。`FP8RotateQuantFA` 按 K 的头数向 FIA 传入 `num_key_value_heads`。
+- 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msmodelslim 预先导出，详情请参见msmodelslim工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。

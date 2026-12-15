@@ -1,8 +1,8 @@
 # Cache 功能优化：缓存命中时兼容模型自带 Hook
 
-> 对应 Issue：[#139 cache功能优化-MindIE-SD](https://gitcode.com/Ascend/MindIE-SD/issues/139)
+本文档介绍缓存命中时兼容模型自带Hook的Cache功能优化方案，通过复刻Module._call_impl的forward hook触发链，使模型自带hook在缓存命中时恰好触发一次且输出与未命中一致，适用于在MindIE SD上使能缓存加速并依赖模型自带hook的用户。
 
-## 1. 背景与问题
+## 背景与问题
 
 MindIE SD 提供以存代算的缓存加速能力（`AttentionCache` / `DiTBlockCache`），通过在
 block / Attention 粒度上复用中间结果，减少扩散模型相邻采样步之间的冗余计算。
@@ -12,9 +12,9 @@ block / Attention 粒度上复用中间结果，减少扩散模型相邻采样�
 hook（特征提取、中间结果保存、量化、offload 等），在缓存命中时不再执行，导致模型
 行为与未使能 cache 时不一致。
 
-## 2. 现状分析
+## 现状分析
 
-### 2.1 Cache 机制现状
+### Cache 机制现状
 
 调用链如下：
 
@@ -22,15 +22,15 @@ hook（特征提取、中间结果保存、量化、offload 等），在缓存�
 CacheAgent.apply(func, *args, **kwargs)
   └─ CacheBase.apply(func, *args, **kwargs)          # 统一计数
        └─ AttentionCache.apply_imp / DiTBlockCache.apply_imp
-            ├─ 未命中缓存：func(*args, **kwargs)     # 正常前向，hooks 正常触发
-            └─ 命中缓存：直接返回缓存结果             # ❌ 跳过 func，hooks 被跳过
+            ├─ 未命中缓存: func(*args, **kwargs)     # 正常前向，hooks 正常触发
+            └─ 命中缓存: 直接返回缓存结果             # ❌ 跳过 func，hooks 被跳过
 ```
 
 缓存命中时直接 `return` 缓存结果，**不再调用 `func`**。而 PyTorch 的 forward hook
 是在 `nn.Module.__call__ → _call_impl` 内部触发的，`func`（block 模块）未被调用，
 其上的 hooks 自然也不会执行。
 
-### 2.2 PyTorch Hook 触发机制（torch 2.x）
+### PyTorch Hook 触发机制（torch 2.x）
 
 `nn.Module._call_impl` 的执行顺序：
 
@@ -50,7 +50,7 @@ CacheAgent.apply(func, *args, **kwargs)
 | `torch.nn.modules.module._global_forward_pre_hooks` / `_global_forward_hooks` | 全局 hooks |
 | `_global_forward_hooks_with_kwargs` | 全局 with_kwargs 标记 |
 
-## 3. 设计目标
+## 设计目标
 
 1. **兼容性**：可缓存 block 命中时，forward pre-hook / forward hook 均被触发
    （模块级 hook 支持 `with_kwargs`；全局 forward hook 也支持 `with_kwargs`，
@@ -63,37 +63,37 @@ CacheAgent.apply(func, *args, **kwargs)
 5. **语义一致**：命中缓存时 hook 收到的是「缓存模拟输出」，而非真实计算输出（这是
    缓存加速的本质，无法避免）。
 
-## 4. 技术方案
+## 技术方案
 
-### 4.1 核心思路
+### 核心思路
 
 选择缓存路径前先检查模块是否需要完整原生调用链；此类模块正常运行且不缓存。对
 其他模块，命中时**以缓存结果模拟 forward 的输出，复刻 `Module._call_impl` 的
 forward hook 触发链**：
 
 ```text
-命中缓存时：
-  若 func 需要原生处理（backward hooks / always_call / tracing）：
+命中缓存时:
+  若 func 需要原生处理（backward hooks / always_call / tracing）:
     result = func(*args, **kwargs)            # 完整原生调用，不缓存
-  否则若 func 使用自定义调用链：
+  否则若 func 使用自定义调用链:
     result = func(*args, **kwargs)            # 完整原生调用，不缓存
-  否则若 func 是 nn.Module、使用标准 PyTorch 调用链且存在 hooks：
+  否则若 func 是 nn.Module、使用标准 PyTorch 调用链且存在 hooks:
     args, kwargs = 执行 forward pre-hooks（全局→模块，含 with_kwargs 分支）
     result = 缓存原始输出（模拟 forward 输出，未经 hooks 处理）
     result = 执行 forward hooks（全局→模块，可修改输出）
     return result
-  否则（非 nn.Module / 无 hooks）：
+  否则（非 nn.Module / 无 hooks）:
     return 缓存结果的隔离副本
 ```
 
 缓存未命中时，**缓存未经 forward hooks 处理的原始输出**：
 
 ```text
-缓存未命中（func 为带 hooks 的 nn.Module）：
-  若 func 需要原生处理：
+缓存未命中（func 为带 hooks 的 nn.Module）:
+  若 func 需要原生处理:
     result = func(*args, **kwargs)       # 完整原生调用，不缓存
     return result
-  若 func 使用自定义调用链：
+  若 func 使用自定义调用链:
     result = func(*args, **kwargs)       # 完整原生调用，不缓存
     return result
   args, kwargs = 执行 forward pre-hooks
@@ -107,10 +107,10 @@ forward hook 触发链**：
 `torch.compile` 的 `_compiled_call_impl` 的模块不走上述手工链路：每次调用都
 执行 `func(*args, **kwargs)` 且不缓存，从而保留完整自定义调用链和 hooks。
 
-由此保证：每个 hook 在每次逻辑前向中**恰好触发一次**，命中时的输出与未命中一致
+由此保证，每个 hook 在每次逻辑前向中**恰好触发一次**，命中时的输出与未命中一致
 （输出修改型 hook 不会被重复应用）。
 
-### 4.2 方案对比
+### 方案对比
 
 | 方案 | 说明 | 结论 |
 | ------ | ------ | ------ |
@@ -121,7 +121,7 @@ forward hook 触发链**：
 采用**方案 A**：不依赖替换 forward，只读取 hooks 并手动执行，行为与标准
 PyTorch `_call_impl` 调用链保持一致，且可通过单测充分验证。
 
-### 4.3 实现位置
+### 实现位置
 
 在 `mindiesd/cache_agent/cache.py` 的 `CacheBase` 中新增以下 6 个方法（公共能力，
 `AttentionCache` / `DiTBlockCache` 共用）：
@@ -166,7 +166,7 @@ class CacheBase(ABC):
   - 命中（单输出）：`cached_raw = hidden_states + res[0]`；
     `self._call_with_hooks(func, cached_raw, (hidden_states,) + args, kwargs)`
 
-### 4.4 关键实现细节
+### 关键实现细节
 
 - **全局 hooks 优先**：与 `_call_impl` 一致，先执行 `_global_forward_pre_hooks` /
   `_global_forward_hooks`，再执行模块级 hooks。
@@ -201,7 +201,7 @@ class CacheBase(ABC):
 - **并发**：`CacheAgent.apply` 使用非阻塞状态锁；同一实例的并发或重入调用直接
   抛出 `ModelExecError`。每个请求或执行流应使用独立实例。
 
-## 5. 测试方案
+## 测试方案
 
 新增 `tests/cache/test_cache_hooks.py`，覆盖：
 
@@ -227,7 +227,7 @@ class CacheBase(ABC):
 | hook-only 未命中 | pre-hook 与 forward hook 恰好触发一次，输出不变 |
 | 调用方修改 / 并发 | 缓存输出互相隔离；并发或重入调用抛出 `ModelExecError` |
 
-## 6. 验证结果
+## 验证结果
 
 - `tests/cache/` 全部 **61 个用例通过**（新增 35 个，原有 26 个无回归）。
 - 新增设计文档通过 `markdownlint`（`markdownlint-cli` v0.44.0 + `.markdownlint.json`）；
@@ -236,7 +236,7 @@ class CacheBase(ABC):
 - `pylint` 与 `torch==2.9.0` NPU 回归仍需由 CI 环境补充。
 - 新测试已接入增量测试映射（`tests/incremental_test_finder.py`），纳入 MR 门禁。
 
-## 7. 风险与后续工作
+## 风险与后续工作
 
 - **风险**：实现依赖 PyTorch 内部 hook 结构（`_forward_pre_hooks` 等），PyTorch
   大版本升级时需回归验证；原生调用回退可避免不支持的 hook 组合破坏语义。输出

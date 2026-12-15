@@ -240,7 +240,7 @@ output = usp_attention(
 
 | 异常 | 含义 |
 |---|---|
-|USPNotSupported| 参数合法，但当前 executor 或 FA backend 不支持该组合 |
+|USPNotSupported| 参数合法，但当前执行器或 FA 后端不支持该组合 |
 |USPTopologyError| group world size 与 Q/K/V head 分片不一致 |
 |USPShapeError| tensor、layout、dtype、scale 或长度不符合契约 |
 |USPWorkspaceError| workspace 或 output buffer 不符合契约 |
@@ -261,9 +261,9 @@ output = usp_attention(
 
 ## RF-v2 / RF-v3：CP × Ulysses 稀疏注意力
 
-`mindiesd.parallel.distributed_sparse_attention` 是独立于普通 FA USP 的稀疏接口（共享SDK接口由Core PR #910提供，CP消费另需#912），序列world可为8/16/32，Ulysses size为4或8，CP size=序列world/Ulysses size。 U8的连续rank组对应CP size为1/2/4，KV组为同head owner的[r]、[r,r+8]或[r,r+8,r+16,r+24]。 H3的56个heads在每个U8 owner上分7个chunk，无需整除序列world。
+`mindiesd.parallel.distributed_sparse_attention` 是独立于普通 FA USP 的稀疏接口（共享SDK接口由Core PR #910提供，CP消费另需#912），序列world可为8/16/32，Ulysses size为4或8，CP size=序列world/Ulysses size。U8的连续rank组对应CP size为1/2/4，KV组为同head owner的[r]、[r,r+8]或[r,r+8,r+16,r+24]。H3的56个heads在每个U8 owner上分7个chunk，无需整除序列world。
 
-调用方在所有rank按同一顺序创建正交进程组、选择物理设备及HCCL options，并先完成全局RF重排，再按连续logical rank分片。 logical rank不等于物理卡号。
+调用方在所有rank按同一顺序创建正交进程组、选择物理设备及HCCL options，并先完成全局RF重排，再按连续logical rank分片。需要注意，logical rank不等于物理卡号。
 
 ```python
 from mindiesd.parallel import ParallelState, distributed_sparse_attention
@@ -276,7 +276,7 @@ output, stats = distributed_sparse_attention(
 )
 ```
 
-Q/K/V等形为[1,S_local,H,128]，H可被Ulysses size整除；used_len是全局有效token数，排除padding。 纯Ulysses设置State(cp_group=None)，原始/RF行序分别用pre_rearranged=False/True；CP传实际cp_group且必须pre_rearranged=True。 同一State不能换进程组或CP phase。
+Q/K/V等形为[1,S_local,H,128]，H可被Ulysses size整除；used_len是全局有效token数，排除padding。纯Ulysses设置State(cp_group=None)，原始/RF行序分别用pre_rearranged=False/True；CP传实际cp_group且必须pre_rearranged=True。同一State不能换进程组或CP phase。
 
 | 算子 | sparse_type | precision | State.bsa_backend | NPU |
 | --- | --- | --- | --- | --- |
@@ -285,7 +285,7 @@ Q/K/V等形为[1,S_local,H,128]，H可被Ulysses size整除；used_len是全局�
 | EagleQBSA | rf_v3 | mix | eagle | 950 |
 | 原生MXFP8 BSA | rf_v3 | mxfp8 | cann | 950 |
 
-省略bsa_backend或传None按表选择；仅fp16要求FP16输入，其他档输入BF16。 原生MXFP8需CANN 9.2.0 beta 2或以上及匹配的算子包、PyTorch BSA/metadata扩展，在每个rank加载。
+省略bsa_backend或传None按表选择；仅fp16要求FP16输入，其他档输入BF16。此外，原生MXFP8需CANN 9.2.0 beta 2或以上及匹配的算子包、PyTorch BSA/metadata扩展，在每个rank加载。
 
 | precision | Q/K前向报文 | V前向报文 |
 | --- | --- | --- |
@@ -293,11 +293,11 @@ Q/K/V等形为[1,S_local,H,128]，H可被Ulysses size整除；used_len是全局�
 | mix | INT8；每head的64个RF行共享FP32 scale | E4M3；每head/channel共享全序列FP32 scale |
 | mxfp8 | E4M3；沿head维D32共享E8M0 scale | E4M3；沿全局RF行序S32共享E8M0 scale |
 
-KV-AllGather/Q边界交换原样传递量化报文，跨rank块共享scale，BSA直接消费报文和scale；反向All-to-All用输入dtype。 所有分路按量化前Q/K均值构造RainFusion mask，进行全局K排名及保护区域保留；`stats["plan"]["mask_algorithm"]`为rainfusion，`stats["mask"]`保留旧执行标签。
+KV-AllGather/Q边界交换原样传递量化报文，跨rank块共享scale，BSA直接消费报文和scale；反向All-to-All用输入dtype。所有分路按量化前Q/K均值构造RainFusion mask，进行全局K排名及保护区域保留；`stats["plan"]["mask_algorithm"]`为rainfusion，`stats["mask"]`保留旧执行标签。
 
-公开入口为distributed_sparse_attention和ParallelState；进程组仅传State，执行器不接受group/cp_group。 可选world/rank校验State的Ulysses组；其余参数按精度/数值、稀疏、输入几何/RF行序、诊断分区。 旧布局/建组helper保留惰性兼容。State.quantized_comm默认False，BF16通信后在消费端量化；True保留量化通信。该布尔值在State生命周期内固定，所有rank必须一致；precision仍决定BSA。
+公开入口为distributed_sparse_attention和ParallelState；进程组仅传State，执行器不接受group/cp_group。可选world/rank校验State的Ulysses组；其余参数按精度/数值、稀疏、输入几何/RF行序、诊断分区。旧布局/建组helper保留惰性兼容。State.quantized_comm默认False，BF16通信后在消费端量化；True保留量化通信。该布尔值在State生命周期内固定，所有rank必须一致；precision仍决定BSA。
 
-四条分路均支持纯Ulysses与CP，优化由以下选项控制。 设备验收与功能支持分别记录，CPU不能替代NPU验收。
+四条分路均支持纯Ulysses与CP，优化由以下选项控制。设备验收与功能支持分别记录，CPU不能替代NPU验收。
 
 | 优化 | 配置与条件 |
 | --- | --- |
@@ -307,13 +307,13 @@ KV-AllGather/Q边界交换原样传递量化报文，跨rank块共享scale，BSA
 | Q/K先池化后拼接 | optimize_attention_pipeline=True，分别池化/汇总Q/K统计 |
 | 公共反向缓冲 | optimize_attention_pipeline=True，NPU串行/双流共用接收存储并统一恢复布局 |
 
-mix/MX的基础几何、链和量化状态即使B关闭也复用；浮点单流B关闭仅保留最多4份几何映射，逐调用重建链。 B控制额外打包、池化、保护区域和接收缓冲；payload/amax/pool/scale逐调用刷新。 NPU单流用尾事件保护复用，不建通信流，完整诊断按需生成。
+mix/MX的基础几何、链和量化状态即使B关闭也复用；浮点单流B关闭仅保留最多4份几何映射，逐调用重建链。B控制额外打包、池化、保护区域和接收缓冲；payload/amax/pool/scale逐调用刷新。NPU单流用尾事件保护复用，不建通信流，完整诊断按需生成。
 
-CP通信流先提交全部正向Q/K/V All-to-All，再提交KV-AllGather及必要Q边界交换。 每chunk就绪事件限定计算等待，BSA完成/返回事件保护反向通信与最终合并，无逐操作设备同步。 每调用为4×chunks次Ulysses All-to-All、2×chunks次KV-AllGather，跨128-token块时增加chunks次Q边界gather。
+CP通信流先提交全部正向Q/K/V All-to-All，再提交KV-AllGather及必要Q边界交换。每chunk就绪事件限定计算等待，BSA完成/返回事件保护反向通信与最终合并，无逐操作设备同步。每调用为4×chunks次Ulysses All-to-All、2×chunks次KV-AllGather，跨128-token块时增加chunks次Q边界gather。
 
-各CP phase按全局几何决定边界collective，padding-only phase也参与；每组交换至多128行Q边缘，补齐全局Q块后裁回owned区域。 短组可能借用整个Q窗口，`stats["hybrid"]["full_query_gather"]`据实报告。 52282有效/52288存储、S_local=3268的CP2×U8示例分别借96/32行；保护mask只缓存本phase矩形Q行。
+各CP phase按全局几何决定边界collective，padding-only phase也参与；每组交换至多128行Q边缘，补齐全局Q块后裁回owned区域。短组可能借用整个Q窗口，`stats["hybrid"]["full_query_gather"]`据实报告。52282有效/52288存储、S_local=3268的CP2×U8示例分别借96/32行；保护mask只缓存本phase矩形Q行。
 
-`stats["hybrid"]`记录组大小、phase、global rank、Q窗口和实际gather次数；boundary_exchange表示本phase借用，boundary_collective表示全组通信。 GQA、Ring Attention、未全局RF重排的CP输入均在tensor collective前拒绝；通信失败后State不能复用，不静默回退或重放。
+`stats["hybrid"]`记录组大小、phase、global rank、Q窗口和实际gather次数；boundary_exchange表示本phase借用，boundary_collective表示全组通信。GQA、Ring Attention、未全局RF重排的CP输入均在tensor collective前拒绝；通信失败后State不能复用，不静默回退或重放。
 
 ## 修订记录
 

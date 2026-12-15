@@ -32,7 +32,7 @@
 
 涉及 3 个文件的修改，全部是代码追加（不修改已有代码）：
 
-1. `patterns/__init__.py` —— `__all__` 追加 + `from .xxx_pattern import XxxPatternGroup`
+1. `patterns/__init__.py` — `__all__` 追加 + `from .xxx_pattern import XxxPatternGroup`
 2. `passes/__init__.py` — `pattern_registry` 字典追加
 3. `compiliation_config.py` — `FusionPatterns` dataclass 追加 `enable_xxx: bool = True`
 
@@ -46,7 +46,7 @@
 
 ## 阶段五：集成验证
 
-依次通过三层验证，顺序不可跳：
+依次通过三层验证，顺序不可跳过：
 
 | 层级 | 方法 | 确认内容 |
 |------|------|---------|

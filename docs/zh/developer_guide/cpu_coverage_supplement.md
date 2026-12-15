@@ -58,8 +58,8 @@ python -m coverage report --rcfile .coveragerc
 
 ## 静态检查结果
 
-改动文件适用 pre-commit hooks、手动 Markdownlint、双语 Sphinx 严格构建和 diff 检查通过。原生算子 hooks 无适用文件，未计为通过。
+改动文件适用 pre-commit hooks、手动 markdownlint、双语 Sphinx 严格构建和 diff 检查通过。原生算子 hooks 无适用文件，未计为通过。
 
-基线与补充后的全仓 pre-commit 在独立副本中均退出 1。两边有相同的 11 类失败：trailing whitespace、EOF fixer、ruff check、ruff format、codespell、pylint、bandit、typos、profiling-collect wiring selftest、clang-format、clang-tidy。其中 clang-tidy 工具缺失。该比较核对失败 hook 集合，不声称逐条诊断完全一致。
+需要说明的是，基线与补充后的全仓 pre-commit 在独立副本中均退出 1。两边有相同的 11 类失败：trailing whitespace、EOF fixer、ruff check、ruff format、codespell、pylint、bandit、typos、profiling-collect wiring selftest、clang-format、clang-tidy。其中 clang-tidy 工具缺失。该比较核对失败 hook 集合，不声称逐条诊断完全一致。
 
 全仓检查产生的自动修改只保存在检查副本中。提交源码保留本次测试和文档的最小改动。

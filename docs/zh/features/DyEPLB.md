@@ -22,7 +22,7 @@
 ### 推荐方案
 
 - **A2A 模式**：标准 all-to-all EP，通信均衡，推荐通用场景使用。
-- **AG 模式**：all-gather EP，需要额外进行变换矩阵与专家 scores 的 matmul，适合需全局同步的场景。
+- **AG 模式**：all-gather EP，需要额外进行变换矩阵与专家 scores 的矩阵乘法，适合需全局同步的场景。
 - **EX 模式**：可控模式，通过 `max_move` 限制专家布局改变规模，适合与 offload 共存时降低峰值显存。
 
 ### 适配流程
@@ -35,7 +35,7 @@
    | 参数 | 默认值 | 说明 |
    |------|--------|------|
    | world_size | 必填 | EP 数 |
-   | expert_num | 必填 | 全局专家数量 |
+   | expert_num | 必填 | 全局专家数 |
    | block_num | 必填 | MoE 层数 |
    | max_move | — | EX 模式下最大移动专家数量 |
    | redundant | — | 冗余专家数 |

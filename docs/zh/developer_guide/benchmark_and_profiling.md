@@ -58,7 +58,7 @@ Warmup 配置要点：
 |------|---------|
 | FA | Flash Attention, SDPA, attention_forward, fused_attn_score |
 | MatMul | Linear, MatMul, GEMM, DequantGEMM |
-| Vector | 激活函数 (GELU/SiLU/ReLU)， Norm (LayerNorm/RMSNorm)， element-wise (Mul/Add/Div) |
+| Vector | 激活函数 (GELU/SiLU/ReLU)，Norm (LayerNorm/RMSNorm)，element-wise (Mul/Add/Div) |
 | Comm | HCCL: all_gather, all_reduce, reduce_scatter, broadcast |
 
 **瓶颈判定**：结合以下维度定位优化方向。
@@ -70,7 +70,7 @@ Warmup 配置要点：
 | DiT Vector 占比高 | >20% | 编译融合 |
 | DiT Comm exposed | >30% | 通信掩盖优化 |
 
-## 特性性能说明
+## 特性性能说明索引
 
 各加速特性的技术原理和使用方式详见 `docs/zh/features/`：
 
