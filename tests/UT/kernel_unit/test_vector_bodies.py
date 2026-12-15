@@ -42,6 +42,36 @@ def test_scale_shift_and_gathers(monkeypatch, rows, width):
     torch.testing.assert_close(module._swiglu_triton(proj), x * torch.nn.functional.silu(value))
 
 
+def test_scale_shift_noncontiguous_bf16_and_empty(monkeypatch):
+    module = importlib.import_module("mindiesd.layers.scale_shift")
+    install(monkeypatch, module)
+    x = torch.linspace(-2, 2, 16 * 8, dtype=torch.bfloat16).reshape(1, 8, 16).transpose(1, 2)
+    value = x.flip(-1).clone()
+    table = torch.linspace(-0.5, 0.5, 3 * 8, dtype=torch.bfloat16).reshape(3, 8)
+    shift = table.flip(0).clone()
+    indices = torch.arange(16, dtype=torch.int64) % 3
+
+    out_ss = module._gather_scale_shift_triton(x, table, shift, indices)
+    assert out_ss.is_contiguous()
+    torch.testing.assert_close(out_ss, x * (1 + table[indices]) + shift[indices])
+
+    out_rg = module._gather_residual_gate_triton(x, value, table, indices)
+    assert out_rg.is_contiguous()
+    torch.testing.assert_close(out_rg, x + value * table[indices])
+
+    proj = torch.cat((x, value), dim=-1)
+    out_sw = module._swiglu_triton(proj)
+    expected_sw = (x.float() * torch.nn.functional.silu(value.float())).to(torch.bfloat16)
+    torch.testing.assert_close(out_sw, expected_sw, rtol=0, atol=0)
+
+    empty = torch.empty((1, 0, 8), dtype=torch.bfloat16)
+    empty_idx = torch.empty((0,), dtype=torch.int64)
+    assert module._scale_shift_triton(empty, empty, empty).shape == (1, 0, 8)
+    assert module._gather_scale_shift_triton(empty, table, shift, empty_idx).shape == (1, 0, 8)
+    assert module._gather_residual_gate_triton(empty, empty, table, empty_idx).shape == (1, 0, 8)
+    assert module._swiglu_triton(torch.empty((1, 0, 16), dtype=torch.bfloat16)).shape == (1, 0, 8)
+
+
 @pytest.mark.parametrize("rows,width,cores", [(1, 1, 1), (7, 17, 2), (3, 128, 1)])
 def test_indexed_rms_body_with_storage_gaps(monkeypatch, rows, width, cores):
     module = importlib.import_module("mindiesd.layers.index_modulation")

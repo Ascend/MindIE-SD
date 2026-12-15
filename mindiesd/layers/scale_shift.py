@@ -22,10 +22,10 @@ Two variants (both Triton kernels on Ascend NPU, torch-op fallbacks otherwise):
    x * (1 + scale_table[indices]) + shift_table[indices]. Absorbs the two
    ``index_select`` gathers (tables are tiny, e.g. [3, D] per-modality rows,
    fully L2-resident) so the whole AdaLN site becomes ONE kernel with half
-   the memory traffic (no [S, D] scale/shift materialization). Benchmarked on
-   910B+CANN9.1: 80us warm / 131us cold vs plain 94us/127us, and it also
-   removes the two standalone gather kernels (33us/site) from the graph.
+   the memory traffic (no [S, D] scale/shift materialization).
 """
+
+from contextlib import nullcontext
 
 import torch
 
@@ -64,22 +64,25 @@ if _HAS_TRITON:
     def swiglu_kernel(
         x_ptr,
         out_ptr,
+        rows,
         F,  # noqa: N803  # triton half-dim arg
         n_chunk,
         BLOCK_D: tl.constexpr,  # noqa: N803  # triton constexpr naming
     ):
-        # Row kernel: proj [S, 2F] = [hidden | gate]; out = hidden * silu(gate).
-        # No concat needed vs npu_swiglu's single-input [gate|hidden] layout;
-        # bench 276us vs cat+npu_swiglu 550us ([1,3967,28672], bf16).
-        row = tl.program_id(axis=0)
-        base = row * 2 * F
-        obase = row * F
-        for c in tl.range(0, n_chunk):
-            col = c * BLOCK_D + tl.arange(0, BLOCK_D)
-            mask = col < F
-            hv = tl.load(x_ptr + base + col, mask=mask)
-            gv = tl.load(x_ptr + base + F + col, mask=mask)
-            tl.store(out_ptr + obase + col, hv * (gv * tl.sigmoid(gv)), mask=mask)
+        # Persistent row kernel: proj [S, 2F] = [hidden | gate]; out = hidden * silu(gate).
+        # Compute sigmoid/product in FP32 so BF16 inputs compile cleanly on Ascend Triton
+        # and match torch.nn.functional.silu accuracy.
+        pid = tl.program_id(axis=0)
+        num_programs = tl.num_programs(axis=0)
+        for row in range(pid, rows, num_programs):
+            base = row * 2 * F
+            obase = row * F
+            for c in tl.range(0, n_chunk):
+                col = c * BLOCK_D + tl.arange(0, BLOCK_D)
+                mask = col < F
+                hv = tl.load(x_ptr + base + col, mask=mask).to(tl.float32)
+                gv = tl.load(x_ptr + base + F + col, mask=mask).to(tl.float32)
+                tl.store(out_ptr + obase + col, hv * (gv * tl.sigmoid(gv)), mask=mask)
 
     @triton.jit
     def gather_residual_gate_kernel(
@@ -88,19 +91,17 @@ if _HAS_TRITON:
         gate_ptr,
         idx_ptr,
         out_ptr,
-        row_base,
+        rows,
         D,  # noqa: N803  # triton row-length arg
-        ROWS: tl.constexpr,  # noqa: N803  # rows per program
         BLOCK_D: tl.constexpr,  # noqa: N803  # triton constexpr naming
     ):
-        # out = residual + gate_table[idx[row]] * value (MiniMax residual gate).
-        # Same tuning as gather_scale_shift: scalar idx gather (not discrete),
-        # i32 (avoid i64 scalar lowering), ROWS rows/program.
-        row0 = tl.program_id(axis=0) * ROWS + row_base
+        # Persistent vector-core loop: out = residual + gate_table[idx[row]] * value.
+        pid = tl.program_id(axis=0)
+        num_programs = tl.num_programs(axis=0)
         col = tl.arange(0, BLOCK_D)
-        for r in tl.static_range(ROWS):
-            ii = tl.load(idx_ptr + row0 + r).to(tl.int32)
-            offs = (row0 + r) * D + col
+        for row in range(pid, rows, num_programs):
+            ii = tl.load(idx_ptr + row).to(tl.int32)
+            offs = row * D + col
             rv = tl.load(res_ptr + offs)
             vv = tl.load(val_ptr + offs)
             gv = tl.load(gate_ptr + ii * D + col)
@@ -113,76 +114,87 @@ if _HAS_TRITON:
         shift_ptr,
         idx_ptr,
         out_ptr,
-        row_base,
+        rows,
         D,  # noqa: N803  # triton row-length arg
-        ROWS: tl.constexpr,  # noqa: N803  # rows per program
         BLOCK_D: tl.constexpr,  # noqa: N803  # triton constexpr naming
     ):
-        # ROWS rows per program: 3x5376=16128 elements fits the Ascend UB,
-        # fewer programs + more contiguous work per program (bench 57us warm
-        # vs 80us for 1-row). idx is a scalar gather -> not discrete access;
-        # cast to int32 to avoid i64 vector-arithmetic scalar lowering.
-        row0 = tl.program_id(axis=0) * ROWS + row_base
+        # Persistent vector-core loop: out = x * (1 + scale_table[idx[row]]) + shift_table[idx[row]].
+        pid = tl.program_id(axis=0)
+        num_programs = tl.num_programs(axis=0)
         col = tl.arange(0, BLOCK_D)
-        for r in tl.static_range(ROWS):
-            ii = tl.load(idx_ptr + row0 + r).to(tl.int32)
-            offs = (row0 + r) * D + col
+        for row in range(pid, rows, num_programs):
+            ii = tl.load(idx_ptr + row).to(tl.int32)
+            offs = row * D + col
             xv = tl.load(x_ptr + offs)
             sv = tl.load(scale_ptr + ii * D + col)
             shv = tl.load(shift_ptr + ii * D + col)
             tl.store(out_ptr + offs, xv * (1.0 + sv) + shv)
 
-    def _scale_shift_triton(x: torch.Tensor, scale: torch.Tensor,
-                            shift: torch.Tensor) -> torch.Tensor:
+    def _scale_shift_triton(x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
         # x: [1, S, D]; scale/shift: [S, D] -> flatten to 1D elementwise
+        n_elements = x.numel()
+        if n_elements == 0:
+            return torch.empty(x.shape, dtype=x.dtype, device=x.device)
         s = scale.reshape(-1).contiguous()
         sh = shift.reshape(-1).contiguous()
         xf = x.reshape(-1).contiguous()
-        n_elements = xf.numel()
         out = torch.empty_like(xf)
 
         from .triton_utils import get_vectorcore_num
 
-        num_cores = get_vectorcore_num()
-        # BLOCK_SIZE tuning (Ascend 910B, bf16 [3967, 5376]): 1024 -> ~216us/call
-        # (slower than the 3-aclnn eager chain it replaces); 8192 -> ~94us/call
-        # warm / 127us cold. Keep 8192; gather_scale_shift is preferred anyway.
         block_size = 8192
         n_blocks = (n_elements + block_size - 1) // block_size
-        num_programs = min(n_blocks, num_cores)
-
-        scale_shift_kernel[(num_programs,)](
-            xf, s, sh, out, n_elements, n_blocks, BLOCK_SIZE=block_size,
-        )
+        device_ctx = torch.npu.device(x.device) if x.device.type == "npu" else nullcontext()
+        with device_ctx:
+            num_cores = get_vectorcore_num()
+            num_programs = min(n_blocks, num_cores)
+            scale_shift_kernel[(num_programs,)](
+                xf,
+                s,
+                sh,
+                out,
+                n_elements,
+                n_blocks,
+                BLOCK_SIZE=block_size,
+            )
         return out.reshape(x.shape)
 
-    def _gather_scale_shift_triton(x: torch.Tensor, scale_table: torch.Tensor,
-                                   shift_table: torch.Tensor,
-                                   indices: torch.Tensor) -> torch.Tensor:
+    def _gather_scale_shift_triton(
+        x: torch.Tensor, scale_table: torch.Tensor, shift_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         # x: [1, S, D]; tables: [K, D]; indices: [S] (int64/int32)
         D = x.shape[-1]  # noqa: N806  # row length
+        if x.numel() == 0:
+            return torch.empty(x.shape, dtype=x.dtype, device=x.device)
         if D > _MAX_BLOCK or x.numel() % D != 0:
             return _gather_scale_shift_eager(x, scale_table, shift_table, indices)
         xc = x.reshape(-1, D).contiguous()
         st = scale_table.contiguous()
         ht = shift_table.contiguous()
         ii = indices.contiguous()
-        out = torch.empty_like(x)
+        out = torch.empty_like(xc)
         rows = xc.shape[0]
-        n3 = (rows // 3) * 3
-        if n3 > 0:
-            gather_scale_shift_kernel[(n3 // 3,)](
-                xc, st, ht, ii, out, 0, D, ROWS=3, BLOCK_D=D,
-            )
-        if rows - n3 > 0:
-            gather_scale_shift_kernel[(rows - n3,)](
-                xc, st, ht, ii, out, n3, D, ROWS=1, BLOCK_D=D,
-            )
-        return out
 
-    def _gather_scale_shift_eager(x: torch.Tensor, scale_table: torch.Tensor,
-                                  shift_table: torch.Tensor,
-                                  indices: torch.Tensor) -> torch.Tensor:
+        from .triton_utils import get_vectorcore_num
+
+        device_ctx = torch.npu.device(x.device) if x.device.type == "npu" else nullcontext()
+        with device_ctx:
+            num_programs = min(rows, get_vectorcore_num())
+            gather_scale_shift_kernel[(num_programs,)](
+                xc,
+                st,
+                ht,
+                ii,
+                out,
+                rows,
+                D,
+                BLOCK_D=D,
+            )
+        return out.reshape(x.shape)
+
+    def _gather_scale_shift_eager(
+        x: torch.Tensor, scale_table: torch.Tensor, shift_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         scale = scale_table.index_select(0, indices)
         shift = shift_table.index_select(0, indices)
         return x * (1.0 + scale) + shift
@@ -190,57 +202,76 @@ if _HAS_TRITON:
     def _swiglu_triton(x: torch.Tensor) -> torch.Tensor:
         # x: [..., 2F] (proj); out: [..., F] = hidden * silu(gate)
         F = x.shape[-1] // 2  # noqa: N806  # half dim
+        out_shape = x.shape[:-1] + (F,)
+        if x.numel() == 0:
+            return torch.empty(out_shape, dtype=x.dtype, device=x.device)
         xc = x.reshape(-1, 2 * F).contiguous()
-        out = torch.empty(xc.shape[0], F, dtype=x.dtype, device=x.device)
+        rows = xc.shape[0]
+        out = torch.empty(rows, F, dtype=x.dtype, device=x.device)
         # BLOCK_D=7168 divides F=14336 (2 chunks); generic ceil-chunk w/ mask.
         block_d = 7168 if F % 7168 == 0 else min(F, 8192)
         n_chunk = (F + block_d - 1) // block_d
-        swiglu_kernel[(xc.shape[0],)](xc, out, F, n_chunk, BLOCK_D=block_d)
-        return out.reshape(x.shape[:-1] + (F,))
 
-    def _gather_residual_gate_triton(residual: torch.Tensor, value: torch.Tensor,
-                                     gate_table: torch.Tensor,
-                                     indices: torch.Tensor) -> torch.Tensor:
+        from .triton_utils import get_vectorcore_num
+
+        device_ctx = torch.npu.device(x.device) if x.device.type == "npu" else nullcontext()
+        with device_ctx:
+            num_programs = min(rows, get_vectorcore_num())
+            swiglu_kernel[(num_programs,)](xc, out, rows, F, n_chunk, BLOCK_D=block_d)
+        return out.reshape(out_shape)
+
+    def _gather_residual_gate_triton(
+        residual: torch.Tensor, value: torch.Tensor, gate_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         # out = residual + gate_table[indices] * value, all [1, S, D]
         D = value.shape[-1]  # noqa: N806  # row length
+        if value.numel() == 0:
+            return torch.empty(value.shape, dtype=value.dtype, device=value.device)
         if D > _MAX_BLOCK or value.numel() % D != 0:
             return _gather_residual_gate_eager(residual, value, gate_table, indices)
         rc = residual.reshape(-1, D).contiguous()
         vc = value.reshape(-1, D).contiguous()
         gt = gate_table.contiguous()
         ii = indices.contiguous()
-        out = torch.empty_like(value)
+        out = torch.empty_like(vc)
         rows = vc.shape[0]
-        n3 = (rows // 3) * 3
-        if n3 > 0:
-            gather_residual_gate_kernel[(n3 // 3,)](
-                rc, vc, gt, ii, out, 0, D, ROWS=3, BLOCK_D=D,
-            )
-        if rows - n3 > 0:
-            gather_residual_gate_kernel[(rows - n3,)](
-                rc, vc, gt, ii, out, n3, D, ROWS=1, BLOCK_D=D,
-            )
-        return out
 
-    def _gather_residual_gate_eager(residual: torch.Tensor, value: torch.Tensor,
-                                    gate_table: torch.Tensor,
-                                    indices: torch.Tensor) -> torch.Tensor:
+        from .triton_utils import get_vectorcore_num
+
+        device_ctx = torch.npu.device(value.device) if value.device.type == "npu" else nullcontext()
+        with device_ctx:
+            num_programs = min(rows, get_vectorcore_num())
+            gather_residual_gate_kernel[(num_programs,)](
+                rc,
+                vc,
+                gt,
+                ii,
+                out,
+                rows,
+                D,
+                BLOCK_D=D,
+            )
+        return out.reshape(value.shape)
+
+    def _gather_residual_gate_eager(
+        residual: torch.Tensor, value: torch.Tensor, gate_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         gate = gate_table.index_select(0, indices)
         return residual + gate * value
 
 else:
-    def _scale_shift_triton(x: torch.Tensor, scale: torch.Tensor,
-                            shift: torch.Tensor) -> torch.Tensor:
+
+    def _scale_shift_triton(x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
         raise RuntimeError("Triton is not available. Use torch fallback.")
 
-    def _gather_scale_shift_triton(x: torch.Tensor, scale_table: torch.Tensor,
-                                   shift_table: torch.Tensor,
-                                   indices: torch.Tensor) -> torch.Tensor:
+    def _gather_scale_shift_triton(
+        x: torch.Tensor, scale_table: torch.Tensor, shift_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         raise RuntimeError("Triton is not available. Use torch fallback.")
 
-    def _gather_scale_shift_eager(x: torch.Tensor, scale_table: torch.Tensor,
-                                  shift_table: torch.Tensor,
-                                  indices: torch.Tensor) -> torch.Tensor:
+    def _gather_scale_shift_eager(
+        x: torch.Tensor, scale_table: torch.Tensor, shift_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         scale = scale_table.index_select(0, indices)
         shift = shift_table.index_select(0, indices)
         return x * (1.0 + scale) + shift
@@ -248,14 +279,14 @@ else:
     def _swiglu_triton(x: torch.Tensor) -> torch.Tensor:
         raise RuntimeError("Triton is not available. Use torch fallback.")
 
-    def _gather_residual_gate_triton(residual: torch.Tensor, value: torch.Tensor,
-                                     gate_table: torch.Tensor,
-                                     indices: torch.Tensor) -> torch.Tensor:
+    def _gather_residual_gate_triton(
+        residual: torch.Tensor, value: torch.Tensor, gate_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         raise RuntimeError("Triton is not available. Use torch fallback.")
 
-    def _gather_residual_gate_eager(residual: torch.Tensor, value: torch.Tensor,
-                                    gate_table: torch.Tensor,
-                                    indices: torch.Tensor) -> torch.Tensor:
+    def _gather_residual_gate_eager(
+        residual: torch.Tensor, value: torch.Tensor, gate_table: torch.Tensor, indices: torch.Tensor
+    ) -> torch.Tensor:
         gate = gate_table.index_select(0, indices)
         return residual + gate * value
 
@@ -278,8 +309,9 @@ def scale_shift(x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor) -> to
 
 
 @torch.library.custom_op("mindiesd::gather_scale_shift", mutates_args=())
-def gather_scale_shift(x: torch.Tensor, scale_table: torch.Tensor,
-                       shift_table: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+def gather_scale_shift(
+    x: torch.Tensor, scale_table: torch.Tensor, shift_table: torch.Tensor, indices: torch.Tensor
+) -> torch.Tensor:
     """Gather + scale-shift fused: out = x * (1 + scale_table[indices]) + shift_table[indices].
 
     Args:
@@ -297,22 +329,22 @@ def gather_scale_shift(x: torch.Tensor, scale_table: torch.Tensor,
 
 
 @scale_shift.register_fake
-def _(x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
-    return torch.empty_like(x)
+def _scale_shift_fake(x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @gather_scale_shift.register_fake
-def _(x: torch.Tensor, scale_table: torch.Tensor, shift_table: torch.Tensor,
-      indices: torch.Tensor) -> torch.Tensor:
-    return torch.empty_like(x)
+def _gather_scale_shift_fake(
+    x: torch.Tensor, scale_table: torch.Tensor, shift_table: torch.Tensor, indices: torch.Tensor
+) -> torch.Tensor:
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("mindiesd::swiglu", mutates_args=())
 def swiglu(x: torch.Tensor) -> torch.Tensor:
     """SwiGLU without concat: out = hidden * silu(gate) for proj [..., 2F].
 
-    Replaces the cat([gate, hidden]) + npu_swiglu pair with one row kernel
-    (bench 276us vs 550us on [1,3967,28672] bf16).
+    Replaces the cat([gate, hidden]) + npu_swiglu pair with one persistent row kernel.
 
     Args:
         x: proj [..., 2F] = [hidden | gate].
@@ -327,13 +359,14 @@ def swiglu(x: torch.Tensor) -> torch.Tensor:
 
 
 @torch.library.custom_op("mindiesd::gather_residual_gate", mutates_args=())
-def gather_residual_gate(residual: torch.Tensor, value: torch.Tensor,
-                         gate_table: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+def gather_residual_gate(
+    residual: torch.Tensor, value: torch.Tensor, gate_table: torch.Tensor, indices: torch.Tensor
+) -> torch.Tensor:
     """Residual gate fusion: out = residual + gate_table[indices] * value.
 
     Absorbs the index_select gather (table [3, D] L2-resident) + mul + add of
     MiniMax-H3's `hidden + gate_msa[adaln_indices] * attn_out` sites into one
-    triton kernel (bench 61us vs 108us eager chain).
+    persistent Triton kernel.
 
     Args:
         residual: [1, S, D].
@@ -350,11 +383,12 @@ def gather_residual_gate(residual: torch.Tensor, value: torch.Tensor,
 
 
 @swiglu.register_fake
-def _(x: torch.Tensor) -> torch.Tensor:
+def _swiglu_fake(x: torch.Tensor) -> torch.Tensor:
     return torch.empty(x.shape[:-1] + (x.shape[-1] // 2,), dtype=x.dtype, device=x.device)
 
 
 @gather_residual_gate.register_fake
-def _(residual: torch.Tensor, value: torch.Tensor, gate_table: torch.Tensor,
-      indices: torch.Tensor) -> torch.Tensor:
-    return torch.empty_like(value)
+def _gather_residual_gate_fake(
+    residual: torch.Tensor, value: torch.Tensor, gate_table: torch.Tensor, indices: torch.Tensor
+) -> torch.Tensor:
+    return torch.empty(value.shape, dtype=value.dtype, device=value.device)
