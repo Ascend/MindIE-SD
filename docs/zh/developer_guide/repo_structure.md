@@ -7,7 +7,7 @@
 | 目录 | 定位 |
 |------|------|
 |mindiesd/| 核心 Python 包，包含层算子、编译、缓存、并行、量化等模块 |
-|csrc/| C/C++ 源码（AscendC / Triton 算子实现） |
+|csrc/| C/C++ 源码（Ascend C / Triton 算子实现） |
 |tests/| 测试套件，按模块与 `mindiesd/` 层次对应 |
 |examples/| 模型推理示例（dummy_run、cache、service、wan） |
 |docs/| Sphinx 文档源码（中英双语） |

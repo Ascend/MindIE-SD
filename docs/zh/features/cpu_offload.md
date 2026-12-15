@@ -41,9 +41,9 @@ enable_offload(model, blocks, min_reserved_blocks_count=2)
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-|model| `torch.nn.Module` | 是 | - | 需要启用 offload 的目标模型 |
-|blocks| `ModuleList` | 是 | - | 模型中按顺序排列的 block 列表 |
-|min_reserved_blocks_count| `int` | 否 | `2` | 始终保留在 NPU 上的 block 数量 |
+| model | `torch.nn.Module` | 是 | - | 需要启用 offload 的目标模型 |
+| blocks | `ModuleList` | 是 | - | 模型中按顺序排列的 block 列表 |
+| min_reserved_blocks_count | `int` | 否 | `2` | 始终保留在 NPU 上的 block 数量 |
 
 ### 返回值
 

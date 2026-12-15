@@ -27,27 +27,27 @@ MindIE SD 提供多种并行策略来解决单卡显存不足和推理速度瓶�
 - h：hidden_size，表示每个token向量的维度。
 - h'：参数W的hidden_size。
 
-![](../../figures/tensor_parallel_image_1.png)
+![张量并行矩阵乘法示意图：输入X维度(b,s,h)与权重W维度(h,h')相乘得到输出矩阵](../../figures/tensor_parallel_image_1.png)
 
 优化方法分为以下两种：
 
-- 按行切分：按照权重W的行切分，以N=2为例，将矩阵按照虚线切分。
+- 按行切分：按照权重W的行切分，以N = 2为例，将矩阵按照虚线切分。
 
-    ![](../../figures/tensor_parallel_image_2.png)
+    ![按行切分权重W示意图：W沿行方向按N=2用虚线切分为两块，各设备持有一部分行](../../figures/tensor_parallel_image_2.png)
 
     下图展示了切分后的结果，从一个矩阵乘转换为两个矩阵乘，分别在不同的NPU上运算，通过卡间通信将各个结果进行加法运算得到完整结果。
 
-    ![](../../figures/tensor_parallel_image_3.png)
+    ![按行切分后的结果：一次矩阵乘拆为两个NPU上的局部矩阵乘，结果经卡间通信求和得完整输出](../../figures/tensor_parallel_image_3.png)
 
-- 按列切分：按照权重W的列切分，以N=2为例，将矩阵按照虚线切分。
+- 按列切分：按照权重W的列切分，以N = 2为例，将矩阵按照虚线切分。
 
-    ![](../../figures/tensor_parallel_image_4.png)
+    ![按列切分权重W示意图：W沿列方向按N=2用虚线切分为两块，各设备持有一部分列](../../figures/tensor_parallel_image_4.png)
 
     下图展示了切分后的结果，从一个矩阵乘转换为两个矩阵乘，分别在不同的NPU上运算，通过卡间通信将各个结果进行拼接得到完整结果。
 
-    ![](../../figures/tensor_parallel_image_5.png)
+    ![按列切分后的结果：两个NPU分别完成局部矩阵乘，结果经卡间通信拼接得完整输出](../../figures/tensor_parallel_image_5.png)
 
-### 代码示例
+### 使用示例
 
 以下示例展示了分布式初始化及张量并行的基本用法。PyTorch 的 `Linear.weight` 为 `[out_features, in_features]`，与上图 `W` 的存储方向相反：
 
@@ -101,7 +101,7 @@ print(f"Rank {rank} output shape: {full_out.shape}")
 
 将 Q 切分到各设备，计算时各设备计算完当前 KV 对后，将持有的 KV 对发送给下一设备，并继续接收前一设备的 KV 对，形成一个环状的通信结构。当卡间通信时间 ≤ 计算时间时，通信开销可被计算掩盖。
 
-![](../../figures/ring.png)
+![环状序列并行原理图：Q切分到各设备后，KV对在设备间依次环形传递形成环状通信结构](../../figures/ring.png)
 
 ### 通信方式
 
@@ -141,7 +141,7 @@ output = a / l
 
 把每个样本在序列维度上进行分割，分配给不同设备。在进行注意力计算之前，对分割后的Q、K和V进行AlltoAll。各设备和其他所有设备交换信息，每个设备都能收到注意力头的非重叠子集。各设备并行计算不同注意力头，计算后再通过AlltoAll收集计算结果。
 
-![](../../figures/ulysses.png)
+![Ulysses序列并行原理图：序列切分后Q、K、V经AlltoAll交换，各设备并行计算不同注意力头](../../figures/ulysses.png)
 
 ### 通信方式
 
@@ -240,7 +240,7 @@ CP 组合及 `mix` / `mxfp8` 的缓存策略不变。
 
 对于一个带噪声的图像和文本提示词，模型需要执行两次推理，分别计算正样本和负样本，该计算过程为串行过程，导致每个去噪步骤都需要两次前向传播，增加了推理时间。CFG 并行可以将正样本和负样本分别在不同的设备上计算，将两次串行计算合并为一次并行计算，显著提升推理速度。
 
-![](../../figures/cfg_parallel.png)
+![CFG并行原理图：正样本与负样本推理分发到不同设备并行计算，替代原两次串行前向传播](../../figures/cfg_parallel.png)
 
 ### 通信方式
 
@@ -283,10 +283,10 @@ dist.all_gather(output_list, output)
 noise_pred = output_list[0] + guidance_scale * (output_list[1] - output_list[0])
 ```
 
-### 补充内容 —— CFG 融合
+### 补充内容——CFG 融合
 
 CFG 融合是另一种优化思路：不在设备间并行，而是在单设备内将正样本和负样本在 batch 维度拼接后送入模型，使一次前向计算同时产出两个结果，算子调用次数减半。
 
 与 CFG 并行相比，CFG 融合不消耗额外的设备资源，适合设备数有限但希望降低单次推理延迟的场景。两者可根据硬件条件选择使用。
 
-![](../../figures/cfg_fusion.png)
+![CFG融合原理图：正负样本在batch维度拼接后单次前向同时产出两个结果，算子调用减半](../../figures/cfg_fusion.png)

@@ -1,6 +1,6 @@
 # 编译指导
 
-本文档介绍编译指导，说明如何从源码编译MindIE SD并用python -m build生成`.whl`包，适用于需要从源码编译MindIE SD的用户。安装已编译的 `.whl` 包请参见[安装指导](../installation.md#源码安装)。
+本文档介绍编译指导，说明如何从源码编译MindIE SD并用`python -m build`生成`.whl`包，适用于需要从源码编译MindIE SD的用户。安装已编译的 `.whl` 包请参见[安装指导](../installation.md#源码安装)。
 
 ## 编译安装
 

@@ -1,40 +1,40 @@
-# FA_Power_Cap 技术
+# FA_Power_Cap技术
 
-多模态视频生成的时长越来越长，分辨率越来越高，整体趋势往长时长的高清视频生成演进，序列长度可能达到兆级以上。随着序列长度的增长，FA的耗时占比也会越来越大，AI处理器功耗也会随之上升。如果长序列负载所需的功耗超过PCIE板卡的TDP(Thermal Design Power)功耗上限，功耗保护机制PMC(Power Management Controller)可能触发降频从而降低功耗，将平均功耗控制在PCIE板卡的TDP功耗以内。本文面向长时长的高清视频生成，提供 `FA_Power_Cap` 技术降低整网平均功耗，提升整网性能。
+多模态视频生成的时长越来越长，分辨率越来越高，整体趋势往长时长的高清视频生成演进，序列长度可能达到兆级以上。随着序列长度的增长，FA的耗时占比也会越来越大，AI处理器功耗也会随之上升。如果长序列负载所需的功耗超过PCIe板卡的TDP(Thermal Design Power)功耗上限，功耗保护机制PMC(Power Management Controller)可能触发降频从而降低功耗，将平均功耗控制在PCIE板卡的TDP功耗以内。本文面向长时长的高清视频生成，提供`FA_Power_Cap`技术降低整网平均功耗，提升整网性能。
 
 ## 功能概述
 
-`FA_Power_Cap` 技术通过将FA算子适当切分，并将FA执行前的通信插入到切分后的FA之间，撑大FA与FA的间隙，打断AI处理器的持续高密计算，让AI处理器计算一段时间，能稍微休息一下再继续执行高密计算，这种切分FA算子并重排FA与通信的执行顺序的技术能降低整网平均功耗，提升整网性能。
+`FA_Power_Cap`技术通过将FA算子适当切分，并将FA执行前的通信插入到切分后的FA之间，撑大FA与FA的间隙，打断AI处理器的持续高密计算，让AI处理器计算一段时间，能稍微休息一下再继续执行高密计算，这种切分FA算子并重排FA与通信的执行顺序的技术能降低整网平均功耗，提升整网性能。
 
-本文以Wan2.2模型为例，介绍如何使能`FA_Power_Cap` 技术。
+本文以Wan2.2模型为例，介绍如何使能`FA_Power_Cap`技术。
 
-面向已经能够运行 Wan2.2 模型仓的用户，本文介绍如何在一个未接入该特性的 Wan 仓中，手动加入 `FA_Power_Cap` 技术的 `insertcomm` 和 `blockattn` 两种单例优化。整个流程只新增一个统一入口：`--comm_type`。
+面向已经能够运行Wan2.2模型仓的用户，本文介绍如何在一个未接入该特性的Wan仓中，手动加入`FA_Power_Cap`技术的`insertcomm`和`blockattn`两种单例优化。整个流程只新增一个统一入口：`--comm_type`。
 
-`FA_Power_Cap` 技术面向 Wan Ulysses 序列并行，在单卡上对 attention 做进一步切分，并优化FA与通信的执行顺序。它保留 `attention_forward` 作为 FA 计算入口，不改变输出投影和整体 attention 语义，只调整 `A2A` 通信、RoPE/旋转编码、量化和 FA 计算在 head 分块或 Q 块循环中的执行位置。
+`FA_Power_Cap`技术面向Wan Ulysses序列并行，在单卡上对attention做进一步切分，并优化FA与通信的执行顺序。它保留`attention_forward`作为FA计算入口，不改变输出投影和整体attention语义，只调整`A2A`通信、RoPE/旋转编码、量化和FA计算在head分块或Q块循环中的执行位置。
 
-如下图所示，baseline 保持原始的 QKV 投影、RoPE、`A2A QKV`、旋转/量化和 FA 路径；`insertcomm` 将 `A2A -> 旋转/量化 -> FA -> A2A` 放入按 attention head 切分的循环中；`blockattn` 在此基础上进一步拆分 Q，对每个 Q 块重复旋转、量化和 FA，再拼接 Q 块和 head 结果。代码接入时，只需要在 `attnlayer.py` 中通过 `comm_type` 在 baseline、`_run_insertcomm` 和 `_run_blockattn` 三条路径之间分发。
+如下图所示，baseline保持原始的QKV投影、RoPE、`A2A QKV`、旋转/量化和FA路径；`insertcomm`将`A2A -> 旋转/量化 -> FA -> A2A`放入按attention head切分的循环中；`blockattn`在此基础上进一步拆分Q，对每个Q块重复旋转、量化和FA，再拼接Q块和head结果。代码接入时，只需要在`attnlayer.py`中通过`comm_type`在baseline、`_run_insertcomm`和`_run_blockattn`三条路径之间分发。
 
 ## 适用场景
 
-`FA_Power_Cap` 技术只适用于已经开启 Ulysses 序列并行的 Wan 推理任务。也就是说，运行命令中需要有 `ulysses_size > 1`，并且模型的 attention head 数能够被 Ulysses 并行度整除。
+`FA_Power_Cap`技术只适用于已经开启Ulysses序列并行的Wan推理任务。也就是说，运行命令中需要有`ulysses_size > 1`，并且模型的attention head数能够被Ulysses并行度整除。
 
 三种模式在原理上呈递进关系，但实际使用时只能选择其中一个模式：
 
 | 模式 | 参数 | 行为 |
 | --- | --- | --- |
 | Baseline | `--comm_type 0` | 保持原始基线路径：一次 `AlltoAll -> FA -> AlltoAll`。 |
-| InsertComm | `--comm_type 1` | 单卡上先按 attention head 分块，再逐块执行 `AlltoAll -> FA`。 |
-| BlockAttn | `--comm_type 2` | 单卡上先按 attention head 分块，再把本地 query sequence 固定切成 2 个 block 分别做 FA。 |
+| InsertComm | `--comm_type 1` | 单卡上先按attention head分块，再逐块执行`AlltoAll -> FA`。 |
+| BlockAttn | `--comm_type 2` | 单卡上先按attention head分块，再把本地query sequence固定切成2个block分别做FA。 |
 
 ## 流水线示意图
 
-![FA_Power_Cap 技术流水线](../../figures/fa_power_cap_pipeline.png)
+![FA_Power_Cap技术流水线](../../figures/fa_power_cap_pipeline.png)
 
-图中对比了 baseline、插入通信和块级注意力三种路径。底部图例标明了输入处理、通信、矩阵乘法、量化、注意力计算、拼接和输出投影等阶段。
+图中对比了baseline、插入通信和块级注意力三种路径。底部图例标明了输入处理、通信、矩阵乘法、量化、注意力计算、拼接和输出投影等阶段。
 
-## 第一步：给 generate.py 增加 comm_type 参数
+## 第一步：给generate.py增加comm_type参数
 
-在 Wan 模型仓的 `generate.py` 中，找到 argparse 参数定义位置，增加：
+在Wan模型仓的`generate.py`中，找到argparse参数定义位置，增加：
 
 ```python
 parser.add_argument(
@@ -52,11 +52,11 @@ if args.comm_type != 0 and args.ulysses_size <= 1:
     raise ValueError("comm_type optimization requires ulysses_size > 1.")
 ```
 
-这样可以避免用户在单卡或未开启 Ulysses 时误开优化。
+这样可以避免用户在单卡或未开启Ulysses时误开优化。
 
-## 第二步：让 attention block 能读到 args
+## 第二步：让attention block能读到args
 
-在创建 Wan transformer 后，把 `args` 挂到每个 block 上。普通模型和 FSDP 包装模型要分别处理：
+在创建Wan transformer后，把`args`挂到每个block上。普通模型和FSDP包装模型要分别处理：
 
 ```python
 if args.dit_fsdp:
@@ -67,7 +67,7 @@ else:
         block.args = args
 ```
 
-如果 Wan2.2 使用 high-noise / low-noise 两个 transformer，需要两个模型都设置：
+如果Wan2.2使用high-noise/low-noise两个transformer，需要两个模型都设置：
 
 ```python
 for model in (transformer_high, transformer_low):
@@ -79,9 +79,9 @@ for model in (transformer_high, transformer_low):
             block.args = args
 ```
 
-## 第三步：在注意力层读取 comm_type
+## 第三步：在注意力层读取comm_type
 
-在 attention 类初始化时，从 block 传入的 `args` 读取通信模式：
+在attention类初始化时，从block传入的`args`读取通信模式：
 
 ```python
 self.comm_type = int(getattr(self.args, "comm_type", 0))
@@ -100,9 +100,9 @@ else:
     ...
 ```
 
-## 第四步：实现 comm_type=1 的 insertcomm
+## 第四步：实现comm_type=1的insertcomm
 
-`insertcomm` 的核心思想是先按 attention head 分块，避免一次性对完整 `Q`/`K`/`V` 做大规模 `AlltoAll`。
+`insertcomm`的核心思想是先按attention head分块，避免一次性对完整`Q`/`K`/`V`做大规模`AlltoAll`。
 
 关键代码形态如下：
 
@@ -133,11 +133,11 @@ for chunk_id in range(loop_time):
 output = torch.cat(output_chunks, dim=2)
 ```
 
-实际接入时，需要沿用原 attention 路径里的 ring、padding、RainFusion、FA 算子选择和量化分支。不要只复制上面的简化代码替换完整实现。
+实际接入时，需要沿用原attention路径里的ring、padding、RainFusion、FA算子选择和量化分支。不要只复制上面的简化代码替换完整实现。
 
-## 第五步：实现 comm_type=2 的 blockattn
+## 第五步：实现comm_type=2的blockattn
 
-`blockattn` 在 head 分块之后，再把本地 query sequence 固定切成 2 块。`K` 和 `V` 不切 sequence，两个 query block 都看完整 `K/V`。
+`blockattn`在head分块之后，再把本地query sequence固定切成2块。`K`和`V`不切sequence，两个query block都看完整`K/V`。
 
 关键代码形态如下：
 
@@ -154,11 +154,11 @@ for block_id in range(block_count):
 out = torch.cat(block_outputs, dim=1)
 ```
 
-这里的 `block_count` 固定为 2，不再暴露额外参数。这样用户只需要选择 `--comm_type 2`，不用再理解额外拆分粒度。
+这里的`block_count`固定为2，不再暴露额外参数。这样用户只需要选择`--comm_type 2`，不用再理解额外拆分粒度。
 
-## attnlayer.py 完整修改示例
+## attnlayer.py完整修改示例
 
-下面示例展示了在 `attnlayer.py` 中把 baseline、`insertcomm` 和 `blockattn` 三条路径放到同一个 attention 类里的完整组织方式。实际迁移时，类名、`all_to_all_4D` 的 import 路径以及 attention 前后的投影、RoPE、padding、ring、RainFusion、量化分支需要按目标 Wan 仓的真实代码保留和合并。
+下面示例展示了在`attnlayer.py`中把baseline、`insertcomm`和`blockattn`三条路径放到同一个attention类里的完整组织方式。实际迁移时，类名、`all_to_all_4D`的import路径以及attention前后的投影、RoPE、padding、ring、RainFusion、量化分支需要按目标Wan仓的真实代码保留和合并。
 
 ```python
 import torch
@@ -265,9 +265,9 @@ class FAPowerCapAttention:
         return output
 ```
 
-接入时不要新建一个和原模型无关的 attention 类。更稳妥的做法是在原 `attnlayer.py` 的 attention 类里增加 `_run_insertcomm`、`_run_blockattn` 和 `_split_qkv_by_head` 这类辅助函数，再把原 forward 中的并行 attention 分支改成 `comm_type` 分发。
+接入时不要新建一个和原模型无关的attention类。更稳妥的做法是在原`attnlayer.py`的attention类里增加`_run_insertcomm`、`_run_blockattn`和`_split_qkv_by_head`这类辅助函数，再把原forward中的并行attention分支改成`comm_type`分发。
 
-## 第六步：在脚本中传入 comm_type
+## 第六步：在脚本中传入comm_type
 
 脚本只保留一个变量：
 
@@ -284,7 +284,7 @@ case "${COMM_TYPE}" in
 esac
 ```
 
-运行 `generate.py` 时传入：
+运行`generate.py`时传入：
 
 ```bash
 torchrun --nproc_per_node=8 generate.py \
@@ -293,7 +293,7 @@ torchrun --nproc_per_node=8 generate.py \
   --comm_type "${COMM_TYPE}"
 ```
 
-脚本侧只需要保留 `COMM_TYPE` 这一个变量，并通过 `--comm_type` 传给 `generate.py`。
+脚本侧只需要保留`COMM_TYPE`这一个变量，并通过`--comm_type`传给`generate.py`。
 
 ## 运行示例
 
@@ -317,17 +317,17 @@ COMM_TYPE=2 bash infer_t2v.sh
 
 ## 验证与排查
 
-- 确认 `ulysses_size > 1`，否则 `comm_type=1/2` 不应启用。
-- 确认 attention head 数能被 `ulysses_size` 整除。
-- 确认 attention 层的 `self.comm_type` 来自 `args.comm_type`。
-- 确认命令行里出现 `--comm_type 0/1/2`。
-- 用相同 prompt、seed、分辨率和步数分别跑三种模式，对比输出视频是否正常。
-- 用耗时日志、MSPTI kernel 日志和 HCCL 日志观察 `AlltoAll` 与 FA 是否按预期被切分。
+- 确认`ulysses_size > 1`，否则`comm_type=1/2`不应启用。
+- 确认attention head数能被`ulysses_size`整除。
+- 确认attention层的`self.comm_type`来自`args.comm_type`。
+- 确认命令行里出现`--comm_type 0/1/2`。
+- 用相同prompt、seed、分辨率和步数分别跑三种模式，对比输出视频是否正常。
+- 用耗时日志、MSPTI kernel日志和HCCL日志观察`AlltoAll`与FA是否按预期被切分。
 
 ## 收益参考
 
-以下数据来自 Wan2.2 客户蒸馏 Lite 模型场景，该模型仅需 `4 step`。测试配置为 `W16A16F8`、无 CFG、无 VAE 并行、`SP4`，端到端时间包含完整推理链路。本表仅统计 baseline 可正常完成的有效场景。
+以下数据来自Wan2.2客户蒸馏Lite模型场景，该模型仅需`4 step`。测试配置为`W16A16F8`、无CFG、无VAE并行、`SP4`，端到端时间包含完整推理链路。本表仅统计baseline可正常完成的有效场景。
 
-| 分辨率与帧数 | Baseline 时间 (s) | InsertComm 时间 (s) | InsertComm 收益 | BlockAttn 时间 (s) | BlockAttn 收益 | 说明 |
+| 分辨率与帧数 | Baseline时间 (s) | InsertComm时间 (s) | InsertComm收益 | BlockAttn时间 (s) | BlockAttn收益 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 720p161 帧 | 108.35 | 90.36 | 16.60% | 90.34 | 16.62% | baseline 正常完成，收益按 `(baseline - optimized) / baseline` 计算。 |
+| 720p161帧 | 108.35 | 90.36 | 16.60% | 90.34 | 16.62% | baseline正常完成，收益按`(baseline - optimized) / baseline`计算。 |

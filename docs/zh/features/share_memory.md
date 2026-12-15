@@ -49,7 +49,7 @@ ZMQ 使用两个 TCP 端口。PUB 端口为 `base_port + device_id + 100`，REP 
 
 ### share_memory
 
-将模型迁移到共享 NPU 显存。
+将模型迁移到共享NPU显存。
 
 ```python
 share_memory(module, device=None, dtype=None)
@@ -83,4 +83,4 @@ model = ModelClass()  # 不加载权重
 model = share_memory(model, device="npu:0")  # 通过共享句柄构建 Tensor
 ```
 
-主实例将权重所在 NPU 物理地址通过 ZMQ 广播给从实例，从实例通过同一物理地址构建 Tensor，实现多进程共享同一片显存。
+主实例将权重所在NPU物理地址通过ZMQ广播给从实例，从实例通过同一物理地址构建Tensor，实现多进程共享同一片显存。

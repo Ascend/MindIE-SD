@@ -4,10 +4,10 @@
 
 >[!NOTE] 说明
 >
->- **A2**：Atlas 800I A2推理服务器，默认使用算力313T，内存64 GB。
->- **A3**：Atlas 800I A3超节点服务器，默认使用算力560T，内存64 GB。
+>- **A2**：Atlas 800I A2推理服务器，默认使用算力313 TFLOPS，内存64GB。
+>- **A3**：Atlas 800I A3超节点服务器，默认使用算力560 TFLOPS，内存64GB。
 >- **950**：Ascend 950PR&950DT系列产品。
->- **300I DUO**：Atlas 300I DUO推理卡，默认使用算力140T（FP16），内存48 GB。
+>- **300I Duo**：Atlas 300I Duo推理卡，默认使用算力140 TFLOPS（FP16），内存48GB。
 
 ## 模型支持情况
 
@@ -31,7 +31,7 @@
 | Qwen3-TTS | 语音合成 | A2/A3/950 | ✅️ | ✖️ | ✖️ |
 | CosyVoice3 | 语音合成 | A2/A3/950 | ✅️ | ✖️ | ✖️ |
 | Qwen3-ASR | 语音识别 | A2/A3/950 | ✖️ | ✅️ | ✖️ |
-| Cosmos3 | 世界模型/COT | A2/A3/950 | ✅️ | ✖️ | ✖️ |
+| Cosmos3 | 世界模型/CoT | A2/A3/950 | ✅️ | ✖️ | ✖️ |
 | Z-Image | 图像生成 | A2/A3 | ✖️ | ✖️ | ✅️ |
 | Z-Image Turbo | 图像生成 | A2/A3 | ✅️ | ✖️ | ✅️ |
 | FLUX.2-dev | 图像生成/编辑 | A2/A3 | ✖️ | ✖️ | ✅️ |
@@ -41,9 +41,9 @@
 >
 >vLLM Omni、vLLM-Ascend和魔乐社区各自维护其支持模型的具体特性，详见下文各社区章节。
 
-## vLLM Omni 特性&模型性能
+## vLLM Omni特性&模型性能
 
-| 模型 | 硬件 | 并行-Text Encoder | 并行-DiT | 并行-Vae | FA优化-量化 | FA优化-稀疏 | 线性层量化 | Cache | 融合算子 | Compile |
+| 模型 | 硬件 | 并行-Text Encoder | 并行-DiT | 并行-VAE | FA优化-量化 | FA优化-稀疏 | 线性层量化 | Cache | 融合算子 | Compile |
 | :--------- | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :-----: |
 | MiniMax H3 | A2/A3 | TP | USP | Tile | ✖️ | ✅️ | int8/int4 | ✅️ | ✅️ | ✖️ |
 | MiniMax H3 | 950 | TP | USP | Tile | fp8 | ✅️ | mxfp8/mxfp4 | ✅️ | ✅️ | ✖️ |
@@ -81,8 +81,8 @@
 >[!NOTE] 说明
 >
 >- 表中仅列出对应硬件上已验证的特性；未列出的硬件表示暂未适配或验证。
->- 列名前缀表示分组：“并行-”列为并行支持情况；“FA优化-”列为 FA 量化与稀疏注意力精度。
->- “Compile”列为 ACLGraph 加速支持情况。
+>- 列名前缀表示分组：“并行-”列为并行支持情况；“FA优化-”列为 FA量化与稀疏注意力精度。
+>- “Compile”列为ACLGraph加速支持情况。
 >- ✅️/✖️表示支持/不支持。
 
 ## 魔乐社区的特性叠加&模型性能
@@ -115,16 +115,16 @@
 
 | 模型 | 原支持社区 | 硬件 |
 | :--------- | :--------- | :--------- |
-| Stable Diffusion 1.5 | 魔乐社区 | A2/300I DUO |
-| Stable Diffusion 2.1 | 魔乐社区 | A2/300I DUO |
-| Stable Diffusion XL | 魔乐社区 | A2/A3/300I DUO |
+| Stable Diffusion 1.5 | 魔乐社区 | A2/300I Duo |
+| Stable Diffusion 2.1 | 魔乐社区 | A2/300I Duo |
+| Stable Diffusion XL | 魔乐社区 | A2/A3/300I Duo |
 | Stable Diffusion XL_inpainting | 魔乐社区 | A2/A3 |
 | Stable Diffusion XL_lighting | 魔乐社区 | A2/A3 |
 | Stable Diffusion XL_controlnet | 魔乐社区 | A2/A3 |
 | Stable Diffusion XL_prompt_weight | 魔乐社区 | A2/A3 |
-| Stable Diffusion 3 | 魔乐社区 | A2/300I DUO |
+| Stable Diffusion 3 | 魔乐社区 | A2/300I Duo |
 | Stable Video Diffusion | 魔乐社区 | A2 |
-| Stable Audio Open v1.0 | 魔乐社区 | A2/300I DUO |
+| Stable Audio Open v1.0 | 魔乐社区 | A2/300I Duo |
 | OpenSora v1.2 | 魔乐社区 | A2/A3 |
 | OpenSoraPlan v1.2 | 魔乐社区 | A2/A3 |
 | OpenSoraPlan v1.3 | 魔乐社区 | A2 |
