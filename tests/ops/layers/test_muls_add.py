@@ -187,3 +187,24 @@ class TestMulsAdd(unittest.TestCase):
 
         self.assertTrue(torch.equal(x, x_orig), "x modified across multiple calls")
         self.assertTrue(torch.equal(y, y_orig), "y modified across multiple calls")
+
+    def test_noncontiguous_mixed_stride_inputs(self):
+        x = torch.randn(1, 64, 128, dtype=torch.bfloat16, device="npu").transpose(1, 2)
+        y = torch.randn(1, 128, 64, dtype=torch.bfloat16, device="npu")
+        result = muls_add(x, y, 0.5)
+        expected = x * 0.5 + y
+        self.assertTrue(result.is_contiguous())
+        self.assertTrue(torch.allclose(result, expected, atol=1e-1))
+
+    def test_wide_last_dim_no_ub_overflow(self):
+        x = torch.randn(4, 65536, dtype=torch.bfloat16, device="npu")
+        y = torch.randn(4, 65536, dtype=torch.bfloat16, device="npu")
+        result = muls_add(x, y, 0.5)
+        expected = x * 0.5 + y
+        self.assertTrue(torch.allclose(result, expected, atol=1e-1))
+
+    def test_empty_tensor(self):
+        x = torch.empty((0, 64), dtype=torch.bfloat16, device="npu")
+        y = torch.empty((0, 64), dtype=torch.bfloat16, device="npu")
+        result = muls_add(x, y, 0.5)
+        self.assertEqual(result.shape, (0, 64))

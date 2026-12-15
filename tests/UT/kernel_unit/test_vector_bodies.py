@@ -24,6 +24,20 @@ def test_muls_add_body(monkeypatch, size, cores, scale):
         module._muls_add_triton(x, y[:-1], scale)
 
 
+def test_muls_add_noncontiguous_empty_and_wide(monkeypatch):
+    module = importlib.import_module("mindiesd.layers.muls_add")
+    install(monkeypatch, module)
+    a = torch.linspace(-2, 2, 128).reshape(1, 8, 16).transpose(1, 2)
+    b = torch.linspace(-1, 1, 128).reshape(1, 16, 8)
+    out = module._muls_add_triton(a, b, 0.5)
+    assert out.is_contiguous()
+    torch.testing.assert_close(out, a * 0.5 + b)
+
+    empty = torch.empty((0, 16), dtype=torch.bfloat16)
+    empty_out = module._muls_add_triton(empty, empty, 0.5)
+    assert empty_out.shape == (0, 16) and empty_out.dtype == torch.bfloat16
+
+
 @pytest.mark.parametrize("rows,width", [(1, 7), (4, 17), (7, 32)])
 def test_scale_shift_and_gathers(monkeypatch, rows, width):
     module = importlib.import_module("mindiesd.layers.scale_shift")
