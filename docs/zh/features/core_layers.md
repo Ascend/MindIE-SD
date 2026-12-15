@@ -137,19 +137,19 @@ attention_forward_varlen(
 |q| `torch.Tensor` | 是 | - | 查询张量，3D，布局为 `[T, N, D]`（T 为所有序列 token 总数） |
 |k| `torch.Tensor` | 是 | - | 键张量，3D，布局为 `[T, N, D]` |
 |v| `torch.Tensor` | 是 | - | 值张量，3D，布局为 `[T, N, D]` |
-|cu_seqlens_q| `torch.Tensor` | 是 | - | 查询序列的累积长度，1D 张量，形状为 `(batch_size + 1,)`，dtype 为 `torch.int32` |
-|cu_seqlens_k| `torch.Tensor` | 是 | - | 键序列的累积长度，1D 张量，形状为 `(batch_size + 1,)`，dtype 为 `torch.int32` |
-|max_seqlen_q| `int` | 否 | `None` | 预留参数 |
-|max_seqlen_k| `int` | 否 | `None` | 预留参数 |
+|cu_seqlens_q| `list[int]` | 是 | - | 查询序列的累积边界，长度为 `batch_size + 1`，首项为 0 |
+|cu_seqlens_k| `list[int]` | 是 | - | 键序列的累积边界，长度为 `batch_size + 1`，首项为 0 |
+|max_seqlen_q| `int` | 否 | `None` | 预留，必须为 `None` |
+|max_seqlen_k| `int` | 否 | `None` | 预留，必须为 `None` |
 |dropout_p| `float` | 否 | `0.0` | Dropout 概率，当前仅支持 `0.0` |
 |softmax_scale| `float` | 否 | `None` | 缩放因子，为 `None` 时自动取 `head_dim ** -0.5` |
 |causal| `bool` | 否 | `False` | 是否使用因果注意力掩码 |
-|window_size| `int` | 否 | `None` | 预留参数 |
-|softcap| `float` | 否 | `None` | 预留参数 |
-|alibi_slopes| `torch.Tensor` | 否 | `None` | 预留参数 |
-|deterministic| `bool` | 否 | `None` | 预留参数 |
-|return_attn_probs| `bool` | 否 | `None` | 预留参数 |
-|block_table| `torch.Tensor` | 否 | `None` | 预留参数 |
+|window_size| `int` | 否 | `None` | 预留，必须为 `None` |
+|softcap| `float` | 否 | `None` | 预留，必须为 `None` |
+|alibi_slopes| `torch.Tensor` | 否 | `None` | 预留，必须为 `None` |
+|deterministic| `bool` | 否 | `None` | 预留，必须为 `None` |
+|return_attn_probs| `bool` | 否 | `None` | 预留，必须为 `None` |
+|block_table| `torch.Tensor` | 否 | `None` | 预留，必须为 `None` |
 
 #### 返回值
 
@@ -164,15 +164,15 @@ from mindiesd import attention_forward_varlen
 q = torch.randn(8192, 24, 128, device="npu", dtype=torch.float16)
 k = torch.randn(8192, 24, 128, device="npu", dtype=torch.float16)
 v = torch.randn(8192, 24, 128, device="npu", dtype=torch.float16)
-cu_seqlens_q = torch.tensor([0, 2048, 4096, 6144, 8192], dtype=torch.int32, device="npu")
-cu_seqlens_k = torch.tensor([0, 2048, 4096, 6144, 8192], dtype=torch.int32, device="npu")
+cu_seqlens_q = [0, 2048, 4096, 6144, 8192]
+cu_seqlens_k = [0, 2048, 4096, 6144, 8192]
 
 out = attention_forward_varlen(q, k, v, cu_seqlens_q, cu_seqlens_k, causal=False)
 ```
 
 #### 迁移指南
 
-- 从 `flash_attn.flash_attn_varlen_func` 迁移时，接口参数基本一致，可直接替换调用。
+- 从 `flash_attn.flash_attn_varlen_func` 迁移时，累积长度张量需转为 Python 整数列表；包括 `max_seqlen_q`、`max_seqlen_k` 在内的预留参数须省略或传 `None`。
 
 ### sparse_attention
 
@@ -198,10 +198,19 @@ sparse_attention(
     block_size=128,
     latent_shape_q=None,
     latent_shape_k=None,
+    video_spans=None,
     keep_sink=True,
     keep_recent=True,
     cdf_threshold=1.0,
     sparsity=0.0,
+    precision="bf16",
+    mxfp4_dst_type_max=0.0,
+    mxfp4_scale_alg=None,
+    bsa_backend=None,
+    exec_kernel=None,
+    pre_rearranged=False,
+    image_spans=None,
+    image_sparsity=None,
     **kwargs
 ) -> torch.Tensor
 ```
@@ -215,15 +224,16 @@ sparse_attention(
 |v| `torch.Tensor` | 是 | - | 值张量，4D，布局由 `input_layout` 决定 |
 |attn_mask| `torch.Tensor` | 否 | `None` | 注意力掩码，预留参数 |
 |scale| `float` | 否 | `None` | 缩放因子，为 `None` 时自动取 `head_dim ** -0.5` |
-|is_causal| `bool` | 否 | `False` | 是否使用因果注意力掩码 |
+|is_causal| `bool` | 否 | `False` | 是否使用因果注意力掩码，仅在 `ada_bsa` 时生效 |
 |head_num| `int` | 否 | `1` | 注意力头数量 |
 |input_layout| `str` | 否 | `"BNSD"` | 张量布局，支持 `"BNSD"` 或 `"BSND"` |
 |inner_precise| `int` | 否 | `0` | 计算精度模式：`0` 为高精度，`1` 为高性能。在Ascend 950PR&950DT系列产品上，`sparse_type`="rf_v3"需要`4`（在入口强制执行）。 |
 |sparse_type| `str` | 否 | `None` | 稀疏类型，支持 `None`、`"rf_v2"`、`"rf_v3"`、`"ada_bsa"` |
-|txt_len| `int` | 否 | `0` | 文本序列长度，仅在 `sparse_type`=`"rf_v2"`或`"rf_v3"` 时生效 |
+|txt_len| `int` | 否 | `0` | `rf_v2` 或 `rf_v3` 的文本前缀长度。提供 `video_spans` 时必须为 `0` |
 |block_size| `int` | 否 | `128` | 块大小，当前仅支持 `128` |
-|latent_shape_q| `list` | 否 | `None` | 查询的潜空间形状 `[t, h, w]`，`t*h*w = qseqlen`，仅在 `sparse_type`=`"rf_v2"`或`"rf_v3"` 时生效 |
-|latent_shape_k| `list` | 否 | `None` | 键的潜空间形状 `[t, h, w]`，`t*h*w = kseqlen`，仅在 `sparse_type`=`"rf_v2"`或`"rf_v3"` 时生效 |
+|latent_shape_q| `list` | 条件必填 | `None` | 使用 `rf_v2` 或 `rf_v3` 且省略 `video_spans` 时必填。网格 `[t, h, w]` 的乘积为视频 token 数，不含文本前缀 |
+|latent_shape_k| `list` | 否 | `None` | 单视频布局的可选 Key 网格。原生 `rf_v2` 使用 `latent_shape_q` 处理 Q、K、V。`rf_v3` 中此参数默认取 `latent_shape_q` |
+|video_spans| `list` | 否 | `None` | `rf_v2` 或 `rf_v3` 的视频区间列表，每项为 `{"start": int, "latent_shape": [T, H, W]}`。提供此参数时，`latent_shape_q` 和 `latent_shape_k` 必须为 `None` |
 |keep_sink| `bool` | 否 | `True` | 是否保留 sink token，仅在 `sparse_type="ada_bsa"` 时生效 |
 |keep_recent| `bool` | 否 | `True` | 是否保留 recent token，仅在 `sparse_type="ada_bsa"` 时生效 |
 |cdf_threshold| `float` | 否 | `1.0` | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
@@ -583,7 +593,7 @@ forward(hidden_states, if_fused=True) -> torch.Tensor
 import torch
 from mindiesd import RMSNorm
 
-norm = RMSNorm(1024, eps=1e-6)
+norm = RMSNorm(1024, eps=1e-6).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 out = norm(x)
 ```
@@ -688,7 +698,7 @@ import torch
 import torch.nn as nn
 from mindiesd import fast_layernorm
 
-norm = nn.LayerNorm(1024, eps=1e-5)
+norm = nn.LayerNorm(1024, eps=1e-5).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 
 out = fast_layernorm(norm, x, impl_mode=0, fused=True)
@@ -734,7 +744,7 @@ import torch
 import torch.nn as nn
 from mindiesd import layernorm_scale_shift
 
-norm = nn.LayerNorm(1024, eps=1e-5)
+norm = nn.LayerNorm(1024, eps=1e-5).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 scale = torch.randn(2, 1024, device="npu", dtype=torch.float16)
 shift = torch.randn(2, 1024, device="npu", dtype=torch.float16)
@@ -813,7 +823,7 @@ transpose_dynamic_quant(
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
 | x | `torch.Tensor` | 是 | - | 输入张量，ND，`float16` 或 `bfloat16`，至少 2 维 |
-| smooth_scales | `torch.Tensor` | 否 | `None` | 平滑缩放系数，`None` 表示不使用；1-D 且长度等于量化轴长 `x.shape[axis]`，沿量化轴逐元素乘（对齐官方 `aclnnDynamicQuantV2` 的 `smoothScalesOptional` 约束），dtype 与 `x` 一致，且与 `x` 位于同一设备 |
+| smooth_scales | `torch.Tensor` / `None` | 是 | - | 平滑缩放系数，`None` 表示不使用；1-D 且长度等于量化轴长 `x.shape[axis]`，沿量化轴逐元素乘（对齐官方 `aclnnDynamicQuantV2` 的 `smoothScalesOptional` 约束），dtype 与 `x` 一致，且与 `x` 位于同一设备 |
 | axis | `int` | 是 | - | 量化轴（组内求 max 的轴），任意轴均支持（含负轴） |
 
 #### 返回值
@@ -848,29 +858,4 @@ y, scale = transpose_dynamic_quant(x, None, 1)
 
 ### Linear
 
-自定义线性层，与 PyTorch 的 `nn.Linear` 用法一致，但新增 `op_type` 参数用于选择底层算子实现。
-
-```python
-from mindiesd import Linear
-```
-
-#### 构造参数
-
-| 参数 | 类型 | 必选 | 默认值 | 说明 |
-|------|------|------|--------|------|
-|in_features| `int` | 是 | - | 输入特征维度 |
-|out_features| `int` | 是 | - | 输出特征维度 |
-|bias| `bool` | 否 | `True` | 是否使用偏置 |
-|device| `str` | 否 | `None` | 权重存储设备 |
-|dtype| `torch.dtype` | 否 | `None` | 权重数据类型 |
-|op_type| `str` | 否 | `"matmulv2"` | 算子类型，支持 `"matmulv2"`、`"batchmatmulv2"`、`"batchmatmulv3"` |
-
-#### forward
-
-```python
-forward(input) -> torch.Tensor
-```
-
-| 参数 | 类型 | 必选 | 说明 |
-|------|------|------|------|
-|input| `torch.Tensor` | 是 | 输入张量，最后一维须等于 `in_features` |
+当前版本的 `mindiesd` 未导出 `Linear`。普通线性层使用 `torch.nn.Linear`，它不接受 `op_type` 参数。

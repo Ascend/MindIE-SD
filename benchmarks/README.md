@@ -60,7 +60,7 @@ python benchmarks/scripts/mindie_bench.py report \
 - **MFU**（计算利用率）= 实测 TFLOPS / `peak_flops`；**MBU**（带宽利用率）= 实测带宽 / `peak_bw`
 - 展示为**百分比**（如 59.74%）；FA/BSA/MM 仅展示 MFU，GMM 同时展示 MFU+MBU
 - **峰值不内置**：`peak_flops` / `peak_bw` 必须由使用者通过 `--config` 输入（代码中无任何硬编码峰值）；`peak_bw` 缺失时 GMM 的 MBU 显示 n/a
-- **稀疏口径（EQBSA）**：FLOPs 按掩码**实际保留块**折算，而非按请求的 `sparsity`——掩码按块粒度取整且至少保留 1 块（kv_len=4096、sparsity=0.99 → 32 个 KV 块只留 1 块 = 3.125%，不是 1%），尾块只计真实长度。实际保留率记为 `actual_sparsity`，随 run 的 jsonl / baseline / `<op>.csv` 一起保存
+- **稀疏口径（EQBSA）**：FLOPs 按掩码**实际保留块**折算，而非按请求的 `sparsity`——掩码按块粒度取整且至少保留 1 块（kv_len=4096、sparsity=0.99 → 32 个 KV 块只留 1 块 = 3.125%，不是 1%），尾块只计真实长度。实际块稀疏率（1 − 保留块数 / 总块数）记为 `actual_sparsity`，随 run 的 jsonl / baseline / `<op>.csv` 一起保存
 
 ## 报告（HTML）
 
@@ -98,7 +98,7 @@ python benchmarks/scripts/mindie_bench.py run --op "{eqbsa: {}}" \
 python benchmarks/scripts/mindie_bench.py run --op "{mm: {}}" \
     --config "{seqlen: [4096, 65536], quant: [NO_QUANT, W8A8, W8A8_MXFP8, W4A4_MXFP4], timeout: 300, peak_flops: 377.78}"
 
-# 模型调优中对比不同 FA 实现（func），选性能最优
+# 记录 FA 函数标签（func 不改变执行路径）
 python benchmarks/scripts/mindie_bench.py run --op "{fa: {func: torch_npu.npu_fusion_attention}}" \
     --config "{seqlen: [4096, 8192], dtype: [bf16], timeout: 300, peak_flops: 377.78}"
 ```

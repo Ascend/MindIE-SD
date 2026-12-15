@@ -12,8 +12,8 @@ Each strategy can be used independently or combined. For specific support detail
 **Recommendations:**
 
 - **Tensor Parallelism (TP)**: Can effectively reduce memory usage, but has significant communication overhead. Not recommended as a first choice.
-- **Ulysses Sequence Parallel (USP)**: Low communication overhead. Recommended as a first choice. Constraint: USP parallelism degree must be divisible by FA's head num.
-- **Ring Sequence Parallel (RSP)**: Can be used together with Ulysses to complement the part where USP cannot be divided by head num.
+- **Ulysses Sequence Parallel (USP)**: Low communication overhead. Recommended as a first choice. Constraint: The attention head count must be divisible by the Ulysses group size.
+- **Ring Sequence Parallel (RSP)**: Combine Ring and Ulysses to increase the total sequence parallel degree while keeping the Ulysses group size a divisor of the attention head count.
 - **CFG Parallel**: Low communication overhead. Recommended when the model's CFG > 1.
 
 ## Tensor Parallel
@@ -49,7 +49,7 @@ There are two optimization methods:
 
 ### Code Example
 
-The following example demonstrates the basic usage of distributed initialization and tensor parallelism:
+The following example demonstrates the basic usage of distributed initialization and tensor parallelism. PyTorch stores `Linear.weight` as `[out_features, in_features]`, transposed relative to `W` above:
 
 ```python
 import os
@@ -58,32 +58,38 @@ import torch.distributed as dist
 import torch_npu
 
 # 1. Initialize distributed environment
-dist.init_process_group(backend="hccl")
 torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
+dist.init_process_group(backend="hccl")
 
 # 2. Define the original linear layer
 linear = torch.nn.Linear(4096, 4096).npu()
 x = torch.randn(1, 256, 4096, device="npu")
 
-# 3. Column-wise split: each rank holds half the columns of W
-#    Results are merged via all-reduce communication after forward pass
+# 3. Column-wise split: each rank holds a shard of the columns of W
+#    Results are concatenated after all-gather communication
 world_size = dist.get_world_size()
 rank = dist.get_rank()
 
 with torch.no_grad():
-    # Split weight: each rank holds W[:, h//world_size * rank : h//world_size * (rank+1)]
+    for tensor in (x, linear.weight, linear.bias):
+        dist.broadcast(tensor, src=0)
+    if linear.out_features % world_size:
+        raise ValueError("out_features must be divisible by WORLD_SIZE")
+    # Split output features of the PyTorch weight
     w_chunk = linear.weight.data.chunk(world_size, dim=0)[rank]
     # Local matrix multiplication
-    local_out = x @ w_chunk.T
-    # all-reduce to merge results from each rank
-    dist.all_reduce(local_out)
+    local_out = x @ w_chunk.T + linear.bias.chunk(world_size)[rank]
+    # all-gather and concatenate output-feature shards
+    output_list = [torch.empty_like(local_out) for _ in range(world_size)]
+    dist.all_gather(output_list, local_out)
+    full_out = torch.cat(output_list, dim=-1)
 
-print(f"Rank {rank} output shape: {local_out.shape}")
+print(f"Rank {rank} output shape: {full_out.shape}")
 ```
 
 ### Communication Method
 
-For column-wise splitting, each device independently computes local matrix multiplications and then merges results via all-reduce. For row-wise splitting, each device computes a shard of the complete result and concatenates the full output via all-gather. Communication volume is proportional to hidden_size. When inter-device bandwidth is sufficient, the proportion of communication overhead decreases as the model grows larger.
+For column-wise splitting of W above, each device computes an output-feature shard, concatenated via all-gather. For row-wise splitting, each device computes partial products, summed via all-reduce; the full bias is added once after the reduction. Communication volume is proportional to hidden_size. When inter-device bandwidth is sufficient, the proportion of communication overhead decreases as the model grows larger.
 
 ### Applicable Scenarios
 
@@ -99,7 +105,7 @@ Q is split across devices. During computation, after each device computes the cu
 
 ### Communication Method
 
-Uses P2P (point-to-point) communication. After device i completes the attention computation for the current step, it sends its KV to device i+1 while receiving new KV from device i-1. After N rounds of communication, all devices complete attention computation for all sequence positions. When computation time exceeds communication time (i.e., long sequences, large head_dim), communication overhead can be completely hidden by computation.
+Uses P2P (point-to-point) communication. After device i completes the attention computation for the current step, it sends its KV to device i+1 while receiving new KV from device i-1. After computing the local KV block and N−1 exchanges, all devices complete attention computation for all sequence positions. When computation time exceeds communication time (i.e., long sequences, large head_dim), communication overhead can be completely hidden by computation.
 
 ### Applicable Scenarios
 
@@ -107,39 +113,26 @@ Suitable for long-sequence scenarios where sequence length is much larger than h
 
 ### Usage Example
 
-```python
-import torch
-import torch.distributed as dist
+Pseudocode for equal-sized blocks and unmasked attention, using `[B,H,S,D]`. Softmax statistics are shared across all KV blocks:
 
-dist.init_process_group(backend="hccl")
-rank = dist.get_rank()
-world_size = dist.get_world_size()
+```text
+q: [B, H, S_local, D]
+k, v: [B, H, S_kv_local, D], initially the local rank's KV block
+m = -infinity                       # running maximum per query
+l = 0                               # running sum of exponentials per query
+a = 0                               # running weighted sum of V per query
 
-batch, seqlen, head, dim = 1, 4096, 8, 128
-seqlen_chunk = seqlen // world_size
+for step in range(group_size):
+    s = (q @ transpose_last_two_dims(k)) / sqrt(D)
+    m_new = maximum(m, max_over_kv_tokens(s))
+    p = exp(s - m_new)
+    l = exp(m - m_new) * l + sum_over_kv_tokens(p)
+    a = exp(m - m_new) * a + p @ v
+    m = m_new
+    if step + 1 < group_size:
+        k, v = exchange_with_ring_neighbors(k, v)
 
-# Each device holds its own Q/K/V shard
-q_chunk = torch.randn(batch, seqlen_chunk, head, dim).npu()
-k_chunk = torch.randn(batch, seqlen_chunk, head, dim).npu()
-v_chunk = torch.randn(batch, seqlen_chunk, head, dim).npu()
-
-def local_attn(q, k, v):
-    score = (q @ k.transpose(-2, -1)) / (dim ** 0.5)
-    return score.softmax(dim=-1) @ v
-
-# First round: compute own KV
-out = local_attn(q_chunk, k_chunk, v_chunk)
-
-# Subsequent rounds: ring transfer of KV
-for step in range(1, world_size):
-    send_rank = (rank + 1) % world_size
-    recv_rank = (rank - 1 + world_size) % world_size
-    k_recv = torch.empty_like(k_chunk)
-    v_recv = torch.empty_like(v_chunk)
-    dist.send_recv(k_chunk, k_recv, send=send_rank, recv=recv_rank)
-    dist.send_recv(v_chunk, v_recv, send=send_rank, recv=recv_rank)
-    k_chunk, v_chunk = k_recv, v_recv
-    out += local_attn(q_chunk, k_chunk, v_chunk)
+output = a / l
 ```
 
 ## Ulysses Sequence Parallel
@@ -192,7 +185,6 @@ CP combinations and `mix` / `mxfp8` cache policies are unchanged.
 
     batch, seqlen, hiddensize = 1, 4096, 512
     head = 8
-    x = torch.randn(batch, seqlen, hiddensize, dtype=torch.float16).npu()
 
     def init_distributed(
         world_size: int = -1,
@@ -201,17 +193,21 @@ CP combinations and `mix` / `mxfp8` cache policies are unchanged.
         local_rank: int = -1,
         backend: str = "hccl"
     ):
+        torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
         dist.init_process_group(
             backend=backend,
             init_method=distributed_init_method,
             world_size=world_size,
             rank=rank,
         )
-        torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
     # 1. Initialize distributed environment
     world_size = int(os.environ["WORLD_SIZE"])
-    rank = int(os.environ["LOCAL_RANK"])
+    rank = int(os.environ["RANK"])
     init_distributed(world_size, rank)
+    if seqlen % world_size or head % world_size:
+        raise ValueError("Sequence length and heads must be divisible by WORLD_SIZE")
+    x = torch.randn(batch, seqlen, hiddensize, dtype=torch.float16).npu()
+    dist.broadcast(x, src=0)
 
     # 2. Split the seqlen dimension by world_size
     x = torch.chunk(x, world_size, dim=1)[rank] # Sequence split
@@ -250,11 +246,11 @@ For a noisy image and text prompt, the model needs to perform inference twice, c
 
 ### Communication Method
 
-Positive and negative sample computations are completely independent; no intermediate communication is needed between devices. After computation, the two results are gathered via all-gather, or each device can directly use its own computation result. Communication volume is minimal, approximating zero-overhead parallelism.
+In the two-rank example below, rank 0 computes the unconditional prediction and rank 1 computes the conditional prediction. Once both predictions are ready, the ranks exchange them with `dist.all_gather` and each applies the CFG formula. Communication volume depends on the prediction tensor size.
 
 ### Applicable Scenarios
 
-Suitable for diffusion model inference scenarios using CFG (guidance_scale > 1), with at least 2 spare devices. The more devices, the closer the speedup approaches 2x. If devices are limited, prioritize allocating resources to TP or sequence parallelism.
+Suitable for diffusion model inference using CFG (guidance_scale > 1). The example uses two devices, one per branch. Its speedup depends on the branch times and the cost of exchanging predictions. If devices are limited, prioritize allocating resources to TP or sequence parallelism.
 
 ### Usage Example
 
@@ -262,11 +258,15 @@ Suitable for diffusion model inference scenarios using CFG (guidance_scale > 1),
 import os
 import torch
 import torch.distributed as dist
+import torch_npu
 
-dist.init_process_group(backend="hccl")
 torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
+dist.init_process_group(backend="hccl")
 
 rank = dist.get_rank()
+world_size = dist.get_world_size()
+if world_size != 2:
+    raise ValueError("This CFG example requires exactly two ranks")
 guidance_scale = 7.5
 
 # rank 0 computes negative samples (unconditioned), rank 1 computes positive samples (conditioned)

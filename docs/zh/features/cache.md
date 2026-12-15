@@ -145,7 +145,7 @@ apply(function: callable, *args, **kwargs) -> Any
       pipeline.transformer.cache = CacheAgent(config)
       ```
 
-  5. 在Transformer的forward方法中使用apply方法使能cache进行推理，其中apply方法第一个入参为block，其余参数与原始代码保持一致
+  5. 在Transformer的forward方法中使用apply方法使能cache进行推理，其中apply方法第一个入参为block，`hidden_states` 必须以关键字传入，存在 `encoder_hidden_states` 时也以关键字传入；DiT block 缓存将这两个张量按位置传给原 block
 
       ```python
       for index_block, block in enumerate(self.transformer_blocks):

@@ -15,7 +15,7 @@ A single accuracy run that does not pass `--data` draws 50% `U[-5,5]` and 50% no
 Small-shape pytest:
 
 ```bash
-pytest tests/ops/sparse_block_estimate/test_sparse_block_estimate_accuracy.py -s
+pytest tests/ops/sparse_block_estimate/test_sparse_block_estimate_accuracy.py -s --test-mode=NPU
 ```
 
 Large-shape accuracy:

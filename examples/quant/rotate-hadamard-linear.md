@@ -158,7 +158,8 @@ def unquant_apply_mlp(
     w2_scale: torch.Tensor | None = None,
     GWISE: torch.Tensor | None = None,
     dynamic_scale: torch.Tensor | None = None,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, None]:
+    w1qx, w1qx_scale = w1, w1_scale
     hqx, hqx_scale = torch_npu.npu_rotate_quant(hidden_states, GWISE.to(torch.bfloat16), alpha=None, dst_dtype =torch_npu.float4_e2m1fn_x2, axis = -1)  # 旋转输入 后 量化
 
     fp4_dtype = getattr(torch, "float4_e2m1fn_x2", None)

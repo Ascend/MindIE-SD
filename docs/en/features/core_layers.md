@@ -137,19 +137,19 @@ attention_forward_varlen(
 |q| `torch.Tensor` | Yes | - | Query tensor, 3D, layout `[T, N, D]` (T is the total number of tokens across all sequences) |
 |k| `torch.Tensor` | Yes | - | Key tensor, 3D, layout `[T, N, D]` |
 |v| `torch.Tensor` | Yes | - | Value tensor, 3D, layout `[T, N, D]` |
-|cu_seqlens_q| `torch.Tensor` | Yes | - | Cumulative lengths of query sequences, 1D tensor, shape `(batch_size + 1,)`, dtype `torch.int32` |
-|cu_seqlens_k| `torch.Tensor` | Yes | - | Cumulative lengths of key sequences, 1D tensor, shape `(batch_size + 1,)`, dtype `torch.int32` |
-|max_seqlen_q| `int` | No | `None` | Reserved parameter |
-|max_seqlen_k| `int` | No | `None` | Reserved parameter |
+|cu_seqlens_q| `list[int]` | Yes | - | Cumulative query boundaries, with length `batch_size + 1` and first entry 0 |
+|cu_seqlens_k| `list[int]` | Yes | - | Cumulative key boundaries, with length `batch_size + 1` and first entry 0 |
+|max_seqlen_q| `int` | No | `None` | Reserved, must be `None` |
+|max_seqlen_k| `int` | No | `None` | Reserved, must be `None` |
 |dropout_p| `float` | No | `0.0` | Dropout probability, currently only supports `0.0` |
 |softmax_scale| `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
 |causal| `bool` | No | `False` | Whether to use causal attention mask |
-|window_size| `int` | No | `None` | Reserved parameter |
-|softcap| `float` | No | `None` | Reserved parameter |
-|alibi_slopes| `torch.Tensor` | No | `None` | Reserved parameter |
-|deterministic| `bool` | No | `None` | Reserved parameter |
-|return_attn_probs| `bool` | No | `None` | Reserved parameter |
-|block_table| `torch.Tensor` | No | `None` | Reserved parameter |
+|window_size| `int` | No | `None` | Reserved, must be `None` |
+|softcap| `float` | No | `None` | Reserved, must be `None` |
+|alibi_slopes| `torch.Tensor` | No | `None` | Reserved, must be `None` |
+|deterministic| `bool` | No | `None` | Reserved, must be `None` |
+|return_attn_probs| `bool` | No | `None` | Reserved, must be `None` |
+|block_table| `torch.Tensor` | No | `None` | Reserved, must be `None` |
 
 #### Return Value
 
@@ -164,15 +164,15 @@ from mindiesd import attention_forward_varlen
 q = torch.randn(8192, 24, 128, device="npu", dtype=torch.float16)
 k = torch.randn(8192, 24, 128, device="npu", dtype=torch.float16)
 v = torch.randn(8192, 24, 128, device="npu", dtype=torch.float16)
-cu_seqlens_q = torch.tensor([0, 2048, 4096, 6144, 8192], dtype=torch.int32, device="npu")
-cu_seqlens_k = torch.tensor([0, 2048, 4096, 6144, 8192], dtype=torch.int32, device="npu")
+cu_seqlens_q = [0, 2048, 4096, 6144, 8192]
+cu_seqlens_k = [0, 2048, 4096, 6144, 8192]
 
 out = attention_forward_varlen(q, k, v, cu_seqlens_q, cu_seqlens_k, causal=False)
 ```
 
 #### Migration Guide
 
-- When migrating from `flash_attn.flash_attn_varlen_func`, the interface parameters are largely consistent and can be directly replaced.
+- When migrating from `flash_attn.flash_attn_varlen_func`, convert cumulative-length tensors to Python integer lists and omit the reserved arguments or pass `None`, including `max_seqlen_q` and `max_seqlen_k`.
 
 ### sparse_attention
 
@@ -198,11 +198,19 @@ sparse_attention(
     block_size=128,
     latent_shape_q=None,
     latent_shape_k=None,
+    video_spans=None,
     keep_sink=True,
     keep_recent=True,
     cdf_threshold=1.0,
     sparsity=0.0,
     precision="bf16",
+    mxfp4_dst_type_max=0.0,
+    mxfp4_scale_alg=None,
+    bsa_backend=None,
+    exec_kernel=None,
+    pre_rearranged=False,
+    image_spans=None,
+    image_sparsity=None,
     **kwargs
 ) -> torch.Tensor
 ```
@@ -216,20 +224,21 @@ sparse_attention(
 |v| `torch.Tensor` | Yes | - | Value tensor, 4D, layout determined by `input_layout` |
 |attn_mask| `torch.Tensor` | No | `None` | Attention mask, reserved parameter |
 |scale| `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
-|is_causal| `bool` | No | `False` | Whether to use causal attention mask |
+|is_causal| `bool` | No | `False` | Whether to use a causal attention mask; effective only for `ada_bsa` |
 |head_num| `int` | No | `1` | Number of attention heads |
 |input_layout| `str` | No | `"BNSD"` | Tensor layout, supports `"BNSD"` or `"BSND"` |
 |inner_precise| `int` | No | `0` | Computation precision mode, `0` for high precision, `1` for high performance. On 950PR&950DT products, `sparse_type="rf_v3"` requires `4` (enforced at the entry) |
 |sparse_type| `str` | No | `None` | Sparse type, supports `None`, `"rf_v2"`, `"rf_v3"`, `"ada_bsa"` |
-|txt_len| `int` | No | `0` | Text sequence length, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
+|txt_len| `int` | No | `0` | Text prefix length for `rf_v2` or `rf_v3`. Must be `0` when `video_spans` is provided |
 |block_size| `int` | No | `128` | Block size, currently only supports `128` |
-|latent_shape_q| `list` | No | `None` | Latent space shape of query `[t, h, w]`, `t*h*w = qseqlen`, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
-|latent_shape_k| `list` | No | `None` | Latent space shape of key `[t, h, w]`, `t*h*w = kseqlen`, effective when `sparse_type="rf_v2"` or `"rf_v3"` |
+|latent_shape_q| `list` | Conditional | `None` | Grid `[t, h, w]` required by `rf_v2` and `rf_v3` when `video_spans` is omitted. The product `t * h * w` counts video tokens only, excluding the text prefix |
+|latent_shape_k| `list` | No | `None` | Optional key grid for the single-video layout. Native `rf_v2` uses `latent_shape_q` for Q, K, and V. In `rf_v3`, this parameter defaults to `latent_shape_q` |
+|video_spans| `list` | No | `None` | List of video spans for `rf_v2` or `rf_v3`. Each entry is `{"start": int, "latent_shape": [T, H, W]}`. When provided, both `latent_shape_q` and `latent_shape_k` must be `None` |
 |keep_sink| `bool` | No | `True` | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
 |keep_recent| `bool` | No | `True` | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
 |cdf_threshold| `float` | No | `1.0` | CDF threshold, only effective when `sparse_type="ada_bsa"` |
 |sparsity| `float` | No | `0.0` | Sparsity ratio, range `[0, 1]`, `0` means no sparse algorithm is used |
-|precision| `str` | No | `"bf16"` | Kernel precision mode for `sparse_type="rf_v3"`: `"bf16"` (default) no quantization, pure BF16 sparse attention; `"mix"` EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8); `"fp8"` BSA FP8 path (Hadamard rotation + full FP8 block quantization) |
+|precision| `str` | No | `"bf16"` | Kernel precision mode for `sparse_type="rf_v3"`: `"bf16"` (default) no quantization, pure BF16 sparse attention; `"mix"` EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8); `"fp8"` BSA FP8 path (Hadamard rotation + full FP8 block quantization) Also supports `fp16`, `mxfp8`, and `mxfp4`; available combinations depend on the backend operator and hardware. |
 
 #### Return Value
 
@@ -520,7 +529,7 @@ split_qkv_norm_rope_concat(
 - `N in [1,128]`; `D in [96,256]` and divisible by 8; `R` is even and `R <= D`; `T=0` is valid.
 - All tensors must share a device; `qkv`, weights, cache, and `v_out` must be contiguous; positions must be contiguous int32. Only bf16/fp16 on Ascend NPU are supported.
 - Returns `(q_out, k_out, v_out)`, each `[T,N,D]`; the third value is `None` when `v_out=None`.
-- `validate_values=False` by default so only metadata is checked; set it to `True` for debugging or boundary checks to avoid full-tensor scans and host synchronization on hot paths.
+- `validate_values=False` by default so only metadata is checked; set it to `True` for debugging or boundary checks. Leave it disabled to avoid full-tensor scans and host synchronization on hot paths.
 - 950PR&950DT products reference stack: CANN 9.2.1, torch_npu 2.10.0.post7, triton-ascend 3.6.0.post2. A6 requires an available Ascend 960DT.
 
 ---
@@ -657,14 +666,14 @@ forward(hidden_states, if_fused=True) -> torch.Tensor
 import torch
 from mindiesd import RMSNorm
 
-norm = RMSNorm(1024, eps=1e-6)
+norm = RMSNorm(1024, eps=1e-6).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 out = norm(x)
 ```
 
 ### group_norm_silu
 
-Combines GroupNorm and SiLU into one TorchNPU fused operator call. It is intended for channel-first tensors such as NCHW.
+With `fused=True`, combines GroupNorm and SiLU into one TorchNPU fused operator call. It is intended for channel-first tensors such as NCHW.
 
 ```python
 from mindiesd import group_norm_silu
@@ -673,10 +682,10 @@ from mindiesd import group_norm_silu
 #### Function Signature
 
 ```python
-group_norm_silu(input, weight, bias, group, eps=1e-5) -> torch.Tensor
+group_norm_silu(input, weight, bias, group, eps=1e-5, fused=True) -> torch.Tensor
 ```
 
-`weight` and `bias` may be `None`. The input rank must be 2 to 8, and its channel dimension (dimension 1) must be divisible by `group`. Supported dtypes and devices depend on the installed TorchNPU/CANN versions. This API requires an NPU and has no CPU fallback.
+`weight` and `bias` may be `None`. The input rank must be 2 to 8, and its channel dimension (dimension 1) must be divisible by `group`. Supported dtypes and devices depend on the installed TorchNPU/CANN versions. The default `fused=True` requires an NPU; `fused=False` uses PyTorch GroupNorm followed by SiLU.
 
 #### Usage Example
 
@@ -792,7 +801,7 @@ import torch
 import torch.nn as nn
 from mindiesd import fast_layernorm
 
-norm = nn.LayerNorm(1024, eps=1e-5)
+norm = nn.LayerNorm(1024, eps=1e-5).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 
 out = fast_layernorm(norm, x, impl_mode=0, fused=True)
@@ -838,7 +847,7 @@ import torch
 import torch.nn as nn
 from mindiesd import layernorm_scale_shift
 
-norm = nn.LayerNorm(1024, eps=1e-5)
+norm = nn.LayerNorm(1024, eps=1e-5).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 scale = torch.randn(2, 1024, device="npu", dtype=torch.float16)
 shift = torch.randn(2, 1024, device="npu", dtype=torch.float16)
@@ -1071,7 +1080,7 @@ transpose_dynamic_quant(
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
 | `x` | `torch.Tensor` | Yes | - | Input tensor, ND, `float16` or `bfloat16`, at least 2 dims |
-| `smooth_scales` | `torch.Tensor` | No | `None` | Smoothing scales; `None` means unused. Must be 1-D with length equal to the quant axis length `x.shape[axis]`, multiplied element-wise along that axis (aligned with the official `aclnnDynamicQuantV2` `smoothScalesOptional` constraint); dtype must match `x` and must be on the same device as `x` |
+| `smooth_scales` | `torch.Tensor` / `None` | Yes | - | Smoothing scales; `None` means unused. Must be 1-D with length equal to the quant axis length `x.shape[axis]`, multiplied element-wise along that axis (aligned with the official `aclnnDynamicQuantV2` `smoothScalesOptional` constraint); dtype must match `x` and must be on the same device as `x` |
 | `axis` | `int` | Yes | - | Quantization axis (the reduction axis for max); any axis is supported (negative axes included) |
 
 #### Return Value
@@ -1106,29 +1115,4 @@ y, scale = transpose_dynamic_quant(x, None, 1)
 
 ### Linear
 
-Custom linear layer, usage is consistent with PyTorch's `nn.Linear`, but adds an `op_type` parameter for selecting the underlying operator implementation.
-
-```python
-from mindiesd import Linear
-```
-
-#### Constructor Parameters
-
-| Parameter | Type | Required | Default | Description |
-|------|------|------|--------|------|
-|in_features| `int` | Yes | - | Input feature dimension |
-|out_features| `int` | Yes | - | Output feature dimension |
-|bias| `bool` | No | `True` | Whether to use bias |
-|device| `str` | No | `None` | Weight storage device |
-|dtype| `torch.dtype` | No | `None` | Weight data type |
-|op_type| `str` | No | `"matmulv2"` | Operator type, supports `"matmulv2"`, `"batchmatmulv2"`, `"batchmatmulv3"` |
-
-#### forward
-
-```python
-forward(input) -> torch.Tensor
-```
-
-| Parameter | Type | Required | Description |
-|------|------|------|------|
-|input| `torch.Tensor` | Yes | Input tensor, the last dimension must equal `in_features` |
+This version of `mindiesd` does not export `Linear`. Use `torch.nn.Linear`, which has no `op_type` argument.

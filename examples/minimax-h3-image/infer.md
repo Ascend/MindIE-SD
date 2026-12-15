@@ -17,7 +17,7 @@ MiniMax-H3-Image 是 MiniMax-H3 家族的图像生成/编辑模型，于 2026 �
 
 MiniMax-H3-Image: [下载模型权重](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image)
 
-模型仓库**不包含文本编码器**。`model_index.json` 指向 MiniMax-H3 的 `text_encoder` 子目录：
+完整下载 MiniMax-H3-Image 会包含 `text_encoder/` 目录。`model_index.json` 中记录的编码器来源为 `MiniMaxAI/MiniMax-H3`，子目录为 `text_encoder`。
 
 ```bash
 export MODEL=/path/to/MiniMax-H3-Image
@@ -25,9 +25,6 @@ export MODEL=/path/to/MiniMax-H3-Image
 # ModelScope 下载
 modelscope download --model MiniMax/MiniMax-H3-Image \
   --local_dir "${MODEL}" --max-workers 8
-
-# 复用 MiniMax-H3 的文本编码器
-ln -sfn /path/to/MiniMax-H3/FL2VA/text_encoder "${MODEL}/text_encoder"
 ```
 
 下载完成后，权重目录结构应如下：
@@ -40,8 +37,10 @@ MiniMax-H3-Image/
 ├── processor/  tokenizer/          # Qwen3-VL tokenizer/processor
 ├── transformer/                    # DiT，12 分片，BF16，约 61.7 GiB
 ├── vae/                            # 图像 VAE，FP32，约 2.2 GiB
-└── text_encoder -> ...             # 复用的 Qwen3-VL（可选软链）
+└── text_encoder/                   # Qwen3-VL 文本编码器
 ```
+
+若下载时排除了 `text_encoder/`，可将 `${MODEL}/text_encoder` 链接到已有的同版本文本编码器目录。
 
 ### 部署环境
 
@@ -110,7 +109,7 @@ pip install mindiesd
 
 ## 启动服务
 
-本文中只列出 1 卡与 8 卡两种参考配置，若需 2、4 卡部署，按实际卡数调整 `--num-gpus`、`--usp` 与 `--text-encoder-tp-size` 即可。
+本文中只列出 1 卡与 8 卡两种参考配置，若需 2、4 卡部署，按实际卡数和并行方式调整 `--num-gpus`、`--usp`、`--tensor-parallel-size` 与 `--text-encoder-tp-size`，并按显存需求调整卸载配置。
 三种机型的请求方式完全一致，见[发送请求](#发送请求)。
 
 ### Atlas 800T A3 / Atlas 800I A2

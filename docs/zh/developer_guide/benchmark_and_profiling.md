@@ -7,6 +7,7 @@
 使用 `torch_npu.profiler` 采集 NPU 算子级性能数据：
 
 ```python
+import torch
 import torch_npu
 
 with torch_npu.profiler.profile(
@@ -14,9 +15,10 @@ with torch_npu.profiler.profile(
     with_stack=False,
     record_shapes=True,
     profile_memory=True,
+    on_trace_ready=torch_npu.profiler.tensorboard_trace_handler("./profiling"),
 ) as prof:
     model(input_data)
-    torch_npu.synchronize()
+    torch.npu.synchronize()
 
 prof.export_chrome_trace("trace_view.json")
 ```
@@ -29,8 +31,10 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 Warmup 配置要点：
 
-- Profiler 开启前先执行 **2 步** warmup（含 `torch_npu.synchronize()`），排除 JIT 编译开销
+- Profiler 开启前先执行 **2 步** warmup（含 `torch.npu.synchronize()`），排除 JIT 编译开销
 - Profiler 仅在 warmup 之后开启，采集 **5 步以上** timed steps
+
+Trace handler 在 `profiling/` 下按次建立采集子目录，分析文件位于该子目录的 `ASCEND_PROFILER_OUTPUT/`。
 
 采集输出文件：
 

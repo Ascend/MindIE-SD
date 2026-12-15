@@ -65,26 +65,26 @@ RainFusion2.0 是一种在线自适应的块稀疏注意力方案，通过以下
 
 稀疏注意力通过 `sparse_attention` 接口对外提供，完整参数说明请参见[核心加速API中的 sparse_attention 章节](core_layers.md#sparse_attention)。
 
-基本调用方式如下：
+本文两个图像示例均使用单帧 64 × 64 网格，共 4096 个 token。在原生 `rf_v2` 路径上，默认块大小为 128，首帧保护会保留每个注意力头的全部 32 × 32 个块对，即使设置 `sparsity=0.8` 或 `0.6` 也是如此。
 
 ```python
 from mindiesd import sparse_attention
 
-out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.8)
+out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.8, latent_shape_q=[1, 64, 64], latent_shape_k=[1, 64, 64])
 ```
 
 ### 常用参数速查
 
 | 参数 | 必选 | 说明 |
 |------|------|------|
-| sparse_type | 否 | 稀疏策略：`None`（全注意力）、`"rf_v2"`、`"ada_bsa"` |
+| sparse_type | 否 | 稀疏策略：`None`（全注意力）、`"rf_v2"`、`"rf_v3"`、`"ada_bsa"` |
 | sparsity | 否 | 稀疏率，取值范围 `[0, 1]`，`0` 表示不稀疏 |
 | video_spans | 否 | 视频区间列表，每项为 `{"start": int, "latent_shape": [T, H, W]}`，支持多个视频片段 |
 | image_spans | 否 | 参考图区间列表，每项为 `{"start": int, "latent_shape": [H, W]}`，需同时提供 `video_spans` 和 `image_sparsity` |
 | image_sparsity | 否 | 参考图独立稀疏率，范围 `[0, 1]`；`0` 表示保留全部参考图块，默认 `None` |
-| txt_len | 否 | 文本 Token 长度，仅在 `sparse_type="rf_v2"` 时生效 |
-| latent_shape_q | 否 | Query 潜空间形状 `[t, h, w]`，仅在 `sparse_type="rf_v2"` 时生效 |
-| latent_shape_k | 否 | Key 潜空间形状 `[t, h, w]`，仅在 `sparse_type="rf_v2"` 时生效 |
+| txt_len | 否 | 文本 Token 长度，仅用于 `rf_v2` 或 `rf_v3` 的单视频布局 |
+| latent_shape_q | 条件必填 | 潜空间网格 `[t, h, w]`。使用 `rf_v2` 或 `rf_v3` 且省略 `video_spans` 时必填。原生 `rf_v2` 使用该网格处理 Q、K、V |
+| latent_shape_k | 否 | 单视频布局的可选 Key 网格。即使传入此参数，原生 `rf_v2` 仍从 `latent_shape_q` 读取 Key 网格。在 `rf_v3` 中，此参数默认取 `latent_shape_q` |
 | keep_sink | 否 | 是否保留 Sink Token，仅在 `sparse_type="ada_bsa"` 时生效 |
 | keep_recent | 否 | 是否保留 Recent Token，仅在 `sparse_type="ada_bsa"` 时生效 |
 | cdf_threshold | 否 | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
@@ -101,7 +101,7 @@ q = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 k = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 v = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 
-out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.6)
+out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.6, latent_shape_q=[1, 64, 64], latent_shape_k=[1, 64, 64])
 ```
 
 视频模型：

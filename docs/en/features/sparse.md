@@ -63,26 +63,26 @@ Dynamically estimates the sparse block set through CDF thresholding, suitable fo
 
 Sparse attention is exposed through the `sparse_attention` API. For complete parameter descriptions, see the [sparse_attention section in Core Acceleration API](core_layers.md#sparse_attention).
 
-Basic usage:
+Both image examples use a single frame with 4,096 tokens in a 64 × 64 grid. On the native `rf_v2` path, first-frame protection keeps all 32 × 32 block pairs per head at the default block size of 128, even with `sparsity=0.8` or `0.6`.
 
 ```python
 from mindiesd import sparse_attention
 
-out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.8)
+out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.8, latent_shape_q=[1, 64, 64], latent_shape_k=[1, 64, 64])
 ```
 
 ### Quick Parameter Reference
 
 | Parameter | Required | Description |
 | ------ | ------ | ------ |
-| sparse_type | No | Sparse strategy: `None` (full attention), `"rf_v2"`, `"ada_bsa"` |
+| sparse_type | No | Sparse strategy: `None` (full attention), `"rf_v2"`, `"rf_v3"`, `"ada_bsa"` |
 | sparsity | No | Sparsity rate, range `[0, 1]`, `0` means no sparsification |
 | video_spans | No | Video span list; each entry is `{"start": int, "latent_shape": [T, H, W]}`. Supports multiple video clips |
 | image_spans | No | Reference-image span list; each entry is `{"start": int, "latent_shape": [H, W]}`. Requires both `video_spans` and `image_sparsity` |
 | image_sparsity | No | Independent reference-image sparsity in `[0, 1]`; `0` keeps all reference-image blocks. Defaults to `None` |
-| txt_len | No | Text token length, only effective when `sparse_type="rf_v2"` |
-| latent_shape_q | No | Query latent space shape `[t, h, w]`, only effective when `sparse_type="rf_v2"` |
-| latent_shape_k | No | Key latent space shape `[t, h, w]`, only effective when `sparse_type="rf_v2"` |
+| txt_len | No | Text token length, used in the single-video layout with `rf_v2` or `rf_v3` |
+| latent_shape_q | Conditional | Latent grid `[t, h, w]` required by `rf_v2` and `rf_v3` when `video_spans` is omitted. Native `rf_v2` uses this grid for Q, K, and V |
+| latent_shape_k | No | Optional key grid for the single-video layout. Native `rf_v2` derives the key grid from `latent_shape_q` even when this argument is supplied. In `rf_v3`, it defaults to `latent_shape_q` |
 | keep_sink | No | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
 | keep_recent | No | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
 | cdf_threshold | No | CDF threshold, only effective when `sparse_type="ada_bsa"` |
@@ -99,7 +99,7 @@ q = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 k = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 v = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 
-out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.6)
+out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.6, latent_shape_q=[1, 64, 64], latent_shape_k=[1, 64, 64])
 ```
 
 Video model:

@@ -5,6 +5,7 @@
 Use `torch_npu.profiler` to collect NPU operator-level performance data:
 
 ```python
+import torch
 import torch_npu
 
 with torch_npu.profiler.profile(
@@ -12,9 +13,10 @@ with torch_npu.profiler.profile(
     with_stack=False,
     record_shapes=True,
     profile_memory=True,
+    on_trace_ready=torch_npu.profiler.tensorboard_trace_handler("./profiling"),
 ) as prof:
     model(input_data)
-    torch_npu.synchronize()
+    torch.npu.synchronize()
 
 prof.export_chrome_trace("trace_view.json")
 ```
@@ -29,6 +31,8 @@ Warmup configuration notes:
 
 - Execute **2 steps** of warmup (including `torch.npu.synchronize()`) before enabling the profiler to exclude JIT compilation overhead
 - Only enable the profiler after warmup, collecting **5 or more** timed steps
+
+The trace handler writes analysis files in the per-capture subdirectory under `profiling/`, in `ASCEND_PROFILER_OUTPUT/`.
 
 Collected output files:
 

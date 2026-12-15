@@ -34,12 +34,12 @@
 
    | 参数 | 默认值 | 说明 |
    |------|--------|------|
-   | world_size | 必填 | EP 数 |
-   | expert_num | 必填 | 全局专家数量 |
-   | block_num | 必填 | MoE 层数 |
-   | max_move | — | EX 模式下最大移动专家数量 |
-   | redundant | — | 冗余专家数 |
-   | mode | 必填 | A2A / AG / EX |
+   | world_size | `8` | EP 数 |
+   | expert_num | `32` | 全局专家数量 |
+   | block_num | `30` | MoE 层数 |
+   | max_move | `5` | EX 模式下最大移动专家数量 |
+   | redundant | `0` | 冗余专家数 |
+   | mode | `"A2A"` | A2A / AG / EX |
    | `--host` | `localhost` | EPLB 调度器的监听地址。多机部署时配置为 worker 可访问的本机地址。 |
    | `--port` | `50001` | EPLB 调度器监听的 TCP 端口。 |
    | auth_key | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥 |
@@ -118,7 +118,7 @@ from mindiesd.eplb.collector import ExpertLoadCollector
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-|expert_num| `int` | 是 | - | 全局专家数 |
+|routed_expert_num| `int` | 是 | - | 全局专家数 |
 |lb_interval| `int` | 否 | `1` | EPLB 间隔步数 |
 
 #### DynamicDispatcher
@@ -129,10 +129,10 @@ from mindiesd.eplb.dispatcher import DynamicDispatcher
 
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
-|expert_num| `int` | 是 | - | 全局专家数 |
+|routed_expert_num| `int` | 是 | - | 全局专家数 |
 |weight1| `Tensor` | 是 | - | UP 权重 |
 |weight2| `Tensor` | 是 | - | DOWN 权重 |
-|rank_in_group| `int` | 是 | - | EP 通信组内编号 |
+|ep_rank| `int` | 是 | - | EP 通信组内编号 |
 |ep_size| `int` | 是 | - | EP 数 |
 
 #### construct_expert_info_transfer_pool

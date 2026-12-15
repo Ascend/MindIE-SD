@@ -11,11 +11,11 @@ Tests are strictly split by whether they need a device, and live in two director
 | CPU-compatible tests (UT) | Configuration parsing, utility functions, quantization parameter validation, compilation logic, etc. | No | `tests/UT/` |
 | NPU-dependent tests (operator cases) | Custom operator accuracy, Flash Attention, model tensor operations, etc. | Yes | `tests/ops/` |
 
-`tests/conftest.py` enforces this boundary: cases under `tests/UT/` must not touch the NPU, and cases under `tests/ops/` are skipped when no NPU is present. Only cases that genuinely need the device belong in `tests/ops/`; everything else goes to `tests/UT/` and is executed by CI when a pull request is submitted.
+Direct pytest invocations default to CPU mode, which enables the NPU mock and excludes `tests/ops/`. NPU mode checks for a working device before test collection and reports an error if no device is available. Place tests that require a real device under `tests/ops/` and CPU-compatible tests under `tests/UT/`. CI runs the CPU-compatible tests when a pull request is submitted.
 
 ## Unified Test Entry Point
 
-Every test run enters through the single script `tests/scripts/run_suites.py`; only the command line differs. The script launches pytest in separate subprocesses per mode (`CPU` / `NPU`) and then merges the coverage results.
+Use `tests/scripts/run_suites.py` to run the test suites. It launches pytest in separate subprocesses for CPU and NPU modes and merges their coverage results. When invoking pytest directly for operator tests, pass `--test-mode=NPU` from the repository root.
 
 ```bash
 python -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
@@ -67,7 +67,7 @@ Artifacts go to the directory named by `MINDIE_TEST_RESULTS`, or to `mindiesd-te
 - `combined.coverage`, `coverage.json`: merged coverage data
 - `file-coverage.json`: per-file coverage results
 
-On a full CPU run (no explicit test selection), `tests/scripts/check_file_coverage.py` verifies that every Python file under `mindiesd/` reaches at least 80% branch coverage and returns a non-zero exit code otherwise.
+On a full CPU run (no explicit test selection), `tests/scripts/check_file_coverage.py` verifies that every Python source file under `mindiesd/` (excluding generated `mindiesd/ops/`) reaches at least 80% combined statement and branch coverage and returns a non-zero exit code otherwise.
 
 ### CI-Only Entry Point
 

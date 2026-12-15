@@ -41,7 +41,7 @@ CPU reference 模拟 FP16 分数、概率 E2M1 量化与 E8M0 scale；硬件指�
 
 ```bash
 unset ASCEND_RT_VISIBLE_DEVICES
-python3 -m pytest -s tests/ops/quant_flash_attn/test_qfa_accuracy.py
+python3 -m pytest -s tests/ops/quant_flash_attn/test_qfa_accuracy.py --test-mode=NPU
 ```
 
 只运行物理长度按 512 对齐的 BSND 回归，可在上述 pytest 命令后加 `-k "pad512 and BSND"`；非 512 对齐物理长度的场景可用 `-k "native"` 选择。所有场景的长度传参标识均为 `used`。

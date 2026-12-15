@@ -86,10 +86,10 @@ from mindiesd import quantize
 | Parameter | Type | Required | Default | Description |
 | ------ | ------ | ------ | -------- | ------ |
 |model| `nn.Module` | Yes | - | Initialized floating-point model |
-|quant_des_path| `str` | No | `None` | Path to the quantization descriptor JSON. When it is not passed as a positional argument, `QuantConfig.quant_des_path` must be set. |
+|quant_des_path| `str` | No | `None` | Path to the quantization descriptor JSON. In offline mode, when it is not passed as a positional argument, `QuantConfig.quant_des_path` must be set. |
 |quant_config| `QuantConfig` | No | `None` | Unified quantization config that carries `quant_des_path`, `dtype`, `use_nz`, the timestep policy, and `mxfp4_scale_alg`. |
 
-`quantize` first parses the quantization descriptor JSON into a `QuantConfig` and then merges it with the user-provided `quant_config`. When the same field appears in both, the user-provided config takes precedence. The legacy `timestep_config`, `timestep_policy`, `dtype`, and `use_nz` arguments are still accepted and are folded into `QuantConfig` internally. The quantization descriptor path can be passed as the second positional argument of `quantize` or set through `QuantConfig(quant_des_path=...)`.
+In offline mode, `quantize` first parses the quantization descriptor JSON into a `QuantConfig` and then merges it with the user-provided `quant_config`. When the same field appears in both, the user-provided config takes precedence. The legacy `timestep_config`, `timestep_policy`, `dtype`, and `use_nz` arguments are still accepted and are folded into `QuantConfig` internally. The quantization descriptor path can be passed as the second positional argument of `quantize` or set through `QuantConfig(quant_des_path=...)`.
 
 #### Usage Examples
 
@@ -157,7 +157,7 @@ On the model side, call `TimestepManager.set_timestep_idx(i)` before each denois
 - Quantized weights are identical to those of `W4A4_MXFP4_DYNAMIC` and can be reused directly; when the descriptor `model_quant_type` is `W4A4_MXFP4_FOUROVERSIX`, the weight file follows the naming rule as `quant_model_weight_w4a4_mxfp4_fouroversix_{rank}.safetensors`.
 - The operator requires bf16 input and a 32-aligned activation tail axis (`in_features`), and is supported on 950PR&950DT products; misaligned layers fail fast at construction time.
 - `mxfp4_scale_alg` / `mxfp4_dst_type_max` only affect weight quantization; activations always use the fixed 4/6 adaptive combination.
-- The online path is also supported: `OnlineQuantConfig(quant_type=W4A4_MXFP4_FOUROVERSIX_DYNAMIC)`.
+- The online path is also supported: `OnlineQuantConfig(quant_type="W4A4_MXFP4_FOUROVERSIX")`.
 
 #### Quantized Weight File Naming
 
@@ -231,7 +231,7 @@ Validate FP8 first. Consider MXFP4 and sensitive-timestep fallback only when the
 
 ### API Reference
 
-FA quantization is triggered uniformly through the `quantize` API; no separate FA quantization API call is needed.
+The `quantize` API attaches a quantization submodule as `fa_quant` to matching Attention layers. The model adapter must explicitly call it from the attention forward path.
 
 ```python
 from mindiesd import quantize
@@ -252,7 +252,7 @@ model = quantize(model, "path/to/exported/quantization/config")
 model.to("npu")
 ```
 
-`quantize` internally traverses model layers, automatically calling `add_fa_quant` on matching Attention layers, injecting `FP8RotateQuantFA` modules, and replacing the forward computation with the rotate -> block quantize -> FP8 Attention flow. The default mode is `FP8FAMode.HIGH_PRECISION`. To use C8V16 with a 512-token V tile:
+`quantize` internally traverses model layers, automatically calling `add_fa_quant` on matching Attention layers, attaching the corresponding quantization submodule; it does not replace the Attention layer’s forward method. The default mode is `FP8FAMode.HIGH_PRECISION`. To use C8V16 with a 512-token V tile:
 
 ```python
 from mindiesd import FP8FAMode, QuantConfig, quantize
@@ -264,7 +264,7 @@ model = quantize(
 )
 ```
 
-FA quantization layers are implemented through the `FP8RotateQuantFA` module. See the rotate -> block quantize -> FP8 Attention flow description in this section. `C8V16_TILING512` requires the FIA C8V16 + V512 path (`inner_precise=4`, `value_quant_mode=12`).
+FP8 FA quantization is implemented through the `FP8RotateQuantFA` module. See the rotate -> block quantize -> FP8 Attention flow description in this section. `C8V16_TILING512` requires the FIA C8V16 + V512 path (`inner_precise=4`, `value_quant_mode=12`).
 
 MXFP4 FA usage example:
 
@@ -288,7 +288,7 @@ for i, timestep in enumerate(timesteps):
     noise_pred = model(latents, timestep, encoder_hidden_states)
 ```
 
-FA has no offline weight constraint, so any algorithm can be selected at different timesteps; Linear/MM can only switch activation precision under the same MXFP4 weights.
+The MXFP4 FA submodule supports FLOAT, FP8 and MXFP4 timestep paths; Linear/MM can only switch activation precision under the same MXFP4 weights.
 
 `mxfp4_scale_alg` in `QuantConfig` is passed through to the dynamic MX quantization path to align with the C7 inference parameters of CANN `aclnnDynamicQuantV2`; when it is not set, the legacy interface default is preserved. For the related API, see the CANN [`aclnnDynamicQuantV2` documentation](https://gitcode.com/cann/ops-nn/blob/master/quant/dynamic_quant_v2/docs/aclnnDynamicQuantV2.md). For how the model side sets the timestep, see the [Wan2.2 text-to-video inference loop](https://modelers.cn/models/MindIE/Wan2.2/blob/main/wan/text2video.py).
 

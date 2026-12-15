@@ -61,7 +61,7 @@ CompilationConfig.fusion_patterns.enable_mul_add = False       # 关闭 Mul+Add 
 from mindiesd.compilation import MindieSDBackend
 ```
 
-作为 `torch.compile` 的 `backend` 参数传入，自动启用 Pattern 融合和 ACLGraph 加速。
+将其作为 `torch.compile` 的后端。默认编译流程包含 Pattern 融合，不进行图捕获。启用 ACLGraph 时请按后端选择表设置模式。
 
 #### CompilationConfig
 
@@ -88,7 +88,7 @@ Pattern 融合的开关通过 `fusion_patterns` 控制：
 
 | 取值 | 说明 |
 |------|------|
-|"default"| 仅 Pattern 融合（AOT Autograd），不做图捕获 |
+|"default"| 执行包含 Pattern 融合的 AOT Autograd 编译流程，不进行图捕获 |
 |"aclgraph_only"| 仅 ACLGraph 捕获；`aclgraph_enable_patterns=True` 时先施加轻量算子展开与 Pattern 融合 |
 |"aclgraph_with_compile"| 先完整编译（Pattern 融合 + AOT Autograd），再捕获为 ACLGraph |
 |"npugraph_ex"| 走 torch_npu 的 `npugraph_ex.compile_fx` 入口 |

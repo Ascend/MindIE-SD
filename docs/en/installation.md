@@ -70,7 +70,7 @@ Follow these steps to install MindIE SD from source:
    pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
    ```
 
-   Note: Some operators of MindIE SD depend on triton-ascend==3.2.1, which is currently only available at <https://triton-ascend.osinfra.cn/pypi/simple>.
+   Note: Some operators of MindIE SD depend on triton-ascend==3.2.2.post2, which is currently only available at <https://triton-ascend.osinfra.cn/pypi/simple>.
 
 3. Build and install:
 

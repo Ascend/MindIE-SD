@@ -34,12 +34,12 @@ This solution dynamically adjusts expert weights on Ranks based on load informat
 
    | Parameter | Default | Description |
    |------|--------|------|
-   | world_size | Required | Number of EPs |
-   | expert_num | Required | Number of global experts |
-   | block_num | Required | Number of MoE layers |
-   | max_move | — | Maximum number of experts to move in EX mode |
-   | redundant | — | Number of redundant experts |
-   | mode | Required | A2A / AG / EX |
+   | world_size | `8` | Number of EPs |
+   | expert_num | `32` | Number of global experts |
+   | block_num | `30` | Number of MoE layers |
+   | max_move | `5` | Maximum number of experts to move in EX mode |
+   | redundant | `0` | Number of redundant experts |
+   | mode | `"A2A"` | A2A / AG / EX |
    | `--host` | `localhost` | EPLB scheduler listening address. In a multi-host deployment, use a local address reachable by workers. |
    | `--port` | `50001` | TCP port on which the EPLB scheduler listens. |
    | auth_key | Auto-generated random key | Uses `--auth_key`, then `EPLB_AUTH_KEY`, and generates a random key if neither is provided |
@@ -118,7 +118,7 @@ from mindiesd.eplb.collector import ExpertLoadCollector
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-|expert_num| `int` | Yes | - | Number of global experts |
+|routed_expert_num| `int` | Yes | - | Number of global experts |
 |lb_interval| `int` | No | `1` | EPLB interval steps |
 
 #### DynamicDispatcher
@@ -129,10 +129,10 @@ from mindiesd.eplb.dispatcher import DynamicDispatcher
 
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
-|expert_num| `int` | Yes | - | Number of global experts |
+|routed_expert_num| `int` | Yes | - | Number of global experts |
 |weight1| `Tensor` | Yes | - | UP weight |
 |weight2| `Tensor` | Yes | - | DOWN weight |
-|rank_in_group| `int` | Yes | - | Rank number within the EP communication group |
+|ep_rank| `int` | Yes | - | Rank number within the EP communication group |
 |ep_size| `int` | Yes | - | Number of EPs |
 
 #### construct_expert_info_transfer_pool

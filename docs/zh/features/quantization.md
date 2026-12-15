@@ -86,10 +86,10 @@ from mindiesd import quantize
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
 |model| `nn.Module` | 是 | - | 已初始化的浮点模型 |
-|quant_des_path| `str` | 否 | `None` | 量化描述符 JSON 路径；未作为位置参数传入时，需要配置 `QuantConfig.quant_des_path` |
+|quant_des_path| `str` | 否 | `None` | 量化描述符 JSON 路径；离线模式下未作为位置参数传入时，需要配置 `QuantConfig.quant_des_path` |
 |quant_config| `QuantConfig` | 否 | `None` | 统一量化配置，可承载 `quant_des_path`、`dtype`、`use_nz`、时间步策略和 `mxfp4_scale_alg` |
 
-`quantize` 会先解析量化描述符 JSON 为 `QuantConfig`，再与用户传入的 `quant_config` 合并；同一字段同时存在时，以用户传入的配置为准。旧接口中的 `timestep_config`、`timestep_policy`、`dtype`、`use_nz` 仍可继续传入，内部会自动收口到 `QuantConfig`。量化描述符路径既可以继续作为 `quantize` 的第二个参数传入，也可以写入 `QuantConfig(quant_des_path=...)`。
+离线模式下，`quantize` 会先解析量化描述符 JSON 为 `QuantConfig`，再与用户传入的 `quant_config` 合并；同一字段同时存在时，以用户传入的配置为准。旧接口中的 `timestep_config`、`timestep_policy`、`dtype`、`use_nz` 仍可继续传入，内部会自动收口到 `QuantConfig`。量化描述符路径既可以继续作为 `quantize` 的第二个参数传入，也可以写入 `QuantConfig(quant_des_path=...)`。
 
 #### 使用示例
 
@@ -157,7 +157,7 @@ for i, timestep in enumerate(timesteps):
 - 权重量化产物与 `W4A4_MXFP4_DYNAMIC` 完全一致，可直接复用其离线权重；描述符 `model_quant_type` 写 `W4A4_MXFP4_FOUROVERSIX` 时，按命名规则权重文件为 `quant_model_weight_w4a4_mxfp4_fouroversix_{rank}.safetensors`。
 - 算子要求 bf16 输入且激活尾轴（`in_features`）32 对齐，仅Ascend 950PR&950DT系列产品支持；不满足对齐要求时层构造期即报错。
 - `mxfp4_scale_alg` / `mxfp4_dst_type_max` 仅作用于权重量化；激活固定为 4/6 自适应组合。
-- 在线量化路径同样支持：`OnlineQuantConfig(quant_type=W4A4_MXFP4_FOUROVERSIX_DYNAMIC)`。
+- 在线量化路径同样支持：`OnlineQuantConfig(quant_type="W4A4_MXFP4_FOUROVERSIX")`。
 
 #### 量化权重文件命名
 
@@ -229,7 +229,7 @@ FA（Flash Attention）量化针对注意力计算中的 Q/K/V 激活值进行�
 
 ### 接口说明
 
-FA 量化通过 `quantize` 接口统一触发，无需单独调用 FA 量化接口。
+`quantize` 为匹配的 Attention 层挂接 `fa_quant` 量化子模块，模型适配代码须在注意力前向路径中显式调用该子模块。
 
 ```python
 from mindiesd import quantize
@@ -250,7 +250,7 @@ model = quantize(model, "导出的量化配置文件路径")
 model.to("npu")
 ```
 
-`quantize` 内部遍历模型各层，对匹配的 Attention 层自动调用 `add_fa_quant`，注入 `FP8RotateQuantFA` 模块，替换前向计算为旋转→块量化→FP8 Attention 的流程。默认使用 `FP8FAMode.HIGH_PRECISION`。切换到 C8V16 且 V 按 512 token 分块时：
+`quantize` 内部遍历模型各层，对匹配的 Attention 层自动调用 `add_fa_quant`，挂接对应的量化子模块，但不会替换 Attention 层的 forward 方法。默认使用 `FP8FAMode.HIGH_PRECISION`。切换到 C8V16 且 V 按 512 token 分块时：
 
 ```python
 from mindiesd import FP8FAMode, QuantConfig, quantize
@@ -262,7 +262,7 @@ model = quantize(
 )
 ```
 
-FA 量化层通过 `FP8RotateQuantFA` 模块实现，见本节的旋转→块量化→FP8 Attention 流程说明。`C8V16_TILING512` 依赖 FIA 的 C8V16 + V512 路径（`inner_precise=4`、`value_quant_mode=12`）。
+FP8 FA 量化通过 `FP8RotateQuantFA` 模块实现，见本节的旋转→块量化→FP8 Attention 流程说明。`C8V16_TILING512` 依赖 FIA 的 C8V16 + V512 路径（`inner_precise=4`、`value_quant_mode=12`）。
 
 MXFP4 FA 使用示例：
 
@@ -286,7 +286,7 @@ for i, timestep in enumerate(timesteps):
     noise_pred = model(latents, timestep, encoder_hidden_states)
 ```
 
-FA 没有离线权重约束，因此可以在不同时间步选择任意算法；Linear/MM 则只能在同一 MXFP4 权重下切换激活精度。
+MXFP4 FA 子模块支持 FLOAT、FP8 和 MXFP4 时间步路径；Linear/MM 则只能在同一 MXFP4 权重下切换激活精度。
 
 `QuantConfig` 中的 `mxfp4_scale_alg` 会透传到动态 MX 量化路径，用于对齐 CANN `aclnnDynamicQuantV2` 的 C7 推理参数；未设置时保持旧接口默认行为。相关接口说明可参考 CANN `aclnnDynamicQuantV2` 文档：<https://gitcode.com/cann/ops-nn/blob/master/quant/dynamic_quant_v2/docs/aclnnDynamicQuantV2.md>。模型侧 timestep 设置方式可参考 Wan2.2 文本生成视频推理循环：<https://modelers.cn/models/MindIE/Wan2.2/blob/main/wan/text2video.py>。
 

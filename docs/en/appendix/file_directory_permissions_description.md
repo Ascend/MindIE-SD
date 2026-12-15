@@ -1,9 +1,11 @@
 # File and Directory Permission Requirements
 
-MindIE SD API performs permission security validation on passed files and directories. Config files and model weight files must not exceed 640, model weight directories must not exceed 750, and all permissions must be consistent with the executing user's required group and permissions.
+MindIE SD API performs permission security validation on passed files and directories. Each permission class must be a subset of the bits allowed by 640 for config and model weight files, or 750 for model weight directories. Paths must also pass the ownership or access check.
 
 | File or Directory | Permission Requirements |
 | -- | -- |
-| Config files | The three permission groups must not exceed 640 and must be consistent with the executing user's required group and permissions. |
-| Model weight files | The three permission groups must not exceed 640 and must be consistent with the executing user's required group and permissions. |
-| Model weight directories | The three permission groups must not exceed 750 and must be consistent with the executing user's required group and permissions. |
+| Config files | Each permission class must be a subset of the bits allowed by 640, and the path must pass the ownership or access check. |
+| Model weight files | Each permission class must be a subset of the bits allowed by 640, and the path must pass the ownership or access check. |
+| Model weight directories | Each permission class must be a subset of the bits allowed by 750, and the path must pass the ownership or access check. |
+
+For the ownership or access check, root and the file owner pass directly; other users are checked with `os.access` for the required access, without requiring matching group ownership. Files require read access by default, and directories require read and execute access by default.

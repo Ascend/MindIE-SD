@@ -11,11 +11,11 @@ MindIE SD 的测试套件支持在有或无昇腾 NPU 硬件的环境下运行�
 | CPU 兼容测试（UT） | 配置解析、工具函数、量化参数校验、编译逻辑等 | 否 | `tests/UT/` |
 | NPU 依赖测试（算子用例） | 自定义算子精度、Flash Attention、模型张量运算等 | 是 | `tests/ops/` |
 
-`tests/conftest.py` 会校验这条边界：`tests/UT/` 下的用例不得访问 NPU，`tests/ops/` 下的用例缺少 NPU 时必须跳过。因此只有真正依赖设备的用例才放在 `tests/ops/`，其余一律进 `tests/UT/`，由 CI 在提交 PR 时执行。
+直接调用 pytest 时，默认 CPU 模式启用 NPU mock 并排除 `tests/ops/`。NPU 模式需要在收集用例前成功初始化设备，设备不可用会报错。只有真正依赖设备的用例放在 `tests/ops/`，CPU 兼容用例放在 `tests/UT/`，由 CI 在提交 PR 时执行。
 
 ## 统一测试入口
 
-所有测试都从 `tests/scripts/run_suites.py` 这一个入口进入，区别只是传入的命令行参数。该脚本按模式（`CPU` / `NPU`）分别拉起独立的子进程执行 pytest，再合并覆盖率结果。
+使用 `tests/scripts/run_suites.py` 执行测试套件。该脚本按模式（`CPU` / `NPU`）分别拉起独立的子进程执行 pytest，再合并覆盖率结果。直接用 pytest 执行算子测试时，在仓库根目录指定 `--test-mode=NPU`。
 
 ```bash
 python -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
@@ -67,7 +67,7 @@ NPU 用例用 `MINDIE_TEST_DEVICE_ID` 指定设备：
 - `combined.coverage`、`coverage.json`：合并后的覆盖率数据
 - `file-coverage.json`：逐文件覆盖率结果
 
-当以全量 CPU 方式运行（未做显式用例筛选）时，`tests/scripts/check_file_coverage.py` 会校验 `mindiesd/` 下每个 Python 文件的分支覆盖率不低于 80%，不达标则本次运行返回非零退出码。
+当以全量 CPU 方式运行（未做显式用例筛选）时，`tests/scripts/check_file_coverage.py` 会校验 `mindiesd/` 下每个 Python 源文件（不含生成的 `mindiesd/ops/`）的语句与分支综合覆盖率不低于 80%，不达标则本次运行返回非零退出码。
 
 ### CI 专用入口
 

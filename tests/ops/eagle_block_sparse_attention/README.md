@@ -35,7 +35,7 @@ $257=2\times 128+1$，用来覆盖完整 128-token 块之外的尾块。BlockK=6
 unset ASCEND_RT_VISIBLE_DEVICES
 
 # 小 shape 精度（256 与 257，FP16 与 BF16，block_shape [128,128] 与 [128,64]；设备固定 npu:0）
-pytest tests/ops/eagle_block_sparse_attention/test_eagle_block_sparse_attention_accuracy.py -s
+pytest tests/ops/eagle_block_sparse_attention/test_eagle_block_sparse_attention_accuracy.py -s --test-mode=NPU
 
 # 大 shape 精度（默认 FP16/BF16 × BlockK 128/64）
 bash tests/ops/eagle_block_sparse_attention/run_eagle_block_sparse_attention_prod_accuracy.sh

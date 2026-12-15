@@ -111,6 +111,8 @@ _, _, hc, _ = query.shape
 world_size = dist.get_world_size(group=self.ulysses_pg)
 heads_per_npu = hc // world_size
 loop_time = 10
+if hc % world_size or heads_per_npu < loop_time or heads_per_npu % loop_time:
+    raise ValueError("The attention heads on each Ulysses rank must split into 10 equal nonempty chunks.")
 heads_per_chunk = heads_per_npu // loop_time
 global_chunk_size = heads_per_chunk * world_size
 
@@ -202,9 +204,9 @@ class FAPowerCapAttention:
 
         heads_per_rank = head_count // world_size
         loop_time = 10
-        if heads_per_rank % loop_time != 0:
+        if heads_per_rank < loop_time or heads_per_rank % loop_time:
             raise ValueError(
-                f"heads_per_rank must be divisible by loop_time, "
+                f"heads_per_rank must be a positive multiple of loop_time, "
                 f"but got heads_per_rank={heads_per_rank}, loop_time={loop_time}.")
 
         global_chunk_heads = heads_per_rank // loop_time * world_size

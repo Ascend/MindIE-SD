@@ -43,6 +43,7 @@ fused_moe(
     reduce_routed_out=True,
     return_dispatcher_type=False,
     use_fused_op=False,
+    eplb_hook=None,
 ) -> torch.Tensor | tuple[torch.Tensor, str]
 ```
 
@@ -63,7 +64,7 @@ fused_moe(
 |w2_weight_scale| `torch.Tensor` / `None` | No | `None` | Quantization scale for `w2_weight`. |
 |tp_group| `dist.ProcessGroup` / `None` | No | `None` | TP communication group. Takes effect when EP is not enabled and TP group size > 1. |
 |ep_group| `dist.ProcessGroup` / `None` | No | `None` | EP communication group. Takes priority when EP group size > 1. |
-|dispatcher_type| `str` / `None` | No | `None` | Token dispatch strategy. Options: `"static"`, `"dynamic"`; `None` auto-selects based on platform and communication config. `"dynamic"` is only supported in EP scenarios. |
+|dispatcher_type| `str` / `None` | No | `None` | Token dispatcher, either `"static"` or `"dynamic"`. `None` uses the selection rules below. |
 |inputs_sharded| `bool` | No | `False` | Whether inputs are already sharded along the token dimension across the current MoE communication group. |
 |k_group| `int` | No | `1` | Number of expert groups selected per token in grouped routing, range `[1, group_count]`. |
 |group_count| `int` | No | `1` | Total number of expert groups; `num_experts` must be divisible by `group_count`. |
@@ -75,6 +76,7 @@ fused_moe(
 |reduce_routed_out| `bool` | No | `True` | Whether the static dispatcher all-reduces routed output when `inputs_sharded=False`. |
 |return_dispatcher_type| `bool` | No | `False` | Whether to return the resolved dispatcher type together with the MoE output. The dispatcher type is `"static"` or `"dynamic"`. |
 |use_fused_op| `bool` | No | `False` | Whether to prefer the fused operator path. Currently unsupported; setting `True` falls back to the non-fused path. Default `False` directly uses the non-fused path. |
+|eplb_hook| `MoEEplbHook` / `None` | No | `None` | Per-layer EPLB hook for collecting routes and publishing expert weights and placement. In EP, layers without per-expert bias or weight scales require the dynamic dispatcher. See [DyEPLB](DyEPLB.md). |
 
 ### Return Value
 
@@ -107,20 +109,9 @@ Two token dispatch strategies are supported:
 - **static dispatcher**: Uses a static token dispatch path, suitable for single-card, TP, and some EP scenarios. This path completes token sorting, expert token statistics, and result recovery via NPU MoE routing operators.
 - **dynamic dispatcher**: Uses a dynamic token dispatch path, suitable for EP scenarios. This path performs all-to-all communication based on token-to-expert distribution and restores token order before and after expert computation.
 
-When `dispatcher_type=None`, the API auto-selects based on communication mode and NPU model:
+When `dispatcher_type=None`, non-EP scenarios use `static`. In EP scenarios, `dynamic` is selected when `top_k < ep_size` or an EPLB hook is supplied to a layer without per-expert bias or weight scales; otherwise `static` is selected.
 
-<!-- npu="A3" id1 -->
-- Atlas 800I A3 SuperPoD Server uses dynamic dispatcher in EP scenarios.
-<!-- end id1 -->
-<!-- npu="950" id2 -->
-- 950PR&950DT products use dynamic dispatcher in EP scenarios.
-<!-- end id2 -->
-<!-- npu="910b" id3 -->
-- Atlas 800I A2 inference server uses the static dispatcher.
-<!-- end id3 -->
-- non-EP scenarios (single-card/TP) always use static dispatcher.
-
-You can also explicitly specify via `dispatcher_type="static"` or `dispatcher_type="dynamic"`.
+You can explicitly specify `dispatcher_type="static"` or `dispatcher_type="dynamic"`. `dynamic` requires EP; `static` is rejected for EP layers with an EPLB hook and without per-expert bias or weight scales.
 
 ### Communication Configuration
 

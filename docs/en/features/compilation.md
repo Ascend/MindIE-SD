@@ -61,7 +61,7 @@ For detailed API documentation of each fusion operator, see [the fusion operator
 from mindiesd.compilation import MindieSDBackend
 ```
 
-Passed as the `backend` parameter to `torch.compile`, automatically enables Pattern Fusion and ACLGraph acceleration.
+Pass this as the backend to `torch.compile`. The default compilation pipeline includes pattern fusion without graph capture. Select an ACLGraph mode when graph capture is required.
 
 #### CompilationConfig
 
@@ -88,7 +88,7 @@ Pattern fusion toggles are controlled via `fusion_patterns`:
 
 | Value | Description |
 |-------|-------------|
-|"default"| Pattern fusion only (AOT Autograd), no graph capture |
+|"default"| Runs AOT Autograd compilation with pattern fusion and no graph capture |
 |"aclgraph_only"| ACLGraph capture only; with `aclgraph_enable_patterns=True`, lightweight operator decomposition and Pattern fusion are applied first |
 |"aclgraph_with_compile"| Full compilation (Pattern fusion + AOT Autograd) first, then capture as ACLGraph |
 |"npugraph_ex"| Uses torch_npu's `npugraph_ex.compile_fx` entry point |

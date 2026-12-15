@@ -12,8 +12,8 @@ MindIE SD 提供多种并行策略来解决单卡显存不足和推理速度瓶�
 **推荐方案：**
 
 - **张量并行（TP）**：可以有效降低显存，但通信开销较大，不推荐优先使用。
-- **Ulysses 序列并行（USP）**：通信开销小，推荐优先使用。约束：Ulysses 的并行度需要能被 FA 的 head num 整除。
-- **环状序列并行（RSP）**：可以配合 Ulysses 使用，补充 Ulysses 无法被 head num 整除的部分。
+- **Ulysses 序列并行（USP）**：通信开销小，推荐优先使用。约束：FA 的注意力头数必须能被 Ulysses 并行度整除。
+- **环状序列并行（RSP）**：可与 Ulysses 组合来扩大序列并行的总并行度。组合时，注意力头数仍须能被 Ulysses 组大小整除。
 - **CFG 并行**：通信开销小，当模型的 CFG 大于 1 时，推荐使用。
 
 ## Tensor Parallel
@@ -49,7 +49,7 @@ MindIE SD 提供多种并行策略来解决单卡显存不足和推理速度瓶�
 
 ### 代码示例
 
-以下示例展示了分布式初始化及张量并行的基本用法：
+以下示例展示了分布式初始化及张量并行的基本用法。PyTorch 的 `Linear.weight` 为 `[out_features, in_features]`，与上图 `W` 的存储方向相反：
 
 ```python
 import os
@@ -58,32 +58,38 @@ import torch.distributed as dist
 import torch_npu
 
 # 1. 初始化分布式环境
-dist.init_process_group(backend="hccl")
 torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
+dist.init_process_group(backend="hccl")
 
 # 2. 定义原始线性层
 linear = torch.nn.Linear(4096, 4096).npu()
 x = torch.randn(1, 256, 4096, device="npu")
 
-# 3. 按列切分：每个 rank 持有 W 的一半列
-#    前向后通过 all-reduce 通信合并结果
+# 3. 按列切分：每个 rank 持有一个输出特征分片
+#    前向后通过 all-gather 通信拼接结果
 world_size = dist.get_world_size()
 rank = dist.get_rank()
 
 with torch.no_grad():
-    # 切分权重：每个 rank 持有 W[:, h//world_size * rank : h//world_size * (rank+1)]
+    for tensor in (x, linear.weight, linear.bias):
+        dist.broadcast(tensor, src=0)
+    if linear.out_features % world_size:
+        raise ValueError("out_features must be divisible by WORLD_SIZE")
+    # 沿 PyTorch 权重的输出特征轴切分
     w_chunk = linear.weight.data.chunk(world_size, dim=0)[rank]
     # 本地矩阵乘
-    local_out = x @ w_chunk.T
-    # all-reduce 合并各 rank 结果
-    dist.all_reduce(local_out)
+    local_out = x @ w_chunk.T + linear.bias.chunk(world_size)[rank]
+    # all-gather 后拼接输出特征分片
+    output_list = [torch.empty_like(local_out) for _ in range(world_size)]
+    dist.all_gather(output_list, local_out)
+    full_out = torch.cat(output_list, dim=-1)
 
-print(f"Rank {rank} output shape: {local_out.shape}")
+print(f"Rank {rank} output shape: {full_out.shape}")
 ```
 
 ### 通信方式
 
-列切分时各设备独立计算本地矩阵乘后通过 all-reduce 合并结果；行切分时各设备计算完整结果的分片，通过 all-gather 拼接完整输出。通信量与 hidden_size 成正比，设备间带宽充足时通信开销占比随模型增大而降低。
+上图 W 按列切分时，各设备计算输出特征分片，通过 all-gather 拼接完整输出；按行切分时，通过 all-reduce 对部分积求和，归约后加一次完整 bias。通信量与 hidden_size 成正比，设备间带宽充足时通信开销占比随模型增大而降低。
 
 ### 适用场景
 
@@ -99,7 +105,7 @@ print(f"Rank {rank} output shape: {local_out.shape}")
 
 ### 通信方式
 
-采用 P2P（点对点）通信。设备 i 完成当前步的注意力计算后，将自己的 KV 发送给设备 i+1，同时从设备 i-1 接收新的 KV。经过 N 轮通信后，所有设备完成全部序列位置的注意力计算。当计算耗时大于通信耗时（即序列较长、head_dim 较大）时，通信开销可被计算完全掩盖。
+采用 P2P（点对点）通信。设备 i 完成当前步的注意力计算后，将自己的 KV 发送给设备 i+1，同时从设备 i-1 接收新的 KV。计算本地 KV 并进行 N−1 轮交换后，所有设备完成全部序列位置的注意力计算。当计算耗时大于通信耗时（即序列较长、head_dim 较大）时，通信开销可被计算完全掩盖。
 
 ### 适用场景
 
@@ -107,39 +113,26 @@ print(f"Rank {rank} output shape: {local_out.shape}")
 
 ### 使用示例
 
-```python
-import torch
-import torch.distributed as dist
+以下是等长分块、无 mask 注意力的伪代码，张量采用 `[B,H,S,D]`。所有 KV 块共享同一组 softmax 统计量：
 
-dist.init_process_group(backend="hccl")
-rank = dist.get_rank()
-world_size = dist.get_world_size()
+```text
+q: [B, H, S_local, D]
+k, v: [B, H, S_kv_local, D], initially the local rank's KV block
+m = -infinity                       # running maximum per query
+l = 0                               # running sum of exponentials per query
+a = 0                               # running weighted sum of V per query
 
-batch, seqlen, head, dim = 1, 4096, 8, 128
-seqlen_chunk = seqlen // world_size
+for step in range(group_size):
+    s = (q @ transpose_last_two_dims(k)) / sqrt(D)
+    m_new = maximum(m, max_over_kv_tokens(s))
+    p = exp(s - m_new)
+    l = exp(m - m_new) * l + sum_over_kv_tokens(p)
+    a = exp(m - m_new) * a + p @ v
+    m = m_new
+    if step + 1 < group_size:
+        k, v = exchange_with_ring_neighbors(k, v)
 
-# 各设备持有自己的 Q/K/V 分片
-q_chunk = torch.randn(batch, seqlen_chunk, head, dim).npu()
-k_chunk = torch.randn(batch, seqlen_chunk, head, dim).npu()
-v_chunk = torch.randn(batch, seqlen_chunk, head, dim).npu()
-
-def local_attn(q, k, v):
-    score = (q @ k.transpose(-2, -1)) / (dim ** 0.5)
-    return score.softmax(dim=-1) @ v
-
-# 第一轮：计算自身的 KV
-out = local_attn(q_chunk, k_chunk, v_chunk)
-
-# 后续轮次：环形传递 KV
-for step in range(1, world_size):
-    send_rank = (rank + 1) % world_size
-    recv_rank = (rank - 1 + world_size) % world_size
-    k_recv = torch.empty_like(k_chunk)
-    v_recv = torch.empty_like(v_chunk)
-    dist.send_recv(k_chunk, k_recv, send=send_rank, recv=recv_rank)
-    dist.send_recv(v_chunk, v_recv, send=send_rank, recv=recv_rank)
-    k_chunk, v_chunk = k_recv, v_recv
-    out += local_attn(q_chunk, k_chunk, v_chunk)
+output = a / l
 ```
 
 ## Ulysses Sequence Parallel
@@ -190,7 +183,6 @@ CP 组合及 `mix` / `mxfp8` 的缓存策略不变。
 
     batch, seqlen, hiddensize = 1, 4096, 512
     head = 8
-    x = torch.randn(batch, seqlen, hiddensize, dtype=torch.float16).npu()
 
     def init_distributed(
         world_size: int = -1,
@@ -199,17 +191,21 @@ CP 组合及 `mix` / `mxfp8` 的缓存策略不变。
         local_rank: int = -1,
         backend: str = "hccl"
     ):
+        torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
         dist.init_process_group(
             backend=backend,
             init_method=distributed_init_method,
             world_size=world_size,
             rank=rank,
         )
-        torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
     # 1、初始化分布式环境
     world_size = int(os.environ["WORLD_SIZE"])
-    rank = int(os.environ["LOCAL_RANK"])
+    rank = int(os.environ["RANK"])
     init_distributed(world_size, rank)
+    if seqlen % world_size or head % world_size:
+        raise ValueError("Sequence length and heads must be divisible by WORLD_SIZE")
+    x = torch.randn(batch, seqlen, hiddensize, dtype=torch.float16).npu()
+    dist.broadcast(x, src=0)
 
     # 2、对seqlen维度按照world_size进行切分
     x = torch.chunk(x, world_size, dim=1)[rank] # 序列切分
@@ -248,11 +244,11 @@ CP 组合及 `mix` / `mxfp8` 的缓存策略不变。
 
 ### 通信方式
 
-正负样本计算完全独立，各设备无需中间通信。计算完成后通过 all-gather 收集两个结果，或者在各自设备上直接使用自身计算结果。通信量极小，近似为零开销并行。
+在下方双 rank 示例中，rank 0 计算无条件预测，rank 1 计算有条件预测。两个预测就绪后，两个 rank 通过 `dist.all_gather` 交换结果，并各自按 CFG 公式合并。通信量取决于预测张量的大小。
 
 ### 适用场景
 
-适用于使用 CFG（guidance_scale > 1）的扩散模型推理场景，且至少拥有 2 卡富余设备。设备越多，加速越接近 2×。如果设备紧张，优先将资源分配给 TP 或序列并行。
+适用于使用 CFG（guidance_scale > 1）的扩散模型推理场景。示例使用两台设备，每个分支占用一台。加速比取决于分支耗时和交换预测结果的开销。如果设备紧张，优先将资源分配给 TP 或序列并行。
 
 ### 使用示例
 
@@ -260,11 +256,15 @@ CP 组合及 `mix` / `mxfp8` 的缓存策略不变。
 import os
 import torch
 import torch.distributed as dist
+import torch_npu
 
-dist.init_process_group(backend="hccl")
 torch.npu.set_device(f"npu:{os.environ['LOCAL_RANK']}")
+dist.init_process_group(backend="hccl")
 
 rank = dist.get_rank()
+world_size = dist.get_world_size()
+if world_size != 2:
+    raise ValueError("This CFG example requires exactly two ranks")
 guidance_scale = 7.5
 
 # rank 0 算负样本（unconditioned），rank 1 算正样本（conditioned）

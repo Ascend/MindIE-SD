@@ -151,7 +151,7 @@ apply(function: callable, *args, **kwargs) -> Any
       pipeline.transformer.cache = CacheAgent(config)
       ```
 
-  5. In the Transformer's forward method, use the apply method to enable caching for inference. The first argument of the apply method is the block, and the remaining arguments are consistent with the original code.
+  5. In the Transformer's forward method, use the apply method to enable caching for inference. The first argument of the apply method is the block, and pass `hidden_states` by keyword and `encoder_hidden_states` by keyword when present; DiT block caching forwards these tensors positionally to the block.
 
       ```python
       for index_block, block in enumerate(self.transformer_blocks):

@@ -4,14 +4,16 @@
 
 Service deployment means starting an HTTP-based service (for example, a text-to-video service); users send URL requests to the backend, which completes end-to-end model inference.
 
-Taking the Wan2.2 model as an example, the model can generate videos from text or images, and the generated video can be returned directly to the user or saved to a specified disk location. For example, the following command starts an HTTP service, where the model path is `./Wan2.2-I2V-A14B/`, FSDP is enabled for DiT and for T5 to reduce memory usage, the Ulysses degree is 8, and the VAE parallel strategy is used.
+Taking the Wan2.2 model as an example, the model can generate videos from text or images, and the generated video is saved on the server and its path is returned in the JSON response. For example, the following command starts an HTTP service, where the model path is `./Wan2.2-I2V-A14B/`, FSDP is enabled for DiT and for T5 to reduce memory usage, the Ulysses degree is 8, and the VAE parallel strategy is used.
 `server.py` is the script that starts the service. Install the service dependencies (see `examples/service/requirements.txt`, which includes ray, fastapi, uvicorn, pydantic, and Pillow) before starting the service.
 
-See the model link [Wan2.2](https://modelers.cn/models/MindIE/Wan2.2) to ensure that the service can access Wan.
+See the model link [Wan2.2](https://modelers.cn/models/MindIE/Wan2.2) to ensure that the service can access Wan. Run the following commands from the adapted Wan2.2 source root, where `wan`, `generate.py` and `examples/i2v_input.JPG` are available; set `SD_ROOT` to the absolute MindIE SD source path.
 
 ```shell
 # Install the service dependencies first (ray/fastapi/uvicorn/pydantic/Pillow)
-pip install -r examples/service/requirements.txt
+SD_ROOT=/path/to/MindIE-SD
+pip install -r "${SD_ROOT}/examples/service/requirements.txt"
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 
 model_base="/Wan2.2-I2V-A14B"
 
@@ -21,7 +23,7 @@ export TASK_QUEUE_ENABLE=2
 export CPU_AFFINITY_CONF=1
 export TOKENIZERS_PARALLELISM=false
 
-python server.py \
+python "${SD_ROOT}/examples/service/server.py" \
 --task i2v-A14B \
 --ckpt_dir ${model_base} \
 --dit_fsdp \
@@ -37,7 +39,7 @@ python server.py \
 --rainfusion_type v2
 ```
 
-The following request is an example of generating a video from an image. After the service is started, users can send HTTP requests to generate videos. The `save_disk_path` parameter is optional: if it is not set, the request result is returned directly; if it is set, the generated video is saved to the specified directory. Pass the configuration of the corresponding task for sample_guide_scale and sample_shift
+The following request is an example of generating a video from an image. After the service is started, users can send HTTP requests to generate videos. The `save_disk_path` parameter is optional: if it is not set, an MP4 filename is generated in the service working directory; if it is set, provide a complete MP4 file path whose parent directory exists and is writable. The JSON response contains the server-side path in `output`. Pass the configuration of the corresponding task for sample_guide_scale and sample_shift
 
 ```shell
 curl -X POST "http://localhost:6000/generate" \

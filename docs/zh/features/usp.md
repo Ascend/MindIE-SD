@@ -129,7 +129,7 @@ output = usp_attention(
 | q, k, v | Tensor | 是 | 本地四维分片；同设备/dtype，K/V等形，Q/K头维相同；Q头数可整除KV头数，dtype须被后端支持。 |
 | ulysses_group, kv_gather_group | ProcessGroup / None | 否 | 调用方已初始化的进程组；默认None或size=1不启用对应通信；Ulysses需Q/KV头数整除组大小。 |
 | scatter_dim, gather_dim | int | 否 | 标准化BSND下固定为2（head）和1（sequence），也是默认值。 |
-| seq_lens | Tensor / None | 否 | 默认None；int32/int64，shape=[batch]，token数范围[1, 全局KV长度]，长度包括joint KV。 |
+| seq_lens | Tensor / None | 否 | 默认None；int32/int64，shape=[batch]，token数范围[1, 全局KV长度]，长度包括 joint KV。该参数仅做校验，屏蔽 padding 位置需显式提供 `attn_mask`。 |
 | chunk_size | int / None | 否 | Q块大小，单位token，须>0；默认None；不能与head_chunk_size、overlap或attn_mask组合。 |
 | head_chunk_size | int / None | 否 | 全局Q头数块，须>0、整除Q头数且被Ulysses size整除；映射后的KV头块也须兼容；默认None，双流默认组大小。 |
 | layout | str | 否 | BSND（默认）或BNSD。 |

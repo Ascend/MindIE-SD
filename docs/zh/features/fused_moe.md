@@ -43,6 +43,7 @@ fused_moe(
     reduce_routed_out=True,
     return_dispatcher_type=False,
     use_fused_op=False,
+    eplb_hook=None,
 ) -> torch.Tensor | tuple[torch.Tensor, str]
 ```
 
@@ -63,7 +64,7 @@ fused_moe(
 |w2_weight_scale| `torch.Tensor` / `None` | 否 | `None` | `w2_weight` 的 quantization scale。 |
 |tp_group| `dist.ProcessGroup` / `None` | 否 | `None` | TP 通信组。未启用 EP 且 TP group size 大于 1 时生效。 |
 |ep_group| `dist.ProcessGroup` / `None` | 否 | `None` | EP 通信组。EP group size 大于 1 时优先生效。 |
-|dispatcher_type| `str` / `None` | 否 | `None` | Token 分发策略。可选 `"static"`、`"dynamic"`；`None` 表示根据平台和通信配置自动选择。`"dynamic"` 仅支持 EP 通信场景。 |
+|dispatcher_type| `str` / `None` | 否 | `None` | Token 分发策略，支持 `"static"`、`"dynamic"`。`None` 按下方规则自动选择。 |
 |inputs_sharded| `bool` | 否 | `False` | 表示输入是否已经在当前 MoE 通信组内沿 Token 维度 shard。 |
 |k_group| `int` | 否 | `1` | 分组路由时每个 Token 选择的 expert group 数量，取值范围为 `[1, group_count]`。 |
 |group_count| `int` | 否 | `1` | expert group 总数，`num_experts` 需要能被 `group_count` 整除。 |
@@ -75,6 +76,7 @@ fused_moe(
 |reduce_routed_out| `bool` | 否 | `True` | static dispatcher 在 `inputs_sharded=False` 时是否对 routed output 做 all_reduce。 |
 |return_dispatcher_type| `bool` | 否 | `False` | 是否在输出中返回实际解析到的 dispatcher 类型，返回值为 `"static"` 或 `"dynamic"`。 |
 |use_fused_op| `bool` | 否 | `False` | 是否优先启用融合算子路径。当前版本暂不支持该路径，设置为 `True` 时会回退到非融合算子路径；默认 `False` 直接使用非融合算子路径。 |
+|eplb_hook| `MoEEplbHook` / `None` | 否 | `None` | 每层的 EPLB 集成钩子，负责采集路由信息及发布该层的专家权重和映射。与 EP 配合且该层没有逐专家 bias 和权重 scale 时要求 dynamic。见 [DyEPLB](DyEPLB.md)。 |
 
 ### 返回值
 
@@ -107,20 +109,9 @@ fused_moe(
 - **static dispatcher**：使用静态 Token 分发路径，适用于单卡、TP 场景，以及部分 EP 场景。该路径通过 NPU MoE routing 算子完成 Token 排序、expert token 统计和结果恢复。
 - **dynamic dispatcher**：使用动态 Token 分发路径，适用于 EP 场景。该路径会根据 Token 到 expert 的分布执行 all-to-all 通信，并在专家计算前后完成 Token 顺序恢复。
 
-当 `dispatcher_type=None` 时，接口根据通信模式和 NPU 型号自动选择：
+当 `dispatcher_type=None` 时，非 EP 场景使用 `static`。EP 场景下，`top_k < ep_size`，或传入 EPLB 钩子且该层没有逐专家 bias 和权重 scale 时使用 `dynamic`，否则使用 `static`。
 
-<!-- npu="A3" id1 -->
-- EP 场景下Atlas 800I A3超节点服务器使用 dynamic dispatcher。
-<!-- end id1 -->
-<!-- npu="950" id2 -->
-- EP 场景下Ascend 950PR&950DT系列产品使用 dynamic dispatcher。
-<!-- end id2 -->
-<!-- npu="910b" id3 -->
-- EP 场景下Atlas 800I A2推理服务器使用 static dispatcher。
-<!-- end id3 -->
-- 非 EP 场景（单卡/TP）始终使用 static dispatcher。
-
-也可以通过 `dispatcher_type="static"` 或 `dispatcher_type="dynamic"` 显式指定。
+也可以通过 `dispatcher_type="static"` 或 `dispatcher_type="dynamic"` 显式指定。`dynamic` 要求启用 EP；EP 场景下传入 EPLB 钩子且没有逐专家 bias 和权重 scale 时不允许指定 `static`。
 
 ### 通信配置
 

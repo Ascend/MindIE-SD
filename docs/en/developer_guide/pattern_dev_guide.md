@@ -40,7 +40,7 @@ Naming convention: config keys use the `enable_<model>_<op>` format.
 
 ## Stage 4: Unit Verification
 
-Verification criterion: `cosine_similarity(compiled, original) > 2^-7`.
+Verification criterion: use the operator-specific numerical tolerances; for example, the Wan RoPE unit test uses `torch.testing.assert_close(compiled, original, rtol=2**-7, atol=2**-7)`.
 
 > Note: Passing unit tests does not guarantee the Pattern hits the full model. The test model and pattern share the same code and will necessarily match. Full-model matching requires final confirmation via Stage 5 integration verification.
 

@@ -40,7 +40,7 @@
 
 ## 阶段四：单元验证
 
-验证标准：`cosine_similarity(compiled, original) > 2^-7`。
+验证标准：使用对应算子的数值容差；例如 Wan RoPE 单元测试使用 `torch.testing.assert_close(compiled, original, rtol=2**-7, atol=2**-7)`。
 
 > 注意：单元测试通过不保证 Pattern 命中了全模型。测试 model 与 pattern 共享相同代码，必然匹配。全模型匹配需要阶段五集成验证最终确认。
 

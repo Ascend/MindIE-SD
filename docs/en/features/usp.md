@@ -128,7 +128,7 @@ output = usp_attention(
 | q, k, v | Tensor | Yes | Local 4-D shards; same device/dtype; K/V shapes match, Q/K head dimensions match; Q heads divisible by KV heads; backend must support dtype. |
 | ulysses_group, kv_gather_group | ProcessGroup / None | No | Caller-initialized groups; None (default) or size=1 disables that communication; Ulysses size must divide Q/KV head counts. |
 | scatter_dim, gather_dim | int | No | Fixed at 2 (heads) and 1 (sequence) in normalized BSND, also the defaults. |
-| seq_lens | Tensor / None | No | None by default; int32/int64, shape=[batch], token counts in [1, global KV length], including joint KV. |
+| seq_lens | Tensor / None | No | None by default; int32/int64, shape=[batch], token counts in [1, global KV length], including joint KV. Validation only. Use `attn_mask` to exclude padded keys. |
 | chunk_size | int / None | No | Positive Q chunk size in tokens; None by default; excludes head_chunk_size, overlap and attn_mask. |
 | head_chunk_size | int / None | No | Positive global Q-head chunk; divides Q heads and is divisible by Ulysses size; mapped KV chunks must also divide KV heads and match topology; None by default, overlap defaults to group size. |
 | layout | str | No | BSND (default) or BNSD. |

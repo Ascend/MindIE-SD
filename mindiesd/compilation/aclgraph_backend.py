@@ -350,7 +350,7 @@ def create_aclgraph_backend():
       C4 - GC disable during graph capture
       D1 - shape/dtype assert before copy_
       D2 - input address debug validation
-      E1 - lazy capture + LRU eviction (aclgraph_lazy_capture / aclgraph_max_entries)
+      E1 - lazy capture + FIFO eviction (aclgraph_lazy_capture / aclgraph_max_entries)
     """
     from .compiliation_config import CompilationConfig
 
