@@ -279,6 +279,7 @@ The fused operator series interfaces provide Ascend high-performance fused opera
 | add_rms_norm | Function | Fused residual Add and RMSNorm operator |
 | RMSNorm | Class | RMS normalization fused operator |
 | group_norm_silu | Function | Fused GroupNorm and SiLU operator |
+| dist_group_norm | Function | VAE GroupNorm across spatial shards with optional fused SiLU |
 | fast_layernorm | Function | High-performance LayerNorm fused operator |
 | layernorm_scale_shift | Function | Adaptive LayerNorm (AdaLayerNorm) fused operator |
 | rms_norm_indexed_scale_shift_dynamic_mx_quant | Function | Fused RMSNorm, indexed AdaLN affine and dynamic MX quantization operator |
@@ -687,6 +688,68 @@ out = group_norm_silu(x, weight, bias, group=32, eps=1e-5)
 ```
 
 When using `torch.compile(..., backend=MindieSDBackend())`, the compiler backend automatically fuses supported `GroupNorm → SiLU` graph patterns.
+
+### dist_group_norm
+
+Applies global GroupNorm to spatial shards in image or video VAEs. Each rank exchanges only the FP32 mean, centered sum of squares, and element count for each sample and group. One all-gather supplies the statistics for a count-weighted merge. Each rank returns its normalized local shard.
+
+#### Function Signature
+
+```python
+def dist_group_norm(
+    x, num_groups, weight, bias, eps, activation="identity",
+    device_group=None, local_only=False, layout="NHWC", output_dtype=None,
+    *, communication_guard=contextlib.nullcontext, activation_dtype=None,
+) -> torch.Tensor: ...
+```
+
+| Parameter | Description |
+| --- | --- |
+| `x`, `layout` | A nonempty BF16, FP16, or FP32 input in `NCHW`, `NCTHW`, or `NHWC` layout. The default is `NHWC`. |
+| `num_groups`, `eps` | A positive group count that divides the channel count. Use the epsilon of the GroupNorm layer being replaced. |
+| `weight`, `bias` | Independently optional. When supplied, each is a BF16, FP16, or FP32 vector of shape `[C]` on the input device. |
+| `device_group` | Process group for the spatial shards. Defaults to the global process group. Pass the spatial group explicitly when combining with other forms of parallelism. |
+| `local_only` | Set to `True` to use local statistics for independent tiles. The operator also uses local statistics before distributed initialization or with a single-rank group. |
+| `activation`, `activation_dtype` | `"identity"` applies GroupNorm alone. `"swish"` applies SiLU after the affine transform. The affine result can be rounded to `activation_dtype` before SiLU, and defaults to FP32. Pass `activation_dtype=x.dtype` to match the rounding order of BF16 GroupNorm followed by SiLU in a VAE. |
+| `output_dtype` | Output dtype, which defaults to the input dtype. Accepts BF16, FP16, or FP32. The output has the shape, layout, and device of the local input. |
+| `communication_guard` | Optional context manager factory that receives the stage name `"group norm statistics"` and wraps the all-gather. |
+
+All ranks in the group must call in the same order and hold every channel of the same batch, with matching sample order and group count. Spatial shards may have different sizes. They must be disjoint and together cover the spatial domain to normalize. Exclude padding and convolution halos before calling.
+
+This API is for inference. The NPU path uses Ascend Triton when available, and the CPU path uses PyTorch. The shared Triton implementation covers Ascend 910B3 and 950DT. Eligible small and medium BF16 NCHW shards on two Ascend 950 ranks merge the rank statistics in the apply kernel.
+
+#### Usage Example
+
+Save this script as `distgn_example.py` and run `torchrun --standalone --nproc-per-node=2 distgn_example.py` on two visible NPUs on the same host. The two ranks hold four and three rows respectively.
+
+```python
+import os
+
+import torch
+import torch.distributed as dist
+import torch_npu
+from mindiesd import dist_group_norm
+
+rank = int(os.environ["LOCAL_RANK"])
+torch_npu.npu.set_device(rank)
+device = torch.device("npu", rank)
+dist.init_process_group("hccl")
+
+try:
+    generator = torch.Generator().manual_seed(42)
+    full = torch.randn(1, 128, 7, 16, generator=generator)
+    x = full.tensor_split(2, dim=2)[rank].contiguous().to(device, torch.bfloat16)
+    weight = torch.ones(128, device=device, dtype=x.dtype)
+    bias = torch.zeros_like(weight)
+    with torch.inference_mode():
+        out = dist_group_norm(
+            x, 32, weight, bias, 1e-6,
+            layout="NCHW", device_group=dist.group.WORLD,
+            activation="swish", activation_dtype=x.dtype,
+        )
+finally:
+    dist.destroy_process_group()
+```
 
 ### fast_layernorm
 

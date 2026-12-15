@@ -21,6 +21,7 @@ from .activation import get_activation_layer
 from .fir_resample1d import fir_resample1d, is_fir_resample1d_supported
 from . import glm_ar_decode
 from .norm import RMSNorm, add_layer_norm, add_rms_norm, fast_layernorm, group_norm_silu
+from .dist_group_norm import dist_group_norm
 from .adalayernorm import layernorm_scale_shift
 from .indexed_adaln import layernorm_scale_shift_indexed
 from .index_modulation import indexed_gate_rms_norm_scale_shift, indexed_gate_rms_norm_scale_shift_packed
@@ -53,6 +54,7 @@ __all__ = [
     "block_causal_attention",
     "quant_attention",
     "attention_forward_varlen",
+    "dist_group_norm",
     "fast_layernorm",
     "eagle_ffn_linear",
     "frequency_regulator",

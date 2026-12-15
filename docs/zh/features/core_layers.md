@@ -276,6 +276,7 @@ out, lse = sol_attn(q, k, v, return_lse=True)
 | add_rms_norm | 函数 | 残差 Add 与 RMSNorm 融合算子 |
 | RMSNorm | 类 | RMS 归一化融合算子 |
 | group_norm_silu | 函数 | GroupNorm 与 SiLU 融合算子 |
+| dist_group_norm | 函数 | 跨空间分片的 VAE GroupNorm，支持融合 SiLU |
 | fast_layernorm | 函数 | 高性能 LayerNorm 融合算子 |
 | layernorm_scale_shift | 函数 | 自适应 LayerNorm（AdaLayerNorm）融合算子 |
 | rms_norm_indexed_scale_shift_dynamic_mx_quant | 函数 | RMSNorm、索引 AdaLN 仿射与动态 MX 量化融合算子 |
@@ -581,6 +582,68 @@ from mindiesd import RMSNorm
 norm = RMSNorm(1024, eps=1e-6)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 out = norm(x)
+```
+
+### dist_group_norm
+
+对图像或视频 VAE 的空间分片执行全局 GroupNorm。每个 rank 只交换每样本、每组的 FP32 均值、中心平方和和元素数，通过一次 all-gather 按实际元素数合并统计量。各 rank 返回自己的归一化分片。
+
+#### 函数签名
+
+```python
+def dist_group_norm(
+    x, num_groups, weight, bias, eps, activation="identity",
+    device_group=None, local_only=False, layout="NHWC", output_dtype=None,
+    *, communication_guard=contextlib.nullcontext, activation_dtype=None,
+) -> torch.Tensor: ...
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `x`、`layout` | 非空输入，支持 BF16、FP16、FP32。布局为 `NCHW`、`NCTHW` 或 `NHWC`，默认 `NHWC`。 |
+| `num_groups`、`eps` | 正整数分组数，须整除通道数。使用对应 GroupNorm 层的 `eps`。 |
+| `weight`、`bias` | 可分别设为 `None`。传入时须为与输入同设备、形状为 `[C]` 的 BF16、FP16 或 FP32 张量。 |
+| `device_group` | 空间分片的进程组。默认使用全局进程组。与其他并行方式组合时，显式传入对应的空间组。 |
+| `local_only` | 为 `True` 时只使用本地统计量，适用于独立 tile。分布式未初始化或进程组只有一个 rank 时也使用本地统计量。 |
+| `activation`、`activation_dtype` | `"identity"` 只做 GroupNorm。`"swish"` 在仿射之后执行 SiLU。在 SiLU 之前可按 `activation_dtype` 舍入，默认保留 FP32。要对齐 VAE 中 BF16 GroupNorm 后接 SiLU 的舍入顺序，传入 `activation_dtype=x.dtype`。 |
+| `output_dtype` | 输出类型，默认与输入相同。可指定 BF16、FP16 或 FP32。输出的形状、布局和设备与本地输入相同。 |
+| `communication_guard` | 可选上下文管理器工厂，接收阶段名 `"group norm statistics"` 并包裹 all-gather。 |
+
+同一组内的所有 rank 必须按相同顺序调用，并持有同一批样本的全部通道，样本顺序和分组方式须一致。空间分片可以大小不同，须互不重叠且覆盖需要归一化的完整空间域。调用前排除填充和卷积 halo。
+
+该接口用于推理。在可用的 Ascend Triton 环境下，NPU 使用 Triton 实现，CPU 使用 PyTorch 实现。共用 Triton 路径覆盖 Ascend 910B3 和 950DT。符合条件的双卡 Ascend 950 BF16 NCHW 中小分片会在 apply 内合并跨 rank 统计量。
+
+#### 使用示例
+
+将以下脚本保存为 `distgn_example.py`，使用 `torchrun --standalone --nproc-per-node=2 distgn_example.py` 在同一台服务器的两张可见 NPU 上运行。两个 rank 分别处理 4 行和 3 行。
+
+```python
+import os
+
+import torch
+import torch.distributed as dist
+import torch_npu
+from mindiesd import dist_group_norm
+
+rank = int(os.environ["LOCAL_RANK"])
+torch_npu.npu.set_device(rank)
+device = torch.device("npu", rank)
+dist.init_process_group("hccl")
+
+try:
+    generator = torch.Generator().manual_seed(42)
+    full = torch.randn(1, 128, 7, 16, generator=generator)
+    x = full.tensor_split(2, dim=2)[rank].contiguous().to(device, torch.bfloat16)
+    weight = torch.ones(128, device=device, dtype=x.dtype)
+    bias = torch.zeros_like(weight)
+    with torch.inference_mode():
+        out = dist_group_norm(
+            x, 32, weight, bias, 1e-6,
+            layout="NCHW", device_group=dist.group.WORLD,
+            activation="swish", activation_dtype=x.dtype,
+        )
+finally:
+    dist.destroy_process_group()
 ```
 
 ### fast_layernorm
