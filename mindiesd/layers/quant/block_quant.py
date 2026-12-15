@@ -52,17 +52,39 @@ def fa_block_quant_preprocess(input_tensor, block_size=128, col_block_size=128, 
     )
 
 
+_SUPPORTED_FA_LAYOUTS = ("BNSD", "BSND")
+
+
 def _fa_block_quant_preprocess(input_tensor, *, block_size, dst_type, layout, col_block_size=128):
     """Quantize a validated four-dimensional input and restore the batch axis."""
+    if layout not in _SUPPORTED_FA_LAYOUTS:
+        raise ParametersInvalid(f"Unsupported layout: {layout}. Expected one of {_SUPPORTED_FA_LAYOUTS}.")
     if layout == "BSND":
         input_tensor = input_tensor.transpose(1, 2)
+    input_tensor = input_tensor.contiguous()
 
-    # block_quant only support BNSD
+    # npu_dynamic_block_quant expects 3D [B*N, S, D] in BNSD layout.
+    batch_size, num_heads, seq_len, head_dim = input_tensor.shape
+    if batch_size == 1:
+        input_quant, input_scale = torch_npu.npu_dynamic_block_quant(
+            input_tensor.squeeze(0),
+            dst_type=dst_type,
+            row_block_size=block_size,
+            col_block_size=col_block_size,
+        )
+        return input_quant.unsqueeze(0), input_scale.unsqueeze(0)
+
+    flat_input = input_tensor.reshape(batch_size * num_heads, seq_len, head_dim)
     input_quant, input_scale = torch_npu.npu_dynamic_block_quant(
-        input_tensor.squeeze(0), dst_type=dst_type, row_block_size=block_size, col_block_size=col_block_size
+        flat_input,
+        dst_type=dst_type,
+        row_block_size=block_size,
+        col_block_size=col_block_size,
     )
-
-    return input_quant.unsqueeze(0), input_scale.unsqueeze(0)
+    return (
+        input_quant.reshape(batch_size, num_heads, seq_len, head_dim),
+        input_scale.reshape(batch_size, num_heads, *input_scale.shape[1:]),
+    )
 
 
 def generate_hadamard_matrix(block_size=32, device='cpu', transpose=True, seed=42):

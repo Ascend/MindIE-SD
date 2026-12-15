@@ -51,3 +51,24 @@ def test_hadamard_seed_orthogonality_and_block_rotation(left, transpose):
     torch.testing.assert_close(actual, expected)
     with pytest.raises(AssertionError, match="not divisible"):
         quant.apply_hadamard_weight(torch.ones(3, 3), matrix, left=left)
+
+
+@pytest.mark.parametrize("layout", ["BNSD", "BSND"])
+def test_block_quant_supports_multi_batch_and_contiguous_input(layout):
+    x = torch.arange(2 * 3 * 4 * 8).reshape(2, 3, 4, 8).float()
+    expected_bnsd = x.transpose(1, 2).contiguous() if layout == "BSND" else x
+    expected_flat = expected_bnsd.reshape(expected_bnsd.shape[0] * expected_bnsd.shape[1], expected_bnsd.shape[2], 8)
+    mock_scales = torch.ones(expected_flat.shape[0], 1, 1)
+    with patch.object(quant.torch_npu, "npu_dynamic_block_quant", return_value=(expected_flat, mock_scales)) as native:
+        output, scales = quant.fa_block_quant_preprocess(x, block_size=128, dst_type=torch.int8, layout=layout)
+        passed = native.call_args.args[0]
+        assert passed.is_contiguous()
+        assert passed.shape == expected_flat.shape
+        torch.testing.assert_close(passed, expected_flat)
+    assert output.shape == expected_bnsd.shape
+    assert scales.shape == (expected_bnsd.shape[0], expected_bnsd.shape[1], 1, 1)
+
+
+def test_block_quant_rejects_invalid_layout():
+    with pytest.raises(ParametersInvalid, match="Unsupported layout"):
+        quant.fa_block_quant_preprocess(torch.ones(1, 2, 4, 8), dst_type=torch.int8, layout="BSH")
