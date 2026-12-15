@@ -1,0 +1,291 @@
+#!/usr/bin/env python
+# coding=utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+
+"""ARM CPU plugins -> A5 Flex -> CPU repair -> A5 clean install tests."""
+
+import json
+import os
+import platform
+import runpy
+import shutil
+import subprocess
+import sys
+import sysconfig
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from check_release_wheel import inspect_wheel
+from release_plan import (
+    CANN_BY_IMAGE,
+    FLEX,
+    PLATFORM,
+    PLUGIN,
+    SOCS,
+    TORCH,
+    check,
+    check_plan,
+    checkout,
+    digest,
+    identity,
+    prepare,
+    save,
+)
+
+CHECKS = Path(__file__).resolve().with_name("check_release_wheel.py")
+PARTS = Path("parts").resolve()
+BUNDLE = Path("bundle").resolve()
+# Previously audited CANN / PyTorch / Python runtime libraries. No automatic exclusions.
+RUNTIME_LIBS = (
+    "libascendalog.so",
+    "libascendcl.so",
+    "libc10.so",
+    "libc_sec.so",
+    "liberror_manager.so",
+    "libexe_graph.so",
+    "libgraph.so",
+    "libgraph_base.so",
+    "libmmpa.so",
+    "libnnopbase.so",
+    "libopapi.so",
+    "libplatform.so",
+    "libpython3.12.so.1.0",
+    "libregister.so",
+    "libtorch_cpu.so",
+    "libtorch_npu.so",
+)
+
+
+def run(*command, **kwargs):
+    subprocess.run(command, check=True, **kwargs)
+
+
+def pip(python, *args):
+    run(python, "-m", "pip", "--isolated", "install", "--disable-pip-version-check", *args)
+
+
+@contextmanager
+def environment(variant, npu=False):
+    """One disposable venv per Torch pair, with compiler tools from the pinned image."""
+    with TemporaryDirectory(prefix=variant + "-") as tmp:
+        root = Path(tmp)
+        run(sys.executable, "-m", "venv", "--system-site-packages", root)
+        python = root / "bin/python"
+        torch, torch_npu = TORCH[variant]
+        for distribution, pin, index in (
+            ("torch", torch, "https://download.pytorch.org/whl/cpu"),
+            ("torch-npu", torch_npu, "https://pypi.org/simple"),
+        ):
+            pip(
+                python,
+                "--no-deps",
+                "--only-binary=:all:",
+                "--index-url",
+                index,
+                f"{distribution}=={pin}",
+            )
+        if npu and variant in FLEX:
+            pip(
+                python,
+                "--only-binary=:all:",
+                "ascend-catlass-dsl==2.2.0",
+                f"torch=={torch}",
+                f"torch-npu=={torch_npu}",
+            )
+        env = dict(
+            os.environ,
+            PATH=f"{root}/bin:{os.environ['PATH']}",
+            VIRTUAL_ENV=str(root),
+            PYTHON_BIN=str(python),
+        )
+        run(python, CHECKS, "environment", variant, "a5" if npu else "cpu", env=env, cwd=root)
+        yield python, env, root
+
+
+def plugins(src, plan):
+    PARTS.mkdir()
+    for variant in TORCH:
+        with environment(variant) as (_, env, root):
+            # build_plugin.sh writes to a fixed plugin_build path. Keep a clean tree per variant.
+            tree = root / "source"
+            shutil.copytree(src, tree, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+            build = tree / "build"
+            run("bash", "build_plugin.sh", build, cwd=build, env=env)
+            output = PARTS / variant / PLUGIN
+            output.parent.mkdir()
+            shutil.copyfile(build / "plugin_build" / PLUGIN, output)
+            check(output.stat().st_size > 0, f"Empty plugin: {variant}")
+    plan["plugins"] = {v: digest(PARTS / v / PLUGIN) for v in TORCH}
+    save(PARTS / "build-manifest.json", plan)
+
+
+def flex_source(src, *, stage=False):
+    """Carry the A5 producer's pinned sdist in arm-with-flex for offline CPU packaging."""
+    packager = runpy.run_path(str(src / "build/block_causal/package_flash_attn.py"))
+    archive = PARTS / "flash_attn_npu.tar.gz"
+    if stage:
+        with packager["source_archive"]().open("rb") as source, archive.open("xb") as output:
+            shutil.copyfileobj(source, output)
+    check(archive.is_file() and not archive.is_symlink(), "Missing Flex sdist in arm-with-flex")
+    check(digest(archive) == packager["SDIST_SHA256"], "Unexpected Flex sdist SHA256")
+    return archive
+
+
+def flex(src, plan):
+    archive = flex_source(src, stage=True)
+    for variant in FLEX:
+        with environment(variant, npu=True) as (python, env, root):
+            env["MINDIESD_FLASH_ATTN_SDIST"] = str(archive)
+            target = PARTS / "spans" / variant
+            run(
+                python,
+                src / "build/block_causal/build_spans_kernels.py",
+                "--variant",
+                variant,
+                "--plugin",
+                PARTS / variant / PLUGIN,
+                "--output",
+                target,
+                env=env,
+                cwd=root,
+            )
+            record = json.loads((target / "target.json").read_text())
+            check(record["variant"] == variant, "Wrong Flex variant")
+            check(
+                record["selector"][:4] == [plan["python"], *TORCH[variant], plan["catlass"]],
+                f"Flex producer mismatch: {variant}",
+            )
+
+
+def build_and_repair(src, paths):
+    archive = flex_source(src)
+    BUNDLE.mkdir()
+    with environment("torch213") as (python, env, root):
+        env.update(
+            MINDIESD_MULTI_TORCH_PLUGIN_DIR=str(PARTS),
+            MINDIESD_SPANS_TARGETS=os.pathsep.join(map(str, paths)),
+            MINDIESD_FLASH_ATTN_SDIST=str(archive),
+        )
+        pip(python, "auditwheel==6.8.2", "patchelf", "twine==6.2.0", "wheel", "setuptools>=65.5")
+        raw = root / "raw"
+        run(python, "setup.py", "bdist_wheel", "--dist-dir", raw, cwd=src, env=env)
+        (original,) = raw.glob("*.whl")
+        # Resolve both packages inside the selected venv, including image-provided pairs.
+        libraries = subprocess.check_output([python, CHECKS, "library-paths"], text=True, env=env, cwd=root).strip()
+        env["AUDITWHEEL_LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (libraries, env.get("LD_LIBRARY_PATH"))))
+        run("auditwheel", "show", original, cwd=root, env=env)
+        excluded = [arg for lib in RUNTIME_LIBS for arg in ("--exclude", lib)]
+        run(
+            "auditwheel",
+            "repair",
+            "--only-plat",
+            "--plat",
+            "manylinux_2_35_aarch64",
+            *excluded,
+            "-w",
+            BUNDLE,
+            original,
+            env=env,
+            cwd=root,
+        )
+        (wheel,) = BUNDLE.glob("*.whl")
+        run("auditwheel", "show", wheel, env=env, cwd=root)
+        run(python, "-m", "twine", "check", wheel, env=env, cwd=root)
+        return wheel
+
+
+def package(src, plan):
+    paths = [PARTS / "spans" / v for v in FLEX]
+    check(all((p / "target.json").is_file() for p in paths), "Missing Flex target")
+    wheel = build_and_repair(src, paths)
+    inspect_wheel(wheel, plan["version"], plan["python"])
+    plan.update(wheel=wheel.name, sha256=digest(wheel), runtime_libraries=list(RUNTIME_LIBS))
+    save(BUNDLE / "build-manifest.json", plan)
+    (BUNDLE / "SHA256SUMS").write_text(f"{plan['sha256']}  {wheel.name}\n")
+
+
+def validate(src, plan):
+    (wheel,) = BUNDLE.glob("*.whl")
+    check(wheel.name == plan["wheel"] and digest(wheel) == plan["sha256"], "Wheel transfer mismatch")
+    checksums = (BUNDLE / "SHA256SUMS").read_text(encoding="utf-8")
+    check(checksums.strip() == f"{plan['sha256']}  {wheel.name}", "Invalid wheel checksum list")
+    inspect_wheel(wheel, plan["version"], plan["python"])
+    passed, spans = [], []
+    for variant in TORCH:
+        with environment(variant, npu=True) as (python, env, root):
+            install = root / "install"
+            pip(python, "--no-index", "--no-deps", "--target", install, wheel)
+            run(python, CHECKS, "installed", install, variant, plan["version"], env=env, cwd=root)
+            passed.append(variant)
+            if variant in FLEX:
+                run(
+                    python,
+                    src / "build/block_causal/verify_spans_wheel.py",
+                    wheel,
+                    env=env,
+                    cwd=root,
+                )
+                spans.append(variant)
+    check(digest(wheel) == plan["sha256"], "Wheel changed during validation")
+    save(
+        BUNDLE / "test-report.json",
+        dict(
+            identity(),
+            source_sha=plan["source_sha"],
+            sha256=plan["sha256"],
+            device="A5",
+            passed=passed,
+            spans_passed=spans,
+            mul_add_dtypes=["float16", "bfloat16"],
+        ),
+    )
+
+
+def main(stage):
+    check(sysconfig.get_config_var("SOABI") == "cpython-312-aarch64-linux-gnu", "ARM cp312 required")
+    check(os.environ["MINDIESD_WHEEL_MODE"] == "multi_torch", "Only multi_torch is supported")
+    cann = CANN_BY_IMAGE[os.environ["RELEASE_IMAGE"]]
+    for module in ("compiler", "opp"):
+        info = Path(os.environ["ASCEND_TOOLKIT_HOME"]) / module / "version.info"
+        check(f"Version={cann}" in info.read_text().splitlines(), f"CANN version mismatch: {info}")
+    run_info = identity()
+    with TemporaryDirectory(prefix="release-") as tmp:
+        src = Path(tmp) / "source"
+        if stage == "plugins":
+            plan = prepare(src, run_info)
+            plan.update(
+                python=platform.python_version(),
+                glibc=platform.libc_ver()[1],
+            )
+        else:
+            directory = BUNDLE if stage == "validate" else PARTS
+            plan = json.loads((directory / "build-manifest.json").read_text())
+            check_plan(plan, run_info)
+            check(
+                plan["python"] == platform.python_version() and plan["image"] == os.environ["RELEASE_IMAGE"],
+                "Release image or Python version changed",
+            )
+            if stage != "validate":
+                check(
+                    plan["plugins"] == {v: digest(PARTS / v / PLUGIN) for v in TORCH},
+                    "Plugin mismatch",
+                )
+            checkout(src, plan["source_sha"])
+        os.environ.update(MINDIE_SD_VERSION_OVERRIDE=plan["version"], ASCEND_COMPUTE_UNIT=";".join(SOCS))
+        version = subprocess.check_output([sys.executable, "version.py"], cwd=src, text=True).strip()
+        check(version == plan["version"], "Version override was not honored")
+        print(stage, plan["source_sha"], version, PLATFORM, flush=True)
+        {"plugins": plugins, "flex": flex, "package": package, "validate": validate}[stage](src, plan)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

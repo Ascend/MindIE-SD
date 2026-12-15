@@ -1,0 +1,142 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+
+name: Manual ARM multi-Torch wheel validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: "上游 dev 提交（留空使用最新提交，也可指定 7 至 40 位 SHA）"
+        type: string
+        required: false
+      version:
+        description: "正式格式 X.Y.Z（留空取 PyPI 最新稳定版本的补丁号加一）"
+        type: string
+        required: false
+
+concurrency:
+  enable: true
+  max: 1
+  exceed-action: QUEUE
+
+env:
+  RELEASE_IMAGE: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+
+jobs:
+  plugins:
+    permissions:
+      repository: read
+    if: ${{ atomgit.repository == 'Ascend/MindIE-SD' && atomgit.ref == 'refs/heads/dev' }}
+    name: Compile seven ARM plugins
+    select: selected_by_default
+    runs-on: [self-hosted, mindie, arm, cpu=32]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Compile seven ARM plugins
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: bash .gitcode/ci/build_release_wheel.sh plugins
+      - name: Upload arm-plugins
+        uses: upload-artifact
+        with:
+          name: arm-plugins
+          path: parts/
+          if-no-files-found: error
+
+  flex:
+    permissions:
+      repository: read
+    name: Generate A5 Flex targets
+    select: selected_by_default
+    needs: [plugins]
+    runs-on: [self-hosted, default, arm, A5=1]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download arm-plugins
+        uses: download-artifact
+        with:
+          name: arm-plugins
+          path: parts/
+      - name: Generate A5 Flex targets
+        run: bash .gitcode/ci/build_release_wheel.sh flex
+      - name: Upload arm-with-flex
+        uses: upload-artifact
+        with:
+          name: arm-with-flex
+          path: parts/
+          if-no-files-found: error
+
+  package:
+    permissions:
+      repository: read
+    name: Build and repair one cp312 multi-Torch wheel
+    select: selected_by_default
+    needs: [flex]
+    runs-on: [self-hosted, mindie, arm, cpu=32]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download arm-with-flex
+        uses: download-artifact
+        with:
+          name: arm-with-flex
+          path: parts/
+      - name: Build and repair one cp312 multi-Torch wheel
+        run: bash .gitcode/ci/build_release_wheel.sh package
+      - name: Upload arm-wheel
+        uses: upload-artifact
+        with:
+          name: arm-wheel
+          path: bundle/
+          if-no-files-found: error
+
+  validate:
+    permissions:
+      repository: read
+    name: Test the repaired wheel on A5
+    select: selected_by_default
+    needs: [package]
+    runs-on: [self-hosted, default, arm, A5=1]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download arm-wheel
+        uses: download-artifact
+        with:
+          name: arm-wheel
+          path: bundle/
+      - name: Test the repaired wheel on A5
+        run: bash .gitcode/ci/build_release_wheel.sh validate
+      - name: Upload arm-verified
+        uses: upload-artifact
+        with:
+          name: arm-verified
+          path: bundle/
+          if-no-files-found: error
