@@ -36,7 +36,18 @@ _A5_DEPRECATED_OP_TYPES = {"ascend_laser_attention", "prompt_flash_attn"}
 # and can break whole-graph compilation (aclgraph_with_compile / npugraph_ex). The
 # decorator below is applied conditionally at the end of this module (default on) so
 # the behavior can be re-validated on the NPU without editing the source.
-def attention_forward(query, key, value, attn_mask=None, scale=None, fused=True, head_first=False, **kwargs):
+def attention_forward(
+    query,
+    key,
+    value,
+    attn_mask=None,
+    scale=None,
+    fused=True,
+    head_first=False,
+    *,
+    fused_preprocess: bool = False,
+    **kwargs,
+):
     """
     Attention forward function for npu. Input layout must be 'BSND' or 'BNSD'.
     Args:
@@ -54,6 +65,9 @@ def attention_forward(query, key, value, attn_mask=None, scale=None, fused=True,
             Whether to use the fusion operator. Set 'False' to use original calculation.
         head_first (bool):
             In the layout of q k v, if N is before S, set to True; otherwise, set to False.
+        fused_preprocess (bool, optional):
+            If True, LaserAttention tries fused layout conversion and padding for eligible FP16 BSND inputs.
+            Defaults to False. This option does not force operator selection.
         kwargs:
             opt_mode ('str', *optional*, defaults to `runtime`):
                 The mode to dispatch fused op. Only takes effect when fused is set to 'True'.
@@ -70,6 +84,8 @@ def attention_forward(query, key, value, attn_mask=None, scale=None, fused=True,
 
     input_params = (query, key, value, attn_mask, scale, fused)
     check_input_params(input_params)
+    if not isinstance(fused_preprocess, bool):
+        raise ParametersInvalid(f"fused_preprocess must be bool, but got {type(fused_preprocess)}.")
     if not head_first:
         attn_param = AttentionParam(
             query.shape[0], query.shape[-2], query.shape[-1], query.shape[1], key.shape[1], query.dtype, head_first
@@ -79,6 +95,7 @@ def attention_forward(query, key, value, attn_mask=None, scale=None, fused=True,
             query.shape[0], query.shape[1], query.shape[-1], query.shape[2], key.shape[2], query.dtype, head_first
         )
     attn_param.has_mask = attn_mask is not None
+    attn_param.fused_preprocess = fused_preprocess
     if scale is None:
         scale = attn_param.head_dim**-0.5
     if not fused:

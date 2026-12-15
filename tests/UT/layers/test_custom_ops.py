@@ -139,15 +139,17 @@ class TestCustomOps(unittest.TestCase):
     def test_laser_attention_preprocess_fake_shape(self):
         from mindiesd.layers._custom_ops import attention_preprocess_fake
 
-        for shape in ((2, 65, 8, 16), (65, 8, 16)):
-            query = torch.empty(shape, dtype=torch.float16, device="meta")
-            outputs = attention_preprocess_fake(query, query, query, 32)
-            expected = (2, 96, 8, 16) if len(shape) == 4 else (96, 8, 16)
-            self.assertEqual(len(outputs), 3)
-            for output in outputs:
-                self.assertEqual(tuple(output.shape), expected)
-                self.assertEqual(output.dtype, query.dtype)
-                self.assertEqual(output.device.type, "meta")
+        # The native plugin converts BSND to padded BNSD and always returns FP16.
+        for shape, expected in (((2, 65, 8, 16), (2, 8, 96, 16)), ((1, 64, 8, 16), (1, 8, 64, 16))):
+            for dtype in (torch.float16, torch.bfloat16):
+                with self.subTest(shape=shape, dtype=dtype):
+                    query = torch.empty(shape, dtype=dtype, device="meta")
+                    outputs = attention_preprocess_fake(query, query, query, 32)
+                    self.assertEqual(len(outputs), 3)
+                    for output in outputs:
+                        self.assertEqual(tuple(output.shape), expected)
+                        self.assertEqual(output.dtype, torch.float16)
+                        self.assertEqual(output.device.type, "meta")
 
 
 if __name__ == '__main__':

@@ -71,6 +71,46 @@ class AscendLaserAttention(AttentionOperateBase):
         return query.contiguous(), key.contiguous(), value.contiguous()
 
     @staticmethod
+    def _try_fused_preprocess(query, key, value, head_first, mask):
+        """Fuse eligible FP16 BSND inputs without changing BF16 Q/K semantics."""
+        if head_first or mask is not None or torch.compiler.is_compiling():
+            return None
+        tensors = (query, key, value)
+        if any(t.dim() != 4 or t.dtype != torch.float16 for t in tensors):
+            return None
+        if any(t.device.type not in ("npu", "privateuseone") for t in tensors):
+            return None
+        if any(t.device != query.device or t.requires_grad for t in tensors):
+            return None
+        # The native kernel hardcodes D=128 and reads contiguous BSND storage.
+        batch, _, heads, width = query.shape
+        if batch <= 0 or not 0 < heads <= 128 or width != MAX_DIM:
+            return None
+        if any(t.shape[0] != batch or t.shape[2:] != (heads, width) for t in tensors):
+            return None
+        if any(not 0 < t.shape[1] <= 131072 for t in tensors) or key.shape[1] != value.shape[1]:
+            return None
+        # The kernel computes flattened batch offsets using uint32_t.
+        if any(
+            batch * heads * ((t.shape[1] + SEQLEN_BASE - 1) // SEQLEN_BASE * SEQLEN_BASE) * width >= 2**32
+            for t in tensors
+        ):
+            return None
+        if any(not t.is_contiguous() or t.storage_offset() != 0 for t in tensors):
+            return None
+        if not hasattr(torch.ops.mindiesd, "la_preprocess"):
+            return None
+        # Keep this opt-in eager-only, matching the existing attention paths.
+        if torch.npu.is_current_stream_capturing():
+            return None
+        import torch_npu
+
+        if any(torch_npu.get_npu_format(t) not in (0, 2) for t in tensors):
+            return None
+        # Do not retry a failed asynchronous native operation on another path.
+        return ops.laser_attention_preprocess(query, key, value, SEQLEN_BASE)
+
+    @staticmethod
     def la_postprocess_output(attention_out, dtype, qseqlen, head_dim):
         if dtype != attention_out.dtype:
             attention_out = attention_out.to(torch.float16).to(dtype)
@@ -106,12 +146,20 @@ class AscendLaserAttention(AttentionOperateBase):
             # LA supports padding the KV suffix only. Static and manual dispatch can still select it.
             return FlashAttentionScore.forward_attn_bnsd(attn_param, query, key, value, mask, scale)
         head_first = attn_param.head_first
-        if not head_first:
-            # input layout is bsnd
-            query = query.transpose(1, 2)
-            key = key.transpose(1, 2)
-            value = value.transpose(1, 2)
-        new_query, new_key, new_value = AscendLaserAttention.la_preprocess_input(query, key, value)
+        input_dtype = query.dtype
+        fused_inputs = None
+        if attn_param.fused_preprocess:
+            fused_inputs = cls._try_fused_preprocess(query, key, value, head_first, mask)
+        if fused_inputs is None:
+            if not head_first:
+                # input layout is bsnd
+                query = query.transpose(1, 2)
+                key = key.transpose(1, 2)
+                value = value.transpose(1, 2)
+            new_query, new_key, new_value = cls.la_preprocess_input(query, key, value)
+        else:
+            new_query, new_key, new_value = fused_inputs
+
         pre_tokens = MAX_TOKEN
         if attn_param.kv_seqlen % SEQ_LEN_PAD_BASE != 0:
             pre_tokens = (attn_param.kv_seqlen // SEQ_LEN_PAD_BASE + 1) * SEQ_LEN_PAD_BASE - attn_param.kv_seqlen
@@ -131,7 +179,7 @@ class AscendLaserAttention(AttentionOperateBase):
             1,
             True,
         )
-        out = AscendLaserAttention.la_postprocess_output(output1, query.dtype, attn_param.q_seqlen, attn_param.head_dim)
+        out = AscendLaserAttention.la_postprocess_output(output1, input_dtype, attn_param.q_seqlen, attn_param.head_dim)
 
         if not head_first:
             out = out.transpose(1, 2)

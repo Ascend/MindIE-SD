@@ -23,7 +23,8 @@ def lru_cache_by_attn_param(maxsize=None):
 
         @wraps(func)
         def wrapper(attn_param, *args, **kwargs):
-            cache_key = (attn_param.to_hash(), attn_param.has_mask)
+            # Runtime dispatch caches a function bound to the call options. Keep static table hashes unchanged.
+            cache_key = (attn_param.to_hash(), attn_param.has_mask, attn_param.fused_preprocess)
             if cache_key in cache:
                 cache.move_to_end(cache_key)
                 return cache[cache_key]
@@ -50,6 +51,7 @@ class AttentionParam:
     dtype: torch.dtype
     head_first: bool
     has_mask: bool = False
+    fused_preprocess: bool = False
 
     def to_str(self):
         param_str = (

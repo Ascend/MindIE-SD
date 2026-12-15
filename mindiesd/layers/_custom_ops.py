@@ -477,44 +477,35 @@ def attention_fake(
 
 
 def laser_attention_preprocess(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int = 256
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     return getattr(torch.ops.mindiesd, "la_preprocess")(query, key, value, align_len)
 
 
 @register_ops.register_mindie_fake_op("la_preprocess")
 def attention_preprocess_fake(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int = 256
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    batch_size = query.shape[0]
-    head_num = query.shape[2] if query.dim() == 4 else query.shape[1]
-    head_dim = query.shape[3] if query.dim() == 4 else query.shape[2]
-    q_seq_len = query.shape[1] if query.dim() == 4 else query.shape[0]
-    k_seq_len = key.shape[1] if key.dim() == 4 else key.shape[0]
-    v_seq_len = value.shape[1] if value.dim() == 4 else value.shape[0]
+    # Match csrc/plugin/la_preprocess.cpp: 4D BSND -> padded BNSD, always FP16.
+    # Meta dispatch omits arguments equal to the schema default, so align_len keeps that default.
+    if align_len <= 0:
+        raise ValueError("align_len must be positive")
+    if any(t.dim() != 4 for t in (query, key, value)):
+        raise ValueError("la_preprocess requires 4D BSND inputs")
+    if key.shape[2] != query.shape[2] or value.shape[2] != query.shape[2]:
+        raise ValueError("head_num of query/key/value must match")
+    if key.shape[3] != query.shape[3] or value.shape[3] != query.shape[3]:
+        raise ValueError("head_dim of query/key/value must match")
 
-    def pad_length(length):
-        return (length + align_len - 1) // align_len * align_len
+    def output_for(tensor):
+        padded = (tensor.shape[1] + align_len - 1) // align_len * align_len
+        return torch.empty(
+            (query.shape[0], tensor.shape[2], padded, tensor.shape[3]),
+            device=tensor.device,
+            dtype=torch.float16,
+        )
 
-    q_padded_seq_len = pad_length(q_seq_len)
-    k_padded_seq_len = pad_length(k_seq_len)
-    v_padded_seq_len = pad_length(v_seq_len)
-
-    def create_padded_tensor(tensor, padded_seq_len):
-        if tensor.dim() == 4:
-            return torch.empty(
-                [batch_size, padded_seq_len, head_num, head_dim],
-                device=tensor.device,
-                dtype=tensor.dtype,
-            )
-        else:
-            return torch.empty([padded_seq_len, head_num, head_dim], device=tensor.device, dtype=tensor.dtype)
-
-    out_query = create_padded_tensor(query, q_padded_seq_len)
-    out_key = create_padded_tensor(key, k_padded_seq_len)
-    out_value = create_padded_tensor(value, v_padded_seq_len)
-
-    return out_query, out_key, out_value
+    return output_for(query), output_for(key), output_for(value)
 
 
 def rain_fusion_attention(

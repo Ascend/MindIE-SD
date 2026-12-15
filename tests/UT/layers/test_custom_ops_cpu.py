@@ -242,12 +242,48 @@ def test_four_over_six_rejects_impl_mode_argument():
     native.assert_not_called()
 
 
-@pytest.mark.parametrize("shape", [(3, 2, 8), (2, 3, 2, 8)])
-def test_laser_preprocess_padding_contract(shape):
-    q = torch.ones(shape)
+@pytest.mark.parametrize("shape,expected", [((1, 3, 2, 8), (1, 2, 4, 8)), ((2, 3, 2, 8), (2, 2, 4, 8))])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_laser_preprocess_padding_contract(shape, expected, dtype):
+    q = torch.ones(shape, dtype=dtype)
     outputs = ops.attention_preprocess_fake(q, q, q, 4)
-    expected = (4, 2, 8) if len(shape) == 3 else (2, 4, 2, 8)
+    assert len(outputs) == 3
     assert all(tensor.shape == expected for tensor in outputs)
+    assert all(tensor.dtype == torch.float16 and tensor.device == q.device for tensor in outputs)
+
+
+def test_laser_preprocess_rejects_3d_input():
+    q = torch.ones(3, 2, 8)
+    with pytest.raises(ValueError, match="4D BSND"):
+        ops.attention_preprocess_fake(q, q, q, 4)
+
+
+@pytest.mark.parametrize("args,expected", [((), 256), ((256,), 256), ((512,), 512)])
+def test_laser_preprocess_wrapper_forwards_alignment(args, expected):
+    q, k, v = (torch.empty(1, 65, 2, 128, dtype=torch.float16) for _ in range(3))
+    with patch.object(torch.ops.mindiesd, "la_preprocess", create=True) as native:
+        result = ops.laser_attention_preprocess(q, k, v, *args)
+    native.assert_called_once_with(q, k, v, expected)
+    assert result is native.return_value
+
+
+def test_laser_preprocess_defaults_to_schema_alignment():
+    q = torch.ones(1, 3, 2, 8)
+    outputs = ops.attention_preprocess_fake(q, q, q)
+    assert all(tensor.shape == (1, 2, 256, 8) for tensor in outputs)
+
+
+@pytest.mark.parametrize(
+    "field,shapes",
+    [
+        ("head_num", ((1, 3, 8, 128), (1, 3, 2, 128), (1, 3, 2, 128))),
+        ("head_dim", ((1, 3, 8, 128), (1, 3, 8, 64), (1, 3, 8, 64))),
+    ],
+)
+def test_laser_preprocess_rejects_mismatched_heads(field, shapes):
+    query, key, value = (torch.empty(shape) for shape in shapes)
+    with pytest.raises(ValueError, match=f"{field} of query/key/value must match"):
+        ops.attention_preprocess_fake(query, key, value, 4)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])

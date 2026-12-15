@@ -1,3 +1,4 @@
+<!-- markdownlint-configure-file { "MD024": { "siblings_only": true } } -->
 # 核心加速API
 
 本文档描述 `mindiesd` 包通过 `layers` 模块对外暴露的接口。所有接口均可通过 `from mindiesd import <接口名>` 直接导入使用。
@@ -31,6 +32,8 @@ attention_forward(
     scale=None,
     fused=True,
     head_first=False,
+    *,
+    fused_preprocess=False,
     **kwargs
 ) -> torch.Tensor
 ```
@@ -46,6 +49,7 @@ attention_forward(
 |scale| `float` | 否 | `None` | 缩放因子，为 `None` 时自动取 `head_dim ** -0.5` |
 |fused| `bool` | 否 | `True` | 是否使用融合算子，`False` 时回退到原生计算 |
 |head_first| `bool` | 否 | `False` | 头维度是否在序列维度之前，`True` 表示 `[B,N,S,D]`，`False` 表示 `[B,S,N,D]` |
+|fused_preprocess| `bool` | 否 | `False` | 仅限关键字传参。选中 LaserAttention 时，设为 `True` 可尝试融合 FP16 BSND 输入的布局转换和序列补齐。要求头维为 128、输入连续、存储偏移为 0 且无需梯度。不满足条件时沿用原预处理。该参数不改变算子选择规则。 |
 |kwargs.opt_mode| `str` | 否 | `"runtime"` | 算子调度模式，支持 `"runtime"`、`"static"`、`"manual"` |
 |kwargs.op_type| `str` | 否 | `"fused_attn_score"` | 算子类型，仅在 `opt_mode="manual"` 时生效，支持 `"prompt_flash_attn"`、`"fused_attn_score"`、`"ascend_laser_attention"` |
 |kwargs.layout| `str` | 否 | `"BNSD"` | 算子布局，仅在 `opt_mode="manual"` 时生效，支持 `"BNSD"`、`"BSND"`、`"BSH"` |

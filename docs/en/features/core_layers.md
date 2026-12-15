@@ -32,6 +32,8 @@ attention_forward(
     scale=None,
     fused=True,
     head_first=False,
+    *,
+    fused_preprocess=False,
     **kwargs
 ) -> torch.Tensor
 ```
@@ -47,6 +49,7 @@ attention_forward(
 |scale| `float` | No | `None` | Scaling factor, defaults to `head_dim ** -0.5` when `None` |
 |fused| `bool` | No | `True` | Whether to use fused operator, falls back to native computation when `False` |
 |head_first| `bool` | No | `False` | Whether the head dimension precedes the sequence dimension. `True` means `[B,N,S,D]`, `False` means `[B,S,N,D]` |
+|fused_preprocess| `bool` | No | `False` | Keyword only. When LaserAttention is selected, set to `True` to try fused layout conversion and sequence padding for contiguous FP16 BSND inputs with head dimension 128, zero storage offset and no gradients. Unsupported inputs use the original preprocessing. This option does not force operator selection. |
 |kwargs.opt_mode| `str` | No | `"runtime"` | Operator scheduling mode, supports `"runtime"`, `"static"`, `"manual"` |
 |kwargs.op_type| `str` | No | `"fused_attn_score"` | Operator type, only effective when `opt_mode="manual"`. Supports `"prompt_flash_attn"`, `"fused_attn_score"`, `"ascend_laser_attention"` |
 |kwargs.layout| `str` | No | `"BNSD"` | Operator layout, only effective when `opt_mode="manual"`. Supports `"BNSD"`, `"BSND"`, `"BSH"` |
