@@ -182,7 +182,9 @@ def sparse_attention(
         cdf_threshold (float, default to 1.0):
             Only takes effect when sparse_type is 'ada_bsa'.
         sparsity:
-            Sparse ratio, the value range is [0, 1], where 0 represents not using sparse algo.
+            Target drop ratio for the top-k KV block selection, in [0, 1]; 0 disables sparsity.
+            Text and protected first-frame KV blocks are additionally kept dense after top-k
+            selection, so the realized drop ratio can be lower than this value.
         precision (str, default to 'bf16'):
             Kernel precision mode for sparse_type='rf_v3':
               - 'mix': EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8).

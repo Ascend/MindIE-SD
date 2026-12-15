@@ -640,7 +640,9 @@ def bsa_sparse_attention_v3(
         latent_shape_q:      (t, h, w) for query; t*h*w == S. Omit in multi-span mode.
         latent_shape_k:      (t, h, w) for key/value, default equals latent_shape_q
         txt_len:             text token length (currently only 0 is supported)
-        sparsity:            sparsity ratio [0, 1); 0 means no sparsity
+        sparsity:            Target drop ratio [0, 1) for top-k KV block selection; 0 means no
+                             sparsity. Text and protected first-frame blocks are additionally
+                             kept dense, so the realized drop ratio may be lower.
         input_layout:        'BSND' or 'BNSD'
         head_num:            number of query heads; inferred from q if None
         num_key_value_heads: number of KV heads (GQA), default equals head_num
