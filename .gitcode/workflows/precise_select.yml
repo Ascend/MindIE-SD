@@ -24,6 +24,9 @@ jobs:
     select: always
     continue-on-error: true
     runs-on: [self-hosted, default, x86, cpu=2]
+    permissions:
+      repository: read
+      pr: read
     timeout-minutes: 30
     container:
       image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/common:latest
