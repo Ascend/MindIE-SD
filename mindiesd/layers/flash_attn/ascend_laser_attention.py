@@ -23,9 +23,7 @@ from .fused_attn_score import FlashAttentionScore
 SEQ_LEN_PAD_BASE = 256
 MAX_TOKEN = 2**31 - 1
 MAX_DIM = 128
-MIN_SEQLEN_SELF = 4000
-MIN_SEQLEN_CROSS = 118404
-MAX_SEQLEN_CROSS = 119056
+MIN_SEQLEN = 4000
 SEQLEN_BASE = 256
 DIM_BASE = 128
 SEQLEN_INDEX = -2
@@ -123,12 +121,7 @@ class AscendLaserAttention(AttentionOperateBase):
             return False
         if attn_param.head_dim > MAX_DIM and attn_param.head_dim != 256:
             return False
-        if attn_param.q_seqlen == attn_param.kv_seqlen:
-            return attn_param.q_seqlen >= MIN_SEQLEN_SELF
-        else:
-            return (MIN_SEQLEN_CROSS <= attn_param.q_seqlen <= MAX_SEQLEN_CROSS) and (
-                MIN_SEQLEN_CROSS <= attn_param.kv_seqlen <= MAX_SEQLEN_CROSS
-            )
+        return attn_param.q_seqlen >= MIN_SEQLEN and attn_param.kv_seqlen >= MIN_SEQLEN
 
     @classmethod
     def forward_attn_bnsd(

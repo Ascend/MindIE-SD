@@ -78,6 +78,35 @@ class TestLaserAttentionLayerContract(unittest.TestCase):
         self.assertTrue(torch.equal(output, raw.half().bfloat16()[:, :, :255, :64]))
         self.assertFalse(torch.equal(output, raw.bfloat16()[:, :, :255, :64]))
 
+    def test_is_supported_shape_supports_general_q_kv_seqlen(self):
+        supported = [
+            (4000, 4000, 128),
+            (4000, 4096, 128),
+            (4096, 4000, 128),
+            (4128, 4113, 128),
+            (5280, 8800, 128),
+            (8800, 5280, 128),
+            (16416, 16401, 128),
+            (118404, 119056, 128),
+            (4096, 8192, 64),
+        ]
+        for q_seqlen, kv_seqlen, head_dim in supported:
+            with self.subTest(supported=(q_seqlen, kv_seqlen, head_dim)):
+                param = AttentionParam(1, 24, head_dim, q_seqlen, kv_seqlen, torch.bfloat16, True)
+                self.assertTrue(la.AscendLaserAttention.is_supported_shape(param))
+
+        unsupported = [
+            (3999, 3999, 128),
+            (3999, 8800, 128),
+            (8800, 3999, 128),
+            (2048, 4096, 128),
+            (16416, 16401, 129),
+        ]
+        for q_seqlen, kv_seqlen, head_dim in unsupported:
+            with self.subTest(unsupported=(q_seqlen, kv_seqlen, head_dim)):
+                param = AttentionParam(1, 24, head_dim, q_seqlen, kv_seqlen, torch.bfloat16, True)
+                self.assertFalse(la.AscendLaserAttention.is_supported_shape(param))
+
 
 if __name__ == "__main__":
     unittest.main()
