@@ -46,16 +46,16 @@ MiniMax-H3-Image/
 
 #### 官方 Docker 镜像
 
-MiniMax-H3-Image 从 vLLM-Omni 0.33（当前最新版本）开始适配，后续 vLLM-Omni 版本会继续更新并保持支持。请通过 [vLLM-Omni 镜像仓库](https://quay.io/repository/ascend/vllm-omni?tab=tags)选择与所用机型匹配、包含 vLLM-Omni 0.33 或更高版本的官方镜像：
+MiniMax-H3-Image 从 vLLM-Omni 0.33 开始适配，后续 vLLM-Omni 版本会继续更新并保持支持。请通过 [vLLM-Omni 镜像仓库](https://quay.io/repository/ascend/vllm-omni?tab=tags)选择与所用机型匹配、包含 vLLM-Omni 0.33 或更高版本的官方镜像：
 
 | 适用产品 | 镜像 Tag |
 | --- | --- |
-| Atlas 800I A2推理服务器 | `quay.io/ascend/vllm-omni:v0.33.0rc1` |
-| Atlas 800T A3超节点服务器 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a3` |
-| Atlas 350加速卡 | `quay.io/ascend/vllm-omni:v0.33.0rc1-a5` |
+| Atlas 800I A2推理服务器 | `quay.io/ascend/vllm-omni:v0.34.0` |
+| Atlas 800T A3超节点服务器 | `quay.io/ascend/vllm-omni:v0.34.0-a3` |
+| Atlas 350加速卡 | `quay.io/ascend/vllm-omni:v0.34.0-a5` |
 
 ```bash
-export IMAGE=quay.io/ascend/vllm-omni:v0.33.0rc1-a3
+export IMAGE=quay.io/ascend/vllm-omni:v0.34.0-a3
 export CONTAINER_NAME=h3-image
 
 docker run -it -u root --name ${CONTAINER_NAME} \
