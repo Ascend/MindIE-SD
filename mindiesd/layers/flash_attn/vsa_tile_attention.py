@@ -16,7 +16,13 @@ from decimal import Decimal
 import torch
 import torch_npu
 
-from .sparse_flash_attn_rf_v3 import _bsa_dispatch, _eagle_qbsa_quant_qkv
+from .sparse_flash_attn_rf_v3 import _eagle_qbsa_quant_qkv
+from .vsa_backend import (
+    correct_padding as _correct_padding,
+    unquantized_tile_attention as _unquantized_tile_attention,
+    tile_scores,
+    select_tiles,
+)
 
 
 def quantized_vsa_tile_attention(
@@ -77,39 +83,6 @@ def quantized_vsa_tile_attention(
         output_dtype=torch.bfloat16,
     )
     return _correct_padding(out, lse, mask, sizes, block_size, kv_block)
-
-
-def _unquantized_tile_attention(query, key, value, mask, sizes, scale, *, block_size, bsa_backend, dtype):
-    q, k, v = (x.transpose(1, 2).to(dtype=dtype).contiguous() for x in (query, key, value))
-    lengths = [q.shape[2]] * q.shape[0]
-    kwargs = dict(
-        query=q,
-        key=k,
-        value=v,
-        block_sparse_mask=mask.to(torch.int8).contiguous(),
-        block_shape=[block_size, block_size],
-        q_input_layout="BNSD",
-        kv_input_layout="BNSD",
-        num_key_value_heads=q.shape[1],
-        scale_value=scale,
-        inner_precise=4,
-        softmax_lse_flag=1,
-        actual_seq_lengths=lengths,
-        actual_seq_lengths_kv=lengths,
-    )
-    out, lse = _bsa_dispatch(kwargs, bsa_backend)
-    return _correct_padding(out, lse, mask, sizes, block_size, block_size).to(query.dtype)
-
-
-def _correct_padding(out, lse, mask, sizes, block_size, kv_block):
-    # Zero K/V padding contributes exp(0) to the denominator and zero to the numerator.
-    padded_keys = (mask * (kv_block - sizes)).sum(-1).repeat_interleave(block_size, dim=-1).unsqueeze(-1)
-    fraction_valid = 1 - padded_keys * torch.exp(-lse.float())
-    valid_query = (torch.arange(block_size, device=sizes.device) < sizes[:, None]).flatten()
-    normalizable = valid_query[None, None, :, None] & torch.isfinite(fraction_valid) & (fraction_valid > 0)
-    denominator = torch.where(normalizable, fraction_valid, 1.0)
-    corrected = torch.where(normalizable, out.float() / denominator, 0.0)
-    return corrected.to(out.dtype).transpose(1, 2).contiguous()
 
 
 def _mean_pool_tiles(x: torch.Tensor, sizes: torch.Tensor) -> torch.Tensor:
@@ -175,12 +148,12 @@ def vsa_region_attention(
         mask = torch.ones((query.shape[0], query.shape[2], blocks, blocks), dtype=torch.bool, device=query.device)
         return fine_attention(q, k, v, mask, tile_sizes, scale)[:, inverse].contiguous()
 
-    scores = torch.matmul(_mean_pool_tiles(q, tile_sizes), _mean_pool_tiles(k, tile_sizes).transpose(-1, -2)) * scale
+    scores = tile_scores(_mean_pool_tiles(q, tile_sizes), _mean_pool_tiles(k, tile_sizes), scale)
     mask = torch.zeros_like(scores, dtype=torch.bool)
     for (start, end), keep in zip(regions, keep_blocks, strict=True):
         if not prefix_blocks <= start < end <= blocks or not 1 <= keep <= end - start:
             raise ValueError("Invalid VSA region or keep budget")
-        indices = scores[..., prefix_blocks:, start:end].topk(keep, dim=-1).indices + start
+        indices = select_tiles(scores[..., prefix_blocks:, start:end], keep, sorted_indices=True) + start
         mask[..., prefix_blocks:, :].scatter_(-1, indices, True)
     mask[..., :prefix_blocks] = True
     mask[..., :prefix_blocks, :] = True

@@ -115,7 +115,10 @@ def test_unquantized_attention(width, backend, precision, mode):
         assert kwargs["block_sparse_mask"].all()
         return torch.full_like(kwargs["query"], 3 / block), torch.full((1, 1, block, 1), float(block)).log()
 
-    with patch.object(vsa, "_bsa_dispatch", dispatch), patch.object(vsa, "_eagle_qbsa_quant_qkv") as quant:
+    with (
+        patch("mindiesd.layers.flash_attn.sparse_flash_attn_rf_v3._bsa_dispatch", dispatch),
+        patch.object(vsa, "_eagle_qbsa_quant_qkv") as quant,
+    ):
         out = vsa.vsa_attention(
             x,
             x,

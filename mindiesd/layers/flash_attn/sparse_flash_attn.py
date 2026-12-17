@@ -144,7 +144,15 @@ def sparse_attention(
             On A5 devices, when sparse_type='rf_v2' is routed to 'rf_v3', this value is forced to 4
             because the v3 operator requires inner_precise=4 on 950 chips.
         sparse_type (str, default to None):
-            Sparse type, only supports: 'rf_v2', 'rf_v3', 'ada_bsa'.
+            Sparse type: 'rf_v2', 'rf_v3', 'ada_bsa', or opt-in 'vsa2'.
+            VSA2 requires vsa2_model='wan' or 'qwen'. vsa2_enabled=False
+            selects dense attention; both models require explicit zero-based step_index.
+            Validated 50-step presets use 97% fine sparsity for Wan (10120 tokens),
+            and 95% for Qwen (2304 image tokens plus a positive text prefix).
+            These fixed presets include compensation; the generic sparsity and
+            block_size arguments do not configure VSA2. Dense text edges count
+            toward the Qwen budget. Shapes or text lengths outside that budget
+            use dense SDPA, preserving mask and scale.
             On A5 devices:
               - 'rf_v2' is automatically routed to 'rf_v3' (higher-performance equivalent).
               - 'ada_bsa' raises ParametersInvalid; a successor operator is planned for the next release.
@@ -208,9 +216,39 @@ def sparse_attention(
             Mix always uses Eagle Quant BSA; either backend selection accepts it.
         exec_kernel (str, optional):
             Compatibility selection 'eagle_bsa' maps to bsa_backend='eagle'.
+        vsa2_model (str, keyword argument):
+            Fixed VSA2 policy: 'wan' or 'qwen'. Passed through kwargs.
+        vsa2_enabled (bool, keyword argument, default to True):
+            False selects dense SDPA when sparse_type='vsa2'.
+        step_index (int, keyword argument):
+            Explicit zero-based denoising step for enabled VSA2.
+        num_inference_steps (int, keyword argument, default to 50):
+            Total denoising steps; validated VSA2 policies require 50.
         pre_rearranged (bool):
             BF16 RF-v3 inputs already follow RF order; preserve that output order.
     """
+    if sparse_type == "vsa2":
+        from .vsa2.dispatch import dispatch
+
+        if any(x is not None for x in (video_spans, image_spans, image_sparsity)) or pre_rearranged:
+            raise ParametersInvalid("VSA2 does not accept explicit span layouts or pre_rearranged inputs")
+        if bsa_backend not in (None, "cann") or exec_kernel is not None or precision != "bf16":
+            raise ParametersInvalid("VSA2 requires BF16 with the CANN backend")
+        return dispatch(
+            q,
+            k,
+            v,
+            model=kwargs.get("vsa2_model"),
+            enabled=kwargs.get("vsa2_enabled", True),
+            input_layout=input_layout,
+            text_length=txt_len,
+            step_index=kwargs.get("step_index"),
+            num_inference_steps=kwargs.get("num_inference_steps", 50),
+            attn_mask=attn_mask,
+            scale=scale,
+            is_causal=is_causal,
+            supported_device=is_a5_device(),
+        )
     check_params(input_layout, sparse_type)
     sparse_type, inner_precise = _resolve_sparse_type_for_a5(sparse_type, inner_precise)
     if sparse_type == "rf_v3" and precision not in ("bf16", "fp16", "mix", "fp8", "mxfp8", "mxfp4"):
