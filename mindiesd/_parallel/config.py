@@ -28,6 +28,7 @@ class ParallelConfig:
     precision: str
     sparse_type: str
     block_size_kv: int
+    cp_rank: int = 0
 
 
 def _derive_head_partition(heads, ulysses_size, chunking, head_groups):

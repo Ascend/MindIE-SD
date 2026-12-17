@@ -20,7 +20,7 @@ from .distributed_quant import (
     PlaceholderQuantizer,
     QKVScales,
 )
-from .geometry import build_placeholder_pool_mapping, derive_plan
+from .geometry import build_pool_mapping, derive_plan
 from .packet import MixWire, PacketFields, PacketWire, PlaceholderWire, derive_packet_layout
 from .topology import get_heads_for_round, restore_output_heads, select_heads_by_destination
 
@@ -58,7 +58,7 @@ def build_chain(config, state, *, device):
     # The communication-only path also uses the caller's RF-ordered input layout.
     consumer_cls.validate_layout(config)
     if config.precision == "placeholder_mix":
-        mapping = build_placeholder_pool_mapping(config)
+        mapping = build_pool_mapping(config)
         plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size, pool_mapping=mapping)
         layout = derive_packet_layout(
             local_seq_len=config.local_seq_len,

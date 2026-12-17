@@ -23,6 +23,10 @@ class RowShard:
     stop: int
     physical_stop: int
 
+    @property
+    def valid_rows(self):
+        return self.stop - self.start
+
     def __post_init__(self):
         if not 0 <= self.start <= self.stop <= self.physical_stop:
             raise ValueError("invalid RF row extent")
@@ -61,3 +65,19 @@ def restore_output_heads(output, round_id, num_rounds, received):
     """Write each computing rank's returned head into its original BSND position."""
     heads = get_heads_for_round(round_id, num_rounds)
     select_heads_by_destination(output[0], heads, head_dim=1).copy_(received)
+
+
+def get_cp_window(cfg, owner):
+    "Global extent of one CP segment after U exchange, excluding padding from stop."
+    capacity = cfg.ulysses_size * cfg.local_seq_len
+    start = owner * capacity
+    end = start + capacity
+    return RowShard(owner, start, max(start, min(end, cfg.valid_seq_len)), end)
+
+
+def get_source_rows(cfg):
+    base = get_cp_window(cfg, cfg.cp_rank).start
+    for rank in range(cfg.ulysses_size):
+        start = base + rank * cfg.local_seq_len
+        end = start + cfg.local_seq_len
+        yield RowShard(rank, start, max(start, min(end, cfg.valid_seq_len)), end)

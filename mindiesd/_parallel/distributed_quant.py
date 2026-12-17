@@ -62,7 +62,7 @@ class DistributedQuantizer(Protocol):
 
 
 class MixScaleRestorer:
-    """Receive side only. No production MIX encoder is registered yet."""
+    """Restore block scales after the U exchange."""
 
     quant_block_size = 64
 
@@ -118,3 +118,85 @@ class PlaceholderMixQuantizer(MixScaleRestorer):
             scales_to_send=QKVScales(q=qk_scale, k=qk_scale),
             retained_scales=QKVScales(v=v_scale),
         )
+
+
+class MixQuantizer(MixScaleRestorer):
+    """Encode RF-ordered inputs before U exchange. Communicate only boundary maxima and V maxima."""
+
+    quant_block_size = 64
+
+    def __init__(self, plan):
+        super().__init__(plan)
+        self.plan = plan
+
+    @staticmethod
+    def _encode(rows, scales, lead):
+        steps = scales.repeat_interleave(64, dim=0)[lead : lead + len(rows)]
+        divisor = steps.masked_fill(steps == 0, 1).unsqueeze(-1)
+        return torch.round(rows.float() / divisor).to(torch.int8)
+
+    @staticmethod
+    def _encode_v(value, scales, valid):
+        """Scale each head/channel across valid tokens and keep the BSND padding zero."""
+        divisor = scales.masked_fill(scales == 0, 1)
+        normalized = value[:, :valid].float() / divisor
+        encoded = normalized.clamp(-448, 448).to(torch.float8_e4m3fn)
+
+        # Copy as bytes so padding and non-contiguous inputs work without FP8 arithmetic.
+        payload = torch.zeros_like(value, dtype=torch.uint8, memory_format=torch.contiguous_format)
+        payload[:, :valid].copy_(encoded.view(torch.uint8))
+        return payload.view(torch.float8_e4m3fn)
+
+    def prepare_local_quantization(self, q, k, v):
+        geometry = self.plan
+        cfg = self.config
+        row = geometry.pool_mapping.rows[cfg.ulysses_rank]
+        valid = row.stop - row.start
+        first, lead = divmod(row.start, 64)
+        maxima = q.new_zeros((len(geometry.boundary_blocks), 2, cfg.heads), dtype=torch.float32)
+        provisional = []
+        for index, x in enumerate((q, k)):
+            rows = x[0, :valid]
+            scales = x.new_zeros((geometry.quant_blocks, cfg.heads), dtype=torch.float32)
+            payload = torch.zeros_like(x, dtype=torch.int8, memory_format=torch.contiguous_format)
+            if valid:
+                amax = rows.abs().amax(-1)
+                padded = torch.nn.functional.pad(amax, (0, 0, lead, -(lead + valid) % 64))
+                blocks = padded.view(-1, 64, cfg.heads).amax(1).float()
+                for slot, block in enumerate(geometry.boundary_blocks):
+                    if first <= block < first + len(blocks):
+                        maxima[slot, index].copy_(blocks[block - first])
+                steps = blocks * (1 / 127)
+                scales[first : first + len(blocks)].copy_(steps)
+                payload[0, :valid].copy_(self._encode(rows, steps, lead))
+            provisional.append((rows, payload, scales))
+        vmax = (
+            v[:, :valid].abs().amax(1).float() if valid else v.new_zeros((1, cfg.heads, cfg.dim), dtype=torch.float32)
+        )
+        stats = torch.cat((maxima.flatten(), vmax.flatten()))
+        return LocalQuantizationResult((provisional, v), stats)
+
+    def finalize_quantization(self, local, aligned_stats):
+        aligned = aligned_stats
+        plan, cfg = self.plan, self.config
+        row = plan.pool_mapping.rows[cfg.ulysses_rank]
+        provisional, v = local.intermediate
+        split = len(plan.boundary_blocks) * 2 * cfg.heads
+        edges = aligned[:split].reshape(len(plan.boundary_blocks), 2, cfg.heads)
+        for slot, block in enumerate(plan.boundary_blocks):
+            begin = max(row.start, block * 64) - row.start
+            end = min(row.stop, (block + 1) * 64) - row.start
+            if end <= begin:
+                continue
+            for index, (rows, payload, scales) in enumerate(provisional):
+                step = edges[slot, index] * (1 / 127)
+                scales[block].copy_(step)
+                divisor = step.masked_fill(step == 0, 1)
+                fixed = torch.round(rows[begin:end].float() / divisor[:, None])
+                payload[0, begin:end].copy_(fixed.to(torch.int8))
+
+        vscale = aligned[split:].view(1, cfg.heads, cfg.dim) / 448.0
+        valid = row.stop - row.start
+        v8 = self._encode_v(v, vscale, valid)
+        (_, query, qs), (_, key, ks) = provisional
+        return QuantizedQKV("mix", LayerQKV(query, key, v8), QKVScales(qs.T, ks.T), QKVScales(v=vscale))

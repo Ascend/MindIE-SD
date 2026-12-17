@@ -12,7 +12,7 @@
 from dataclasses import dataclass
 
 from .config import ParallelConfig
-from .topology import RowShard, get_owned_head_ids
+from .topology import RowShard, get_owned_head_ids, get_source_rows
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,7 @@ class ParallelPlan:
     owned_head_ids: tuple[int, ...]
     quant_blocks: int | None
     pool_mapping: PoolMapping | None = None
+    boundary_blocks: tuple[int, ...] = ()
 
     @property
     def round_ids(self):
@@ -69,19 +70,20 @@ def derive_plan(config, *, quant_block_size=None, pool_mapping=None):
     blocks = None
     if quant_block_size is not None:
         blocks = (config.valid_seq_len + quant_block_size - 1) // quant_block_size
-    return ParallelPlan(config, heads, blocks, pool_mapping)
+    boundaries = ()
+    if quant_block_size is not None:
+        # Use the same global slots on every participant in the MAX reduction.
+        edges = range(config.local_seq_len, config.valid_seq_len, config.local_seq_len)
+        boundaries = tuple(sorted({i // quant_block_size for i in edges if i % quant_block_size}))
+    return ParallelPlan(config, heads, blocks, pool_mapping, boundaries)
 
 
-def build_placeholder_pool_mapping(config):
-    """Use consecutive KV blocks as diagnostic cells, not the model's RF grid."""
-    rows, cell_ids, counts = [], [], []
+def build_pool_mapping(config):
+    """Map valid rows to global cells in the caller's pre-rearranged sequence."""
+    rows = tuple(get_source_rows(config))
     block = config.block_size_kv
-    for rank in range(config.ulysses_size):
-        start = rank * config.local_seq_len
-        end = start + config.local_seq_len
-        stop = max(start, min(end, config.valid_seq_len))
-        rows.append(RowShard(rank, start, stop, end))
-        ids = tuple(range(start // block, (stop + block - 1) // block)) if start < stop else ()
-        cell_ids.append(ids)
-        counts.append(tuple(min(stop, (i + 1) * block) - max(start, i * block) for i in ids))
-    return PoolMapping(tuple(rows), tuple(cell_ids), tuple(counts))
+    ids = tuple(tuple(range(r.start // block, (r.stop + block - 1) // block)) if r.valid_rows else () for r in rows)
+    counts = tuple(
+        tuple(min(r.stop, (i + 1) * block) - max(r.start, i * block) for i in group) for r, group in zip(rows, ids)
+    )
+    return PoolMapping(rows, ids, counts)
