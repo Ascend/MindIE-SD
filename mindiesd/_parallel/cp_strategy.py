@@ -1,0 +1,68 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+"""Prepare the key domain for one head and write its output for reverse A2A."""
+
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from torch import Tensor
+
+
+@dataclass(frozen=True)
+class AttentionTensor:
+    payload: Tensor
+    scale: Tensor | None
+
+
+@dataclass(frozen=True)
+class HeadInputs:
+    """Single global head after unpacking, scale reconstruction and U-group pooling."""
+
+    format: str
+    round_id: int
+    head_id: int
+    q: AttentionTensor
+    k: AttentionTensor
+    v: AttentionTensor
+    q_summary: Any | None
+    k_summary: Any | None
+
+
+@dataclass
+class HeadExecutionContext:
+    """Summaries for mask selection and strategy-private attention data."""
+
+    q_summary: Any | None
+    full_k_summary: Any | None
+    window_data: Any
+
+
+class CPStrategy(Protocol):
+    expected_max_reductions: int
+
+    def align_quant_stats(self, stats, transport): ...
+
+    def prepare_head_context(self, head: HeadInputs, transport) -> HeadExecutionContext: ...
+
+    def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise): ...
+
+
+class PlaceholderStrategy:
+    expected_max_reductions = 0
+
+    def align_quant_stats(self, stats, transport):
+        return stats
+
+    def prepare_head_context(self, head, transport):
+        return HeadExecutionContext(None, None, head)
+
+    def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise):
+        head = ctx.window_data
+        head_output_buffer.copy_(consumer.attention(head.q, head, mask, scale=scale, inner_precise=inner_precise))

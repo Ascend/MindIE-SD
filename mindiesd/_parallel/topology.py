@@ -1,0 +1,47 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+"""U-group coordinates, rank ownership and reversible per-round head placement."""
+
+import torch.distributed as dist
+
+
+def get_group_size_and_rank(group, world=None, rank=None):
+    if group is None:
+        raise ValueError("state.group must be the caller-owned U process group")
+    size, index = dist.get_world_size(group), dist.get_rank(group)
+    if index < 0 or size < 1:
+        raise ValueError("caller is not a member of the U group")
+    if world not in (None, size) or rank not in (None, index):
+        raise ValueError("world/rank disagree with the U process group")
+    return size, index
+
+
+def get_owned_head_ids(ulysses_rank, ulysses_size, num_rounds):
+    """Global heads computed by this rank, in round order."""
+    if not 0 <= ulysses_rank < ulysses_size:
+        raise ValueError("rank must belong to the U group")
+    first = ulysses_rank * num_rounds
+    return tuple(range(first, first + num_rounds))
+
+
+def get_heads_for_round(round_id, num_rounds):
+    """Select head j * num_rounds + round_id for each destination j."""
+    return slice(round_id, None, num_rounds)
+
+
+def select_heads_by_destination(tensor, heads, *, head_dim):
+    """Return a view indexed by destination rank. No copy or communication."""
+    return tensor.movedim(head_dim, 0)[heads]
+
+
+def restore_output_heads(output, round_id, num_rounds, received):
+    """Write each computing rank's returned head into its original BSND position."""
+    heads = get_heads_for_round(round_id, num_rounds)
+    select_heads_by_destination(output[0], heads, head_dim=1).copy_(received)

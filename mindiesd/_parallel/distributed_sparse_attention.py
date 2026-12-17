@@ -1,0 +1,91 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+"""Private DSA entry with the dev caller-owned state interface."""
+
+from dataclasses import asdict
+from math import sqrt
+
+import torch
+
+from .config import build_parallel_config
+from .pipeline import build_chain
+from .state import ParallelState
+
+
+def distributed_sparse_attention(
+    q,
+    k,
+    v,
+    spans,
+    chunking=None,
+    head_groups=None,
+    *,
+    state,
+    world=None,
+    rank=None,
+    precision="mix",
+    inner_precise=None,
+    sparse_type="rf_v3",
+    sparsity=0.8,
+    scale=None,
+    block_size_kv=128,
+    used_len=None,
+    bs=None,
+    pre_rearranged=False,
+    return_stats=False,
+):
+    """Return O in the input RF order, with the caller's local shard and head positions.
+
+    The caller reorders and partitions Q/K/V before DSA and undoes RF order afterwards.
+    used_len counts valid tokens across all ranks, excluding padding. Only the explicit
+    placeholder path is executable here. The default mix path is not registered yet.
+
+    Set precision="placeholder" for a communication-only round trip. Each U group exchanges
+    unquantized BF16 Q/K/V and returns Q + 2*K + V + global_head_id through reverse A2A.
+    This diagnostic output skips RF masking, attention and all CP communication.
+    """
+    if not isinstance(state, ParallelState):
+        raise TypeError("state must be a ParallelState")
+    if not 0 <= sparsity <= 1:
+        raise ValueError("sparsity must be in [0, 1]")
+    # Per-call admission must also run on a cache hit.
+    if not pre_rearranged:
+        raise ValueError("provide RF-ordered Q/K/V and pre_rearranged=True")
+    if q.dtype != torch.bfloat16 or q.ndim != 4 or q.shape[-1] != 128:
+        raise ValueError("expected BF16 [1,S,H,128] inputs")
+    if inner_precise not in (None, 4):
+        raise ValueError("unsupported inner_precise")
+    ulysses_size, ulysses_rank, cp_size = state.bind_or_validate_groups(q.device, world, rank)
+    cfg = build_parallel_config(
+        q,
+        k,
+        v,
+        spans,
+        ulysses_size=ulysses_size,
+        ulysses_rank=ulysses_rank,
+        cp_size=cp_size,
+        chunking=chunking,
+        head_groups=head_groups,
+        precision=precision,
+        sparse_type=sparse_type,
+        block_size_kv=block_size_kv,
+        valid_seq_len=used_len,
+        bs=bs,
+    )
+
+    chain = state.get_or_build_chain(cfg, build_chain)
+    if scale is None:
+        scale = 1 / sqrt(cfg.dim)
+    if inner_precise is None:
+        inner_precise = 4
+    output, counts = chain.run(q, k, v, sparsity=sparsity, scale=scale, inner_precise=inner_precise)
+    if return_stats:
+        return output, {"tally": asdict(counts), "state": state.stats(), **chain.diagnostics()}
+    return output
