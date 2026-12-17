@@ -39,7 +39,6 @@ docker pull "${IMAGE}"
 export CONTAINER_NAME=qwen21
 docker run -it -u root --name ${CONTAINER_NAME} \
   -e MODEL="${MODEL}" \
-  --privileged=true \
   --shm-size=200g \
   --net=host \
   --device /dev/davinci0 \
@@ -53,6 +52,8 @@ docker run -it -u root --name ${CONTAINER_NAME} \
   ${IMAGE} \
   /bin/bash
 ```
+
+> Add `--privileged=true` to the `docker run` command above when your environment needs it for NPU access; only do so when your security policy permits privileged containers.
 
 In the 8-card scenario, add the following device parameters when creating the container, and use `ASCEND_RT_VISIBLE_DEVICES` to specify the visible cards:
 
