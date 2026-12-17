@@ -87,9 +87,6 @@ Repository tooling
 - sphinx-copybutton
   Upstream: https://github.com/executablebooks/sphinx-copybutton
   License: MIT
-- sphinx-design
-  Upstream: https://github.com/executablebooks/sphinx-design
-  License: MIT
 
 Example dependencies
 --------------------

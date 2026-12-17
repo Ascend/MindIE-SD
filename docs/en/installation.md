@@ -36,17 +36,39 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 | ASCEND_CUSTOM_OPP_PATH | Custom operator package installation path for inference engine. |
 | ASCEND_RT_VISIBLE_DEVICES | Specifies the logical IDs of Ascend AI processors used by the current process. Configure as needed.<br>Example: "0,1,2" or "0-2"; Ascend AI processor logical IDs are separated by "," and consecutive IDs use "-". |
 
-### Quick Install
+### Install Python dependencies
 
-Currently the simplest way is to install from the pip source. Our package is named `mindiesd`, which differs somewhat from the repository name. Before installing mindiesd, install the related Python dependency packages first.
+Quick installs and source builds share the following Python runtime dependencies. In a fresh virtual environment, run the commands for your CPU architecture. The `triton-ascend` wheel specifies the matching `triton` version. The `-I` option ignores `PYTHONPATH` and user site packages so that pip excludes tools added by the CANN environment script.
 
 > `requirements.txt` is located in the repository root. Get this file before running the command below: clone the repository (`git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD`) or download `requirements.txt` separately from the repository.
 
+#### Linux x86_64
+
+Use the CPU build of `torch` to avoid conflicting `triton` requirements between CUDA builds of PyTorch and Triton-Ascend. The `torch-npu` package provides NPU support.
+
+Run the following commands in Bash with no additional pip indexes configured. The first command uses the official PyTorch CPU index and the PyPI package page for `torch-npu`. The `-c requirements.txt` option enforces the minimum versions in the root requirements file when pip selects a compatible pair of `torch` and `torch-npu`. The second command uses `-r requirements.txt` to install the remaining dependencies and `pip freeze` to preserve the installed versions.
+
 ```bash
-pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
+python -I -m pip install torch torch-npu -c requirements.txt \
+    --index-url https://download.pytorch.org/whl/cpu \
+    --find-links https://pypi.org/simple/torch-npu/ \
+    --only-binary=:all:
+
+python -I -m pip install -r requirements.txt \
+    -c <(python -I -m pip freeze) \
+    --find-links https://repo.huaweicloud.com/ascend/repos/pypi/triton-ascend/
+python -I -m pip check
 ```
 
-Then install mindiesd.
+#### Linux aarch64
+
+```bash
+python -I -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
+```
+
+### Quick Install
+
+After installing the dependencies above, install `mindiesd`.
 
 ```bash
 pip install mindiesd
@@ -64,13 +86,7 @@ Follow these steps to install MindIE SD from source:
    git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD && git checkout dev
    ```
 
-2. Install dependencies:
-
-   ```bash
-   pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
-   ```
-
-   Note: Some operators of MindIE SD depend on triton-ascend==3.2.2.post2, which is currently only available at <https://triton-ascend.osinfra.cn/pypi/simple>.
+2. From the repository root, [install Python dependencies](#install-python-dependencies) for your architecture.
 
 3. Build and install:
 

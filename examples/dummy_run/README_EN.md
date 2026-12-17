@@ -30,9 +30,9 @@ pip install -r examples/dummy_run/requirements.txt
 |---|---|
 | Python | 3.10 |
 | torch / TorchNPU | Matches the CANN version |
-| diffusers | >= 0.40.0 (MiniMax-H3 requires 0.40.0+; 0.34.0 is sufficient for the other models) |
-| transformers | >= 4.56.0 (Qwen3-VL) |
-| huggingface_hub | >= 0.23.0 |
+| diffusers | >= 0.40.0 |
+| transformers | >= 5.2.0 |
+| huggingface_hub | >= 1.23.0 |
 
 Ensure that the NPU is available: `npu-smi info -l`
 

@@ -17,9 +17,32 @@ MindIE SD 的测试套件支持在有或无昇腾 NPU 硬件的环境下运行�
 
 使用 `tests/scripts/run_suites.py` 执行测试套件。该脚本按模式（`CPU` / `NPU`）分别拉起独立的子进程执行 pytest，再合并覆盖率结果。直接用 pytest 执行算子测试时，在仓库根目录指定 `--test-mode=NPU`。
 
+在新的虚拟环境中按架构安装运行依赖。`-I` 让 Python 忽略 `PYTHONPATH` 和用户级包，避免 pip 将 CANN 环境脚本引入的工具包计入虚拟环境。
+
+Linux x86_64 环境请使用 Bash，并确保 pip 未配置额外的包索引。先用 `-c requirements.txt` 按根清单的版本下限安装 CPU 版 `torch` 和配套的 `torch-npu`，再用 `pip freeze` 生成的约束保留已安装的版本，避免与 Triton-Ascend 的依赖冲突。
+
 ```bash
-python -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
-python -m pip install -r requirements-test.txt
+python -I -m pip install torch torch-npu -c requirements.txt \
+    --index-url https://download.pytorch.org/whl/cpu \
+    --find-links https://pypi.org/simple/torch-npu/ \
+    --only-binary=:all:
+
+python -I -m pip install -r requirements.txt \
+    -c <(python -I -m pip freeze) \
+    --find-links https://repo.huaweicloud.com/ascend/repos/pypi/triton-ascend/
+```
+
+Linux aarch64 使用以下命令。
+
+```bash
+python -I -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
+```
+
+两种架构均需安装测试依赖并检查依赖是否兼容。
+
+```bash
+python -I -m pip install -r requirements-test.txt
+python -I -m pip check
 ```
 
 ### 常用命令

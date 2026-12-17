@@ -1,10 +1,10 @@
 torch>=2.9.0
 torch_npu>=2.9.0
-triton>=3.5.0
+# The triton-ascend wheel pins the matching triton version for each platform.
 triton-ascend==3.2.2.post2
 einops
 numpy>=1.26.4
 safetensors
-strenum
+strenum; python_version < "3.11"
 pyzmq
 scipy

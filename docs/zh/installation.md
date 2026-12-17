@@ -38,17 +38,39 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 |ASCEND_CUSTOM_OPP_PATH|推理引擎自定义算子包安装路径。|
 |ASCEND_RT_VISIBLE_DEVICES|指定当前进程所用的昇腾AI处理器的逻辑ID，如有需要请自行配置。<br>配置示例："0,1,2"或"0-2"；昇腾AI处理器的逻辑ID间使用“,”表示分隔，使用“-”表示连续。|
 
-### 快速安装
+### 安装 Python 依赖
 
-现在最简单的方式是通过 pip 源安装，我们的软件包名字叫 mindiesd，与仓库名有些不一样。在安装 mindiesd 之前，需要先安装相关 Python 依赖包。
+快速安装和源码安装共用以下 Python 运行依赖。请在新的虚拟环境中按处理器架构选择一组命令。`triton-ascend` 的 wheel 会指定匹配的 `triton` 版本。`-I` 让 Python 忽略 `PYTHONPATH` 和用户级包，避免 pip 将 CANN 环境脚本引入的工具包计入虚拟环境。
 
 > `requirements.txt` 位于本仓库根目录，执行下面的命令前需先获取该文件：克隆仓库（`git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD`）或从仓库单独下载 `requirements.txt`。
 
+#### Linux x86_64
+
+使用 CPU 版 `torch` 避免 CUDA 版 PyTorch 与 Triton-Ascend 对 `triton` 的版本要求冲突。NPU 支持由 `torch-npu` 提供。
+
+请在 Bash 中执行以下命令，并确保 pip 未配置额外的包索引。第一步使用 PyTorch 官方 CPU 源，仅从 PyPI 补充 `torch-npu` 的候选包。`-c requirements.txt` 让 pip 按根清单的版本下限选择配套的 `torch` 和 `torch-npu`。第二步用 `-r requirements.txt` 安装其余依赖，并用 `pip freeze` 保留已安装的版本。
+
 ```bash
-pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
+python -I -m pip install torch torch-npu -c requirements.txt \
+    --index-url https://download.pytorch.org/whl/cpu \
+    --find-links https://pypi.org/simple/torch-npu/ \
+    --only-binary=:all:
+
+python -I -m pip install -r requirements.txt \
+    -c <(python -I -m pip freeze) \
+    --find-links https://repo.huaweicloud.com/ascend/repos/pypi/triton-ascend/
+python -I -m pip check
 ```
 
-然后安装 mindiesd：
+#### Linux aarch64
+
+```bash
+python -I -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
+```
+
+### 快速安装
+
+安装上述依赖后，执行以下命令安装 `mindiesd`。
 
 ```bash
 pip install mindiesd
@@ -66,11 +88,7 @@ pip install mindiesd
    git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD && git checkout dev
    ```
 
-2. 安装依赖：
-
-   ```bash
-   pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
-   ```
+2. 在仓库根目录按架构[安装 Python 依赖](#安装-python-依赖)。
 
 3. 编译并安装：
 

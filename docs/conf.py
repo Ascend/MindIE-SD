@@ -21,7 +21,6 @@ AUTHOR = "Huawei Technologies Co., Ltd."
 EXTENSIONS = [
     "myst_parser",
     "sphinx_copybutton",
-    "sphinx_design",
 ]
 
 SOURCE_SUFFIX = {

@@ -17,9 +17,32 @@ Direct pytest invocations default to CPU mode, which enables the NPU mock and ex
 
 Use `tests/scripts/run_suites.py` to run the test suites. It launches pytest in separate subprocesses for CPU and NPU modes and merges their coverage results. When invoking pytest directly for operator tests, pass `--test-mode=NPU` from the repository root.
 
+Install the runtime dependencies for your architecture in a fresh virtual environment. The `-I` option ignores `PYTHONPATH` and user site packages so that pip excludes tools added by the CANN environment script.
+
+On Linux x86_64, run these commands in Bash with no additional pip indexes configured. Use `-c requirements.txt` to enforce the minimum versions when installing the CPU build of `torch` and a compatible `torch-npu` package. Then use `pip freeze` to preserve the installed versions and avoid a Triton dependency conflict.
+
 ```bash
-python -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
-python -m pip install -r requirements-test.txt
+python -I -m pip install torch torch-npu -c requirements.txt \
+    --index-url https://download.pytorch.org/whl/cpu \
+    --find-links https://pypi.org/simple/torch-npu/ \
+    --only-binary=:all:
+
+python -I -m pip install -r requirements.txt \
+    -c <(python -I -m pip freeze) \
+    --find-links https://repo.huaweicloud.com/ascend/repos/pypi/triton-ascend/
+```
+
+On Linux aarch64, run the following command.
+
+```bash
+python -I -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn
+```
+
+On both architectures, install the test dependencies and check for conflicts.
+
+```bash
+python -I -m pip install -r requirements-test.txt
+python -I -m pip check
 ```
 
 ### Common Commands
