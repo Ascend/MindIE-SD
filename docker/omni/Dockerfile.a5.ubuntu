@@ -84,6 +84,17 @@ RUN export PIP_EXTRA_INDEX_URL=https://mirrors.huaweicloud.com/ascend/repos/pypi
     pip install --no-cache-dir --no-deps msprof-analyze==26.2.0
 
 # --------------------------------------------------------------------------
+# 5. Ensure ffmpeg and ffprobe are available (fallback if omitted by base image)
+# --------------------------------------------------------------------------
+RUN if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then \
+        apt-get update && \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg && \
+        rm -rf /var/cache/apt/* /var/lib/apt/lists/*; \
+    fi && \
+    ffmpeg -version >/dev/null && \
+    ffprobe -version >/dev/null
+
+# --------------------------------------------------------------------------
 # Copy banner script
 # --------------------------------------------------------------------------
 COPY scripts/banner.sh /usr/local/bin/banner.sh
