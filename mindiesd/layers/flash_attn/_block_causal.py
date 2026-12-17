@@ -13,13 +13,13 @@
 from collections.abc import Sequence
 from functools import lru_cache
 import math
-import warnings
 
 import torch
 import torch_npu
 
 from ...utils.exception import ParametersInvalid
 from ...utils.get_platform import is_a5_device
+from ...utils.logs.logging import logger
 from ._prebuilt import PrebuiltUnavailable, packaged_execution
 from .attention_forward import _attention_dynamo_disable_enabled, check_input_params
 from .attention_func import attention_math
@@ -135,11 +135,10 @@ def _dispatch_npu(query, key, value, spans, scale, backend):
             except (PrebuiltUnavailable, _FlexImportError) as exc:
                 if forced:
                     raise
-                warnings.warn(
-                    "block_causal_attention(backend='auto') is falling back to piecewise, which may be slower. "
-                    f"Flex is unavailable: {exc}",
-                    RuntimeWarning,
-                    stacklevel=3,
+                logger.warning(
+                    "[MindIE-SD/flash_attn] block_causal_attention(backend='auto') is falling back "
+                    "to piecewise, which may be slower. Flex is unavailable: %s",
+                    exc,
                 )
         elif forced:
             raise ParametersInvalid(reason)

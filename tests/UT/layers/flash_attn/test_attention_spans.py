@@ -1,5 +1,6 @@
 import importlib
 import inspect
+import re
 import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -11,6 +12,22 @@ import torch
 from mindiesd import block_causal_attention
 from mindiesd.layers.flash_attn import _block_causal as routing
 from mindiesd.utils.exception import ParametersInvalid
+
+
+class _WarningRecorder:
+    """Collect WARNING messages emitted through the framework logger."""
+
+    def __init__(self):
+        self.messages = []
+
+    def warning(self, message, *args, **kwargs):
+        self.messages.append(message % args if args else message)
+
+
+def _capture_warnings(monkeypatch):
+    recorder = _WarningRecorder()
+    monkeypatch.setattr(routing, "logger", recorder)
+    return recorder
 
 
 @pytest.mark.parametrize("head_first", [True, False])
@@ -67,7 +84,8 @@ def test_geometry_thresholds(length, pieces):
         ("piecewise", 70000, True, "piecewise"),
     ],
 )
-def test_backend_policy(mode, length, ready, result, monkeypatch, recwarn):
+def test_backend_policy(mode, length, ready, result, monkeypatch):
+    recorder = _capture_warnings(monkeypatch)
     query = torch.empty(1, length, 2, 128, dtype=torch.bfloat16, device="meta")
     spans = ((2, 3), (4, 5), (6, 7), (8, length))
     monkeypatch.setattr(routing, "_flex_unavailable_reason", lambda _: None)
@@ -85,8 +103,10 @@ def test_backend_policy(mode, length, ready, result, monkeypatch, recwarn):
     else:
         assert routing._dispatch_npu(query, query, query, spans, 1.0, mode) == result
     if mode == "auto" and not ready:
-        assert "missing" in str(recwarn.pop(RuntimeWarning).message)
-    assert not recwarn.list
+        assert len(recorder.messages) == 1, recorder.messages
+        assert "missing" in recorder.messages[0], recorder.messages
+    else:
+        assert not recorder.messages, recorder.messages
     if mode == "piecewise" or (mode == "auto" and length < 28000):
         store.assert_not_called()
         flex.assert_not_called()
@@ -94,6 +114,7 @@ def test_backend_policy(mode, length, ready, result, monkeypatch, recwarn):
 
 @pytest.mark.parametrize("mode", ["auto", "flex"])
 def test_flex_import_failure(mode, monkeypatch):
+    recorder = _capture_warnings(monkeypatch)
     query = torch.empty(1, 28000, 2, 128, dtype=torch.bfloat16, device="meta")
     spans = ((2, 3), (4, 5), (6, 7), (8, 28000))
     monkeypatch.setattr(routing, "_flex_unavailable_reason", lambda _: None)
@@ -102,8 +123,12 @@ def test_flex_import_failure(mode, monkeypatch):
     piecewise = Mock(return_value="piecewise")
     monkeypatch.setattr(routing, "_piecewise", piecewise)
     if mode == "auto":
-        with pytest.warns(RuntimeWarning, match="falling back to piecewise.*slower.*Could not load the FA4 backend"):
-            assert routing._dispatch_npu(query, query, query, spans, 1.0, mode) == "piecewise"
+        assert routing._dispatch_npu(query, query, query, spans, 1.0, mode) == "piecewise"
+        assert len(recorder.messages) == 1, recorder.messages
+        assert re.search(
+            "falling back to piecewise.*slower.*Could not load the FA4 backend",
+            recorder.messages[0],
+        ), recorder.messages
     else:
         with pytest.raises(ImportError, match="Could not load the FA4 backend"):
             routing._dispatch_npu(query, query, query, spans, 1.0, mode)

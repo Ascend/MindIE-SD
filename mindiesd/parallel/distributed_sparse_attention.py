@@ -12,12 +12,12 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 
 import torch
 import torch.distributed as dist
 
+from ..utils.logs.logging import logger
 from . import _layers, topology
 from . import pipeline as _pipeline
 from .attention_reorder_mapping import get_attention_reorder_mapping
@@ -34,7 +34,6 @@ from .state import ParallelState, _copy_stats
 
 __all__ = ["distributed_sparse_attention"]
 
-logger = logging.getLogger("mindie-sd")
 
 _CONFIG_STATS_FIELDS = ("used_len", "s_global", "s_local", "hc", "hs", "bs", "world", "chunking", "head_groups", "w")
 _SERIAL_MAPPING_CACHE_MAX = 4

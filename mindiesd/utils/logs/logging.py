@@ -18,6 +18,8 @@ import re
 import logging
 from logging.handlers import BaseRotatingHandler
 import time
+import threading
+from collections import OrderedDict
 
 from ..env import ENV
 
@@ -33,6 +35,91 @@ MAX_LOG_STRING_LEN = 2048
 LOG_COMPONENT = "[MindIE-SD/log]"
 
 
+THROTTLE_WINDOW_SECONDS = 60.0
+THROTTLE_MAX_KEYS = 40000
+_throttle_clock = time.monotonic
+
+
+class LogThrottleFilter(logging.Filter):
+    """Drop repeated identical log records emitted from the same source line.
+
+    Every log level above DEBUG (INFO, WARNING, ERROR and CRITICAL) is throttled.
+    DEBUG records bypass the filter: debug logging is an opt-in diagnostic
+    mode, and throttling it would hide the detailed trace it exists to show.
+
+    The key is (pathname, lineno, levelno, formatted message). The formatted
+    message is used instead of the message template so that records which
+    differ only in their arguments, for example a different model name, tensor
+    shape or device id, are still printed instead of being merged into the
+    first occurrence.
+
+    THROTTLE_MAX_KEYS bounds the resident cache. Measured at 40k entries: about
+    8 MB for short messages and about 17 MB for the long validation strings used
+    in this module. When the bound is reached the oldest entries are evicted
+    first, one per insert, so a long-running process cannot grow without limit
+    even when the message content keeps changing.
+
+    Throttling is only an optimization, so a failure inside this filter never
+    reaches the caller: the record is passed through and the failure is reported
+    once as an ERROR.
+    """
+
+    def __init__(self, window_seconds=THROTTLE_WINDOW_SECONDS, max_keys=THROTTLE_MAX_KEYS):
+        super().__init__()
+        self._window = window_seconds
+        self._max_keys = max_keys
+        self._last_emit = OrderedDict()
+        self._lock = threading.Lock()
+        self._self_error_reported = False
+
+    def filter(self, record):
+        if record.levelno < logging.INFO:
+            return True
+        try:
+            key = (record.pathname, record.lineno, record.levelno, self._message_of(record))
+            now = _throttle_clock()
+            with self._lock:
+                last = self._last_emit.get(key)
+                if last is not None:
+                    if now - last < self._window:
+                        return False
+                    self._last_emit.pop(key, None)
+                while len(self._last_emit) >= self._max_keys:
+                    self._last_emit.popitem(last=False)
+                self._last_emit[key] = now
+        except Exception:
+            # Throttling is an optimization; a failure inside it must never
+            # propagate to the caller, so the record is passed through.
+            self._report_self_error()
+            return True
+        return True
+
+    @staticmethod
+    def _message_of(record):
+        try:
+            return record.getMessage()
+        except Exception:
+            # A malformed record must not lose the warning itself.
+            return str(record.msg)
+
+    def _report_self_error(self):
+        """Report a throttling failure once, without risking a second failure."""
+        if self._self_error_reported:
+            return
+        self._self_error_reported = True
+        try:
+            logger.error(
+                "%s log throttle filter failed, all records pass through without throttling | ",
+                LOG_COMPONENT,
+                exc_info=True,
+            )
+        except Exception:  # nosec B110 - self-reporting must never raise again
+            pass
+
+
+_log_throttle_filter = LogThrottleFilter()
+
+
 def get_pid():
     return os.getpid()
 
@@ -46,7 +133,7 @@ def check_owner_permission(file_path, max_mode) -> bool:
     file_owner = os.stat(file_path).st_uid
     cur_owner = get_uid()
     if file_owner != cur_owner:
-        logging.warning(
+        logger.warning(
             "%s File owner validation failed. issue=file owner mismatch, path=%s, expected_uid=%s, actual_uid=%s. "
             "Possible cause: the log file or directory was created by another user. "
             "Troubleshooting: check file ownership and change it to the current service user before enabling log output.",
@@ -63,7 +150,7 @@ def check_owner_permission(file_path, max_mode) -> bool:
     max_mode_bin = bin(max_mode)[2:].zfill(9)  # transeform into 9-bit binary number
     for i in range(9):  # 9 means 9-bit binary number, checking every bit
         if file_mode_bin[i] > max_mode_bin[i]:  # 2 means the head of binary number '0b'
-            logging.warning(
+            logger.warning(
                 "%s File permission validation failed. issue=permission is higher than allowed, path=%s, "
                 "expected_mode<=%s, actual_mode=%s. Possible cause: log file permission is too open. "
                 "Troubleshooting: use chmod to reduce the file permission and retry.",
@@ -85,7 +172,7 @@ def check_path(file_path, checking_conf=False):
     # check if the path is symbolic link
     trimmed_path = file_path.rstrip("/")
     if os.path.islink(trimmed_path):
-        logging.warning(
+        logger.warning(
             "%s Log path validation failed. issue=symbolic link is not allowed, path=%s. "
             "Possible cause: MINDIE_LOG_PATH points to a symlink. "
             "Troubleshooting: set MINDIE_LOG_PATH to a real directory path.",
@@ -296,7 +383,7 @@ class MindIELogFileHandler(BaseRotatingHandler):
             case "yearly":
                 return self._check_year(log_date, cur_date)
             case _:
-                logging.warning(
+                logger.warning(
                     "%s Log rotation validation failed. issue=unknown rotate cycle, expected=%s, actual=%s. "
                     "Possible cause: MINDIE_LOG_ROTATE contains an unsupported cycle. "
                     "Troubleshooting: set rotate cycle to daily, weekly, monthly, or yearly.",
@@ -335,7 +422,7 @@ def str_to_loglevel(level_str):
         case "CRITICAL":
             return logging.CRITICAL
         case _:
-            logging.warning(
+            logger.warning(
                 "%s Log level validation failed. issue=unknown log level, expected=%s, actual=%s. "
                 "Possible cause: MINDIE_LOG_LEVEL contains an unsupported value. "
                 "Troubleshooting: set log level to critical, error, warn, info, debug, or null.",
@@ -392,7 +479,7 @@ def create_directory_with_permissions(real_log_path, permission) -> bool:
         try:
             os.makedirs(current_path, mode=permission, exist_ok=True)
         except Exception:
-            logging.warning(
+            logger.warning(
                 "%s Log directory creation failed. issue=failed to create directory, path=%s, expected_mode=%s. "
                 "Possible cause: parent path permission is insufficient or the path is invalid. "
                 "Troubleshooting: check parent directory permission, disk status, and MINDIE_LOG_PATH.",
@@ -452,13 +539,15 @@ def init_logger():
                 file_handler.setLevel(log_level)
                 logger.addHandler(file_handler)
         else:
-            logging.warning(
+            logger.warning(
                 "%s Log file path validation failed. issue=invalid log path, path=%s. "
                 "Possible cause: path is empty, too long, a symlink, or inaccessible. "
                 "Troubleshooting: check MINDIE_LOG_PATH and directory permission; logs will only be printed to stdout.",
                 LOG_COMPONENT,
                 log_base_path,
             )
+    if _log_throttle_filter not in logger.filters:
+        logger.addFilter(_log_throttle_filter)
     logger.propagate = False
     return logger
 

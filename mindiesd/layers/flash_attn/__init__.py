@@ -10,7 +10,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-import warnings
+from ...utils.logs.logging import logger
 from .attention_forward import attention_forward
 from ._block_causal import block_causal_attention
 from .quant_flash_attn import quant_attention
@@ -31,10 +31,9 @@ else:
     def SparseLinearAttention(*args, **kwargs):
         raise RuntimeError("SparseLinearAttention requires Triton-Ascend >= 3.2.1 but it is not available.")
 
-    warnings.warn(
-        "Triton-Ascend is not available or is below 3.2.1."
-        "SparseLinearAttention is disabled. Install required dependencies to use it.",
-        UserWarning,
+    logger.warning(
+        "[MindIE-SD/flash_attn] Triton-Ascend is not available or is below 3.2.1. "
+        "SparseLinearAttention is disabled. Install required dependencies to use it."
     )
 
 __all__ = [
