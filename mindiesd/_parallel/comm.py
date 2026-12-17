@@ -44,6 +44,11 @@ class Transport:
     def get_communication_counts(self):
         return CommunicationCounts(self._max, self._forward, self._reverse)
 
+    def all_reduce_max(self, value):
+        dist.all_reduce(value, op=dist.ReduceOp.MAX, group=self.group)
+        self._max += 1
+        return value
+
     def _all_to_all(self, packet):
         received = torch.empty_like(packet, memory_format=torch.contiguous_format)
         dist.all_to_all_single(received, packet.contiguous(), group=self.group)

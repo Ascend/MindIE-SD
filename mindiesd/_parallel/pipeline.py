@@ -12,11 +12,16 @@
 from dataclasses import dataclass
 
 from .comm import CommunicationCounts, Transport
-from .consumer import Consumer, PlaceholderConsumer
+from .consumer import Consumer, PlaceholderConsumer, PlaceholderMixConsumer
 from .cp_strategy import AttentionTensor, CPStrategy, HeadInputs, PlaceholderStrategy
-from .distributed_quant import DistributedQuantizer, PlaceholderQuantizer, QKVScales
-from .geometry import derive_plan
-from .packet import PacketFields, PacketWire, PlaceholderWire
+from .distributed_quant import (
+    DistributedQuantizer,
+    PlaceholderMixQuantizer,
+    PlaceholderQuantizer,
+    QKVScales,
+)
+from .geometry import build_placeholder_pool_mapping, derive_plan
+from .packet import MixWire, PacketFields, PacketWire, PlaceholderWire, derive_packet_layout
 from .topology import get_heads_for_round, restore_output_heads, select_heads_by_destination
 
 
@@ -36,18 +41,40 @@ def select_pipeline_components(config, state):
         if state.quantized_comm:
             raise ValueError("placeholder mode exchanges BF16; set quantized_comm=False")
         return PlaceholderQuantizer, PlaceholderWire, PlaceholderStrategy, PlaceholderConsumer
+    if config.precision == "placeholder_mix":
+        if not state.quantized_comm:
+            raise ValueError("placeholder_mix requires quantized_comm=True")
+        if config.cp_size != 1:
+            raise NotImplementedError("placeholder_mix does not exchange CP summaries")
+        return PlaceholderMixQuantizer, MixWire, PlaceholderStrategy, PlaceholderMixConsumer
     raise NotImplementedError(
         f"No strategy/quantizer/consumer is registered for {config.precision}, "
         f"U={config.ulysses_size}, CP={config.cp_size}, backend={state.bsa_backend!r}"
     )
 
 
-def build_chain(config, state):
+def build_chain(config, state, *, device):
     quantizer_cls, wire_cls, strategy_cls, consumer_cls = select_pipeline_components(config, state)
     # The communication-only path also uses the caller's RF-ordered input layout.
     consumer_cls.validate_layout(config)
-    plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size)
-    components = PipelineComponents(quantizer_cls(), wire_cls(), strategy_cls(), consumer_cls())
+    if config.precision == "placeholder_mix":
+        mapping = build_placeholder_pool_mapping(config)
+        plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size, pool_mapping=mapping)
+        layout = derive_packet_layout(
+            local_seq_len=config.local_seq_len,
+            dim=config.dim,
+            num_scale_values=plan.quant_blocks,
+            max_live_cells=max(map(len, mapping.cell_ids)),
+        )
+        components = PipelineComponents(
+            quantizer_cls(plan),
+            wire_cls(layout),
+            strategy_cls(),
+            consumer_cls(plan, pool_capacity=layout.pool_capacity, device=device),
+        )
+    else:
+        plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size)
+        components = PipelineComponents(quantizer_cls(), wire_cls(), strategy_cls(), consumer_cls())
     return Chain(plan, components, state.group)
 
 

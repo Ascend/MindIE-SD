@@ -9,7 +9,23 @@
 # See the Mulan PSL v2 for more details.
 """U-group coordinates, rank ownership and reversible per-round head placement."""
 
+from dataclasses import dataclass
+
 import torch.distributed as dist
+
+
+@dataclass(frozen=True)
+class RowShard:
+    """RF row coordinates: [start, stop) are valid; physical_stop includes padding."""
+
+    source_rank: int
+    start: int
+    stop: int
+    physical_stop: int
+
+    def __post_init__(self):
+        if not 0 <= self.start <= self.stop <= self.physical_stop:
+            raise ValueError("invalid RF row extent")
 
 
 def get_group_size_and_rank(group, world=None, rank=None):

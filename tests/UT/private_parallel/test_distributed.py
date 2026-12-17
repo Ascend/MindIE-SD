@@ -95,6 +95,79 @@ class TestHeadPipeline(unittest.TestCase):
             evidence = {"rank": self.rank, "world": self.world, "chunks": chunks, "rounds": rounds}
             (Path(directory) / f"rank-{self.rank}.json").write_text(json.dumps(evidence), encoding="utf-8")
 
+    def test_transport_max(self):
+        transport = pkg.comm.Transport(self.state.group)
+        value = torch.tensor([self.rank], device=self.device)
+        self.assertEqual(transport.all_reduce_max(value).item(), self.world - 1)
+        self.assertEqual(transport.get_communication_counts().max_reductions, 1)
+
+    def test_mixed_head_round_trip(self):
+        # Observe the actual DSA path. Never construct the components or replace their results.
+        self.state.quantized_comm = True
+        n = 56 // self.world
+        exchanges, heads, rounds = [], [], []
+        exchange = dist.all_to_all_single
+        prepare = pkg.cp_strategy.PlaceholderStrategy.prepare_head_context
+
+        def observe_exchange(output, packet, *, group):
+            exchanges.append((tuple(packet.shape), packet.dtype))
+            exchange(output, packet, group=group)
+
+        def observe_head(strategy, head, transport):
+            heads.append(head)
+            return prepare(strategy, head, transport)
+
+        # One 3x128 INT8 payload, one aligned scale field and three FP32 pool slots.
+        qk_packet = ((self.world, 3 * 128 + 512 + 3 * 128 * 4), torch.uint8)
+        v_packet = ((self.world, 3, 128), torch.uint8)
+        o_packet = ((self.world, 3, 128), torch.bfloat16)
+        for step in (0, 1):
+            heads.clear()
+            exchanges.clear()
+            sources = [make_inputs(r, step) for r in range(self.world)]
+            args = tuple(t.to(self.device) for t in sources[self.rank])
+            with (
+                patch.object(dist, "all_to_all_single", observe_exchange),
+                patch.object(pkg.cp_strategy.PlaceholderStrategy, "prepare_head_context", observe_head),
+            ):
+                out, stats = pkg.distributed_sparse_attention(
+                    *args, **self.kw, precision="placeholder_mix", return_stats=True
+                )
+            self.assertEqual(exchanges, [qk_packet, qk_packet, v_packet, o_packet] * n)
+            self.assertEqual(stats["tally"], {"max_reductions": 0, "forward_a2a": 3 * n, "reverse_a2a": n})
+            self.assertEqual(stats["state"], {"cached_chains": 1, "cache_hits": step})
+            self.assertEqual(len(heads), n)
+            for i, head in enumerate(heads):
+                h = self.rank * n + i
+                self.assertEqual((head.round_id, head.head_id), (i, h))
+                for j, (operand, summary) in enumerate(((head.q, head.q_summary), (head.k, head.k_summary))):
+                    rows = torch.stack([s[j][0, :, h] for s in sources])
+                    self.assertTrue(torch.equal(operand.payload.cpu(), rows.to(torch.int8)))
+                    torch.testing.assert_close(operand.scale.cpu(), torch.ones(1))
+                    self.assertEqual(summary.counts, (3 * self.world,))
+                    mean = rows.float().mean((0, 1)).bfloat16().unsqueeze(0)
+                    torch.testing.assert_close(summary.values.cpu(), mean, atol=0, rtol=0)
+                v = torch.stack([s[2][0, :, h] for s in sources]).to(torch.float8_e4m3fn)
+                self.assertTrue(torch.equal(head.v.payload.view(torch.uint8).cpu(), v.view(torch.uint8)))
+                torch.testing.assert_close(head.v.scale.cpu(), torch.ones(1, 1, 128))
+            q, k, v = sources[self.rank]
+            expected = (
+                q + 2 * k + v.to(torch.float8_e4m3fn).bfloat16() + torch.arange(56, dtype=q.dtype).view(1, 1, 56, 1)
+            )
+            torch.testing.assert_close(out.cpu(), expected, atol=0, rtol=0)
+            rounds.append(
+                {
+                    "step": step,
+                    "heads": [h.head_id for h in heads],
+                    "order": "Q,K,V,O",
+                    "forward": stats["tally"]["forward_a2a"],
+                    "reverse": stats["tally"]["reverse_a2a"],
+                    "fields_and_output": "exact",
+                }
+            )
+        if directory := os.environ.get("PIPELINE_EVIDENCE"):
+            (Path(directory) / f"mixed-rank-{self.rank}.json").write_text(json.dumps(rounds), encoding="utf-8")
+
 
 if __name__ == "__main__":
     unittest.main()

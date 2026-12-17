@@ -10,6 +10,7 @@
 """Private DSA entry with the dev caller-owned state interface."""
 
 from dataclasses import asdict
+from functools import partial
 from math import sqrt
 
 import torch
@@ -44,12 +45,14 @@ def distributed_sparse_attention(
     """Return O in the input RF order, with the caller's local shard and head positions.
 
     The caller reorders and partitions Q/K/V before DSA and undoes RF order afterwards.
-    used_len counts valid tokens across all ranks, excluding padding. Only the explicit
-    placeholder path is executable here. The default mix path is not registered yet.
+    used_len counts valid tokens across all ranks, excluding padding. Only diagnostic modes run here.
+    The default mix path is not registered yet.
 
     Set precision="placeholder" for a communication-only round trip. Each U group exchanges
     unquantized BF16 Q/K/V and returns Q + 2*K + V + global_head_id through reverse A2A.
-    This diagnostic output skips RF masking, attention and all CP communication.
+    For precision="placeholder_mix", use quantized_comm=True and a single U group.
+    The same formula uses the rounded INT8 Q/K and E4M3 V payloads with unit scales.
+    Both diagnostics skip RF masking, attention and CP communication.
     """
     if not isinstance(state, ParallelState):
         raise TypeError("state must be a ParallelState")
@@ -80,7 +83,7 @@ def distributed_sparse_attention(
         bs=bs,
     )
 
-    chain = state.get_or_build_chain(cfg, build_chain)
+    chain = state.get_or_build_chain(cfg, partial(build_chain, device=q.device))
     if scale is None:
         scale = 1 / sqrt(cfg.dim)
     if inner_precise is None:

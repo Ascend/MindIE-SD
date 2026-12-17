@@ -14,6 +14,8 @@ from typing import Any, Protocol
 
 from torch import Tensor
 
+from .consumer import BlockPoolSummary
+
 
 @dataclass(frozen=True)
 class AttentionTensor:
@@ -31,16 +33,16 @@ class HeadInputs:
     q: AttentionTensor
     k: AttentionTensor
     v: AttentionTensor
-    q_summary: Any | None
-    k_summary: Any | None
+    q_summary: BlockPoolSummary | None
+    k_summary: BlockPoolSummary | None
 
 
 @dataclass
 class HeadExecutionContext:
     """Summaries for mask selection and strategy-private attention data."""
 
-    q_summary: Any | None
-    full_k_summary: Any | None
+    q_summary: BlockPoolSummary | None
+    full_k_summary: BlockPoolSummary | None
     window_data: Any
 
 
@@ -61,7 +63,7 @@ class PlaceholderStrategy:
         return stats
 
     def prepare_head_context(self, head, transport):
-        return HeadExecutionContext(None, None, head)
+        return HeadExecutionContext(head.q_summary, head.k_summary, head)
 
     def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise):
         head = ctx.window_data
