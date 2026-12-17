@@ -102,7 +102,7 @@ def test_split_retains_unique_regression_matrix():
     }
     legacy = {name for name in counts if not name.startswith(("test_950_", "test_910b_"))}
     assert counts["test_head64_token_groups"] == 4
-    assert sum(counts[name] for name in legacy) == 100 + 4
+    assert sum(counts[name] for name in legacy) == 100 + 4 + 8
     native = {
         name
         for name in legacy
@@ -113,7 +113,12 @@ def test_split_retains_unique_regression_matrix():
     assert counts["test_950_independent_head_tiles"] == 16
     assert counts["test_950_rejects_each_head_above_128"] == 3
     assert counts["test_910b_paired_output_rotation"] == 40
-    assert sum(counts.values()) == 100 + 4 + 24 + 32 + 16 + 3 + 40 + 1
+    assert counts["test_head_partitions_one"] == 8
+    assert counts["test_950_partitioned_store"] == 8
+    assert counts["test_950_partitioned_production_shapes"] == 2
+    assert counts["test_950_partitioned_shape"] == 2
+    assert counts["test_950_partitioned_contract"] == 12
+    assert sum(counts.values()) == 100 + 4 + 24 + 32 + 16 + 3 + 40 + 1 + 8 + 8 + 2 + 2 + 12
     paired_axes = {
         mark.args[0]: mark.args[1]
         for mark in functions["test_910b_paired_output_rotation"]

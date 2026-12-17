@@ -32,6 +32,8 @@ static ge::graphStatus InferEagleSplitNormRopeConcat(gert::InferShapeContext *ct
     const auto *rotary = attrs->GetInt(2);
     const auto *eps = attrs->GetFloat(3);
     const auto *bnsd = attrs->GetBool(4);
+    const auto *partitionsAttr = attrs->GetInt(6);
+    const int64_t partitions = partitionsAttr == nullptr ? 1 : *partitionsAttr;
     const auto *heads = ctx->GetInputTensor(1);
     if (norm == nullptr || rotary == nullptr || rope == nullptr || eps == nullptr || bnsd == nullptr ||
         heads == nullptr || (*norm != 2 && *norm != 3)) {
@@ -40,6 +42,7 @@ static ge::graphStatus InferEagleSplitNormRopeConcat(gert::InferShapeContext *ct
     eagle_snrc::ShapeInfo info{};
     if (!eagle_snrc::ParseShape(*ctx->GetRequiredInputShape(0), *ctx->GetRequiredInputShape(1),
             heads->GetData<int64_t>(), *rotary, *rope, *eps, info, true) ||
+        !eagle_snrc::ValidHeadPartitions(info, partitions, *bnsd) ||
         !eagle_snrc::CheckRope(*ctx->GetRequiredInputShape(4), *ctx->GetRequiredInputShape(5), info.rotaryDim, info)) {
         return ge::GRAPH_FAILED;
     }
@@ -60,7 +63,9 @@ static ge::graphStatus InferEagleSplitNormRopeConcat(gert::InferShapeContext *ct
         if (out == nullptr) {
             return ge::GRAPH_FAILED;
         }
-        if (*bnsd) {
+        if (partitions > 1) {
+            *out = {partitions, info.seq, info.heads[i] / partitions, info.dim};
+        } else if (*bnsd) {
             *out = {info.batch, info.heads[i], info.seq, info.dim};
         } else if (ctx->GetRequiredInputShape(0)->GetDimNum() == 3) {
             *out = {info.seq, info.heads[i], info.dim};

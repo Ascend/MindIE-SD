@@ -21,6 +21,8 @@
 namespace {
 constexpr std::string_view EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME = "aclnnEagleSplitNormRopeConcat";
 
+constexpr std::string_view PARTITIONED_ACLNN_NAME = "aclnnEagleSplitNormRopeConcatV2";
+
 void CheckFloatingInput(const at::Tensor &tensor, const at::Tensor &qkv, const char *name) {
     TORCH_CHECK(tensor.device() == qkv.device(), name, " must be on the same NPU as qkv");
     TORCH_CHECK(tensor.scalar_type() == qkv.scalar_type(), name, " must have the same dtype as qkv");
@@ -33,7 +35,8 @@ void CheckFloatingInput(const at::Tensor &tensor, const at::Tensor &qkv, const c
 std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl_npu(const at::Tensor &qkv,
     const c10::optional<at::Tensor> &norm_query_weight, const c10::optional<at::Tensor> &norm_key_weight,
     const at::Tensor &rope_cos, const at::Tensor &rope_sin, at::IntArrayRef head_counts, int64_t norm_type,
-    int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps, bool output_bnsd, bool norm_out_fp32) {
+    int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps, bool output_bnsd, bool norm_out_fp32,
+    int64_t num_head_partitions) {
     TORCH_CHECK(qkv.device().type() == c10::DeviceType::PrivateUse1, "qkv must be an NPU tensor");
     TORCH_CHECK(qkv.dim() == 3 || qkv.dim() == 4, "qkv must be [S,Htotal,D] or [B,S,Htotal,D]");
     TORCH_CHECK(
@@ -62,7 +65,18 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
     const c10::DeviceGuard deviceGuard(qkv.device());
     const char *soc = aclrtGetSocName();
     TORCH_CHECK(soc != nullptr, "Cannot query NPU SoC for EagleSplitNormRopeConcat");
-    if (std::string_view(soc).find("Ascend950") == 0) {
+    const bool is950 = std::string_view(soc).find("Ascend950") == 0;
+    TORCH_CHECK(num_head_partitions > 0, "num_head_partitions must be positive");
+    if (num_head_partitions > 1) {
+        TORCH_CHECK(is950, "Grouped output requires Ascend950, got ", soc);
+        TORCH_CHECK(!output_bnsd, "Grouped output requires output_bnsd=False");
+        TORCH_CHECK(batch == 1, "Grouped output requires batch one, got ", batch);
+        for (const auto heads : head_counts) {
+            TORCH_CHECK(heads % num_head_partitions == 0, "Head count ", heads,
+                " must be divisible by num_head_partitions=", num_head_partitions);
+        }
+    }
+    if (is950) {
         for (const auto head : head_counts) {
             TORCH_CHECK(head <= 128, "Ascend950 requires each Q/K/V head count in [1,128]");
         }
@@ -94,7 +108,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
 
     const auto allocate = [&](int64_t headCount) {
         std::vector<int64_t> shape;
-        if (output_bnsd) {
+        if (num_head_partitions > 1) {
+            shape = {num_head_partitions, sequence, headCount / num_head_partitions, dim};
+        } else if (output_bnsd) {
             shape = {batch, headCount, sequence, dim};
         } else if (qkv.dim() == 4) {
             shape = {batch, sequence, headCount, dim};
@@ -107,7 +123,12 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
     auto key = allocate(head_counts[1]);
     auto value = allocate(head_counts[2]);
     // ValueDepend(REQUIRED) generates an aclIntArray argument for this metadata input.
-    EXEC_NPU_CMD<EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos,
-        rope_sin, norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, query, key, value);
+    if (num_head_partitions == 1) {
+        EXEC_NPU_CMD<EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos,
+            rope_sin, norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, query, key, value);
+    } else {
+        EXEC_NPU_CMD<PARTITIONED_ACLNN_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos, rope_sin,
+            norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, num_head_partitions, query, key, value);
+    }
     return std::make_tuple(query, key, value);
 }

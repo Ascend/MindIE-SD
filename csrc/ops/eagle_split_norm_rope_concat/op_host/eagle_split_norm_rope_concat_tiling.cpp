@@ -20,6 +20,47 @@
 #include "eagle_split_norm_rope_concat_tiling.h"
 
 namespace optiling {
+
+struct StoreSchedule {
+    uint32_t headTile;
+    uint32_t outputQueues910;
+    uint32_t tokenTile910;
+};
+
+template <typename TilingData>
+static ge::graphStatus WriteTiling(gert::TilingContext *ctx, TilingData &data, const eagle_snrc::ShapeInfo &info,
+    const eagle_snrc::TilePlan950 &plan, const StoreSchedule &schedule, int64_t norm, int64_t rope, bool bnsd,
+    float eps) {
+    data.set_batch(info.batch);
+    data.set_seq(info.seq);
+    data.set_qHeads(info.heads[0]);
+    data.set_kHeads(info.heads[1]);
+    data.set_vHeads(info.heads[2]);
+    data.set_dim(info.dim);
+    data.set_rotaryDim(info.rotaryDim);
+    data.set_ropeWidth(info.ropeWidth);
+    data.set_ropeType(rope);
+    data.set_normType(norm);
+    data.set_ropeBatch(info.ropeBatch);
+    data.set_outputBnsd(bnsd ? 1 : 0);
+    data.set_eps(eps);
+    data.set_headTile(schedule.headTile);
+    data.set_tokenTileQ(plan.qTokens);
+    data.set_tokenTileK(plan.kTokens);
+    data.set_tokenTileV(plan.vTokens);
+    data.set_ropeCacheTokens(plan.cacheTokens);
+    data.set_targetRows(plan.targetRows);
+    data.set_outputQueues910(schedule.outputQueues910);
+    data.set_tokenTile910(schedule.tokenTile910);
+    auto *raw = ctx->GetRawTilingData();
+    if (raw->GetCapacity() < data.GetDataSize()) {
+        return ge::GRAPH_FAILED;
+    }
+    data.SaveToBuffer(raw->GetData(), raw->GetCapacity());
+    raw->SetDataSize(data.GetDataSize());
+    return ge::GRAPH_SUCCESS;
+}
+
 static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) {
     if (ctx == nullptr || ctx->GetAttrs() == nullptr || ctx->GetPlatformInfo() == nullptr ||
         ctx->GetRawTilingData() == nullptr) {
@@ -40,6 +81,8 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     const auto *eps = attrs->GetAttrPointer<float>(3);
     const auto *bnsd = attrs->GetAttrPointer<bool>(4);
     const auto *normOutFp32 = attrs->GetAttrPointer<bool>(5);
+    const auto *partitionsAttr = attrs->GetAttrPointer<int64_t>(6);
+    const int64_t partitions = partitionsAttr == nullptr ? 1 : *partitionsAttr;
     const auto *heads = ctx->GetInputTensor(1);
     if (norm == nullptr || rotary == nullptr || rope == nullptr || eps == nullptr || bnsd == nullptr ||
         heads == nullptr) {
@@ -63,6 +106,10 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
         !eagle_snrc::CheckRope(ctx->GetRequiredInputShape(4)->GetStorageShape(),
             ctx->GetRequiredInputShape(5)->GetStorageShape(), info.rotaryDim, info)) {
         OP_LOGE(ctx->GetNodeName(), "Invalid packed QKV, head counts or RoPE shape/attributes.");
+        return ge::GRAPH_FAILED;
+    }
+    if (!eagle_snrc::ValidHeadPartitions(info, partitions, *bnsd) || (partitions > 1 && !is950)) {
+        OP_LOGE(ctx->GetNodeName(), "Invalid grouped output: check SoC, batch, output_bnsd and head divisibility.");
         return ge::GRAPH_FAILED;
     }
     for (size_t i = 2; i < 6; ++i) {
@@ -127,29 +174,7 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
             static_cast<unsigned long long>(ub.required), static_cast<unsigned long long>(ub.available));
         return ge::GRAPH_FAILED;
     }
-    EagleSplitNormRopeConcatTilingData data;
-    data.set_batch(info.batch);
-    data.set_seq(info.seq);
-    data.set_qHeads(info.heads[0]);
-    data.set_kHeads(info.heads[1]);
-    data.set_vHeads(info.heads[2]);
-    data.set_dim(info.dim);
-    data.set_rotaryDim(info.rotaryDim);
-    data.set_ropeWidth(info.ropeWidth);
-    data.set_ropeType(*rope);
-    data.set_normType(*norm);
-    data.set_ropeBatch(info.ropeBatch);
-    data.set_outputBnsd(*bnsd ? 1 : 0);
-    data.set_eps(*eps);
-    data.set_headTile(headTile);
-    data.set_tokenTileQ(plan.qTokens);
-    data.set_tokenTileK(plan.kTokens);
-    data.set_tokenTileV(plan.vTokens);
-    data.set_ropeCacheTokens(plan.cacheTokens);
-    data.set_targetRows(plan.targetRows);
-    data.set_outputQueues910(outputQueues910);
     const uint32_t tokenTile910 = shortHead ? group : (is950 ? 0 : outputQueues910);
-    data.set_tokenTile910(tokenTile910);
     const int64_t tasks = is950
         ? eagle_snrc::Get950TaskCount(info.batch, info.seq)
         : eagle_snrc::GetHeadTaskCount(info.batch, info.seq, info.heads[0], headTile, tokenTile910);
@@ -162,14 +187,26 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     ctx->SetBlockDim(blockDim);
     const uint64_t dtypeKey = dtype == ge::DT_FLOAT16 ? 11 : 12;
     const uint64_t precisionKey = normOutFp32 != nullptr && *normOutFp32 ? dtypeKey : dtypeKey + 10;
-    ctx->SetTilingKey(precisionKey + (shortHead ? 100 : 0));
+    const uint64_t denseKey = precisionKey + (shortHead ? 100 : 0);
+    ctx->SetTilingKey(denseKey + (partitions > 1 ? 200 : 0));
     auto *workspace = ctx->GetWorkspaceSizes(1);
-    if (workspace == nullptr || ctx->GetRawTilingData()->GetCapacity() < data.GetDataSize()) {
+    if (workspace == nullptr) {
         return ge::GRAPH_FAILED;
     }
     workspace[0] = 0;
-    data.SaveToBuffer(ctx->GetRawTilingData()->GetData(), ctx->GetRawTilingData()->GetCapacity());
-    ctx->GetRawTilingData()->SetDataSize(data.GetDataSize());
+    const StoreSchedule schedule{headTile, outputQueues910, tokenTile910};
+    ge::graphStatus status;
+    if (partitions > 1) {
+        EagleSplitNormRopeConcatPartitionedTilingData data;
+        data.set_numHeadPartitions(static_cast<uint32_t>(partitions));
+        status = WriteTiling(ctx, data, info, plan, schedule, *norm, *rope, *bnsd, *eps);
+    } else {
+        EagleSplitNormRopeConcatTilingData data;
+        status = WriteTiling(ctx, data, info, plan, schedule, *norm, *rope, *bnsd, *eps);
+    }
+    if (status != ge::GRAPH_SUCCESS) {
+        return status;
+    }
     if (!is950) {
         OP_LOGD(ctx->GetNodeName(),
             "EAGLE910_TILE heads=%u tokenTile=%u outputQueues=%u buffersPerQueue=%u tokensPerBuffer=%u "

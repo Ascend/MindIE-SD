@@ -579,14 +579,19 @@ def test_dispatcher_contract(registered_op):
         "eps",
         "output_bnsd",
         "norm_out_fp32",
+        "num_head_partitions",
     ]
-    assert [arg.kwarg_only for arg in schema.arguments] == [False] * 11 + [True]
+    assert [arg.kwarg_only for arg in schema.arguments] == [False] * 11 + [True, True]
     assert not schema.arguments[6].has_default_value()
     assert not schema.arguments[7].has_default_value()
-    assert [arg.default_value for arg in schema.arguments[8:]] == [None, 1e-5, True, False]
+    assert [arg.default_value for arg in schema.arguments[8:]] == [None, 1e-5, True, False, 1]
     assert len(schema.returns) == 3
     assert str(schema.arguments[5].type) == "List[int]"
     assert torch.Tag.dynamic_output_shape not in registered_op.tags
+    qkv = torch.empty((17, 24, 128), dtype=torch.float16, device="meta")
+    cache = qkv.new_empty((17, 128))
+    with pytest.raises(RuntimeError, match="positional|argument"):
+        registered_op(qkv, None, None, cache, cache, [12, 4, 8], 2, 1, None, 1e-5, False, 4, norm_out_fp32=False)
 
 
 @pytest.mark.parametrize(
@@ -1124,3 +1129,76 @@ def test_950_rotary_boundaries(device_950, route_capture, rotary, rope, layout, 
     if rotary < 128:
         boundaries.add(rotary)
     _assert_lanes(actual, expected, sorted(boundaries))
+
+
+@pytest.mark.parametrize("batched,output_bnsd", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("fp32", [False, True])
+def test_head_partitions_one(device, supported_soc, registered_op, batched, output_bnsd, fp32):
+    shape = (2, 17, 16, 128) if batched else (17, 16, 128)
+    inputs = make_inputs(shape, (8, 4, 4), 96, torch.bfloat16, device, "normal")
+    args = (*inputs, 3, 1, 96, 1e-5, output_bnsd)
+    expected = registered_op(*args, norm_out_fp32=fp32)
+    actual = registered_op(*args, norm_out_fp32=fp32, num_head_partitions=1)
+    for out, ref in zip(actual, expected):
+        assert out.shape == ref.shape and out.is_contiguous()
+        assert torch.equal(out.cpu().view(torch.int16), ref.cpu().view(torch.int16))
+
+
+@pytest.mark.parametrize("dim,rotary", [(64, 48), (128, 96)])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("fp32", [False, True])
+def test_950_partitioned_store(device_950, registered_op, dim, rotary, dtype, fp32):
+    check_partitioned_store(device_950, registered_op, (12, 4, 8), 17, 4, dim, rotary, dtype, fp32)
+
+
+@pytest.mark.parametrize("seq,partitions", [(9440, 4), (4720, 8)], ids=["USP4", "USP8"])
+def test_950_partitioned_production_shapes(device_950, registered_op, seq, partitions):
+    check_partitioned_store(device_950, registered_op, (56, 56, 56), seq, partitions, 128, 96, torch.bfloat16, False)
+
+
+def check_partitioned_store(device_950, registered_op, heads, seq, partitions, dim, rotary, dtype, fp32):
+    inputs = make_inputs((seq, sum(heads), dim), heads, rotary, dtype, device_950, "normal", compact=True)
+    args = (*inputs, 3, 1, rotary)
+    dense = registered_op(*args, output_bnsd=False, norm_out_fp32=fp32)
+    actual = registered_op(*args, output_bnsd=False, norm_out_fp32=fp32, num_head_partitions=partitions)
+    for out, ref, count in zip(actual, dense, heads):
+        packed = ref.reshape(seq, partitions, count // partitions, dim).transpose(0, 1).contiguous()
+        assert out.shape == packed.shape and out.dtype == dtype and out.is_contiguous()
+        assert torch.equal(out.cpu().view(torch.int16), packed.cpu().view(torch.int16))
+
+
+@pytest.mark.parametrize("backend", ["fake", "meta"])
+def test_950_partitioned_shape(device_950, registered_op, backend):
+    from contextlib import nullcontext
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode() if backend == "fake" else nullcontext():
+        device = device_950 if backend == "fake" else "meta"
+        qkv = torch.empty((1, 17, 24, 128), dtype=torch.bfloat16, device=device)
+        cache = qkv.new_empty((17, 128))
+        outputs = registered_op(
+            qkv, None, None, cache, cache, [12, 4, 8], 2, 1, output_bnsd=False, num_head_partitions=4
+        )
+        for out, count in zip(outputs, (3, 1, 2)):
+            assert out.shape == (4, 17, count, 128) and out.is_contiguous()
+            assert out.dtype == qkv.dtype and out.device == qkv.device
+
+
+@pytest.mark.parametrize("backend", ["real", "meta"])
+@pytest.mark.parametrize(
+    "parts,batch,bnsd,heads,message",
+    [
+        (0, 1, True, [8, 4, 4], "positive"),
+        (4, 2, False, [8, 4, 4], "batch one"),
+        (4, 1, True, [8, 4, 4], "output_bnsd"),
+        (4, 1, False, [7, 4, 4], "divisible"),
+        (4, 1, False, [8, 3, 4], "divisible"),
+        (4, 1, False, [8, 4, 3], "divisible"),
+    ],
+)
+def test_950_partitioned_contract(device_950, registered_op, backend, parts, batch, bnsd, heads, message):
+    device = device_950 if backend == "real" else "meta"
+    qkv = torch.empty((batch, 17, sum(heads), 128), dtype=torch.float16, device=device)
+    cache = qkv.new_empty((17, 128))
+    with pytest.raises(RuntimeError, match=message):
+        registered_op(qkv, None, None, cache, cache, heads, 2, 1, output_bnsd=bnsd, num_head_partitions=parts)

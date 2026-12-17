@@ -295,7 +295,7 @@ if (base_aclnn_srcs)
             # Version(2) attr 算子：op_build 会额外生成 aclnn_<op>_v2.cpp/.h。
             # 低版本 wrapper 转调最高版本，必须将全部版本并入 ops_aclnn 源列表，
             # 否则 libcust_opapi.so 缺符号或生成依赖不完整。
-            if (_op_name STREQUAL "quant_four_over_six_a5")
+            if (_op_name STREQUAL "quant_four_over_six_a5" OR _op_name STREQUAL "eagle_split_norm_rope_concat")
                 list(APPEND generate_aclnn_srcs ${base_aclnn_binary_dir}/aclnn_${_op_name}_v2.cpp)
                 list(APPEND generate_aclnn_headers ${base_aclnn_binary_dir}/aclnn_${_op_name}_v2.h)
             endif ()

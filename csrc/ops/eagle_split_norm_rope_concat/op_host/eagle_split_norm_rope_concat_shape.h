@@ -62,6 +62,12 @@ inline bool ParseShape(const gert::Shape &packed, const gert::Shape &headShape, 
         (independentHeads || (heads[1] == heads[2] && heads[0] % heads[1] == 0));
 }
 
+inline bool ValidHeadPartitions(const ShapeInfo &info, int64_t partitions, bool outputBnsd) {
+    return partitions == 1 ||
+        (partitions > 1 && !outputBnsd && info.batch == 1 && info.heads[0] % partitions == 0 &&
+            info.heads[1] % partitions == 0 && info.heads[2] % partitions == 0);
+}
+
 inline bool CheckRope(const gert::Shape &cos, const gert::Shape &sin, int64_t rotaryDim, ShapeInfo &info) {
     const size_t rank = cos.GetDimNum();
     if (rank < 2 || rank > 4 || sin.GetDimNum() != rank) {

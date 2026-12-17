@@ -61,8 +61,11 @@ def eagle_split_norm_rope_concat(
     output_bnsd=True,
     *,
     norm_out_fp32=False,
+    num_head_partitions=1,
 ):
-    """Forward packed QKV norm/RoPE with the native output ownership contract."""
+    """Split and transform Q/K/V. With P=num_head_partitions > 1, return contiguous
+    [P, S, N_i/P, D] on Ascend 950 (batch one, output_bnsd=False). Each head count N_i must be divisible by P.
+    """
     return _call_native("eagle_split_norm_rope_concat", locals(), _QKV_KEYWORDS)
 
 

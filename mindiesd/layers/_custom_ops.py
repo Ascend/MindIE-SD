@@ -235,13 +235,14 @@ def eagle_split_norm_rope_concat(
     output_bnsd: bool = True,
     *,
     norm_out_fp32: bool = False,
+    num_head_partitions: int = 1,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Split packed QKV, RMS-normalize Q/K and rotate their first rotary_dim features.
 
     qkv is contiguous FP16/BF16 [S,Hq+Hk+Hv,D] or [B,S,Hq+Hk+Hv,D].
     head_counts is [Hq,Hk,Hv] with positive counts summing to qkv's head dimension.
     Ascend 950 accepts independent counts in [1,128]; 910B/910C require Hk=Hv and Hq%Hk=0.
-    910B/A3 also accept D=64 with rotary_dim=48.
+    D=64 is supported with rotary_dim=48.
     For D=128, rotary_dim is a multiple of 32 in [32,128], or None (the full D).
     norm_type is required: 2=RMSNorm, 3=RMSNorm with weights; other modes, including skipping norm, are unsupported.
     Weights are [D], required for type 3 and unused for type 2 (pass None).
@@ -252,6 +253,8 @@ def eagle_split_norm_rope_concat(
     By default Q/K round to the input dtype after RMSNorm (including weights), then RoPE runs in FP32.
     Set norm_out_fp32=True to pass the FP32 RMSNorm result directly to RoPE.
     Outputs default to [B,H,S,D] (B=1 for 3D input); output_bnsd=False preserves SND/BSND.
+    On Ascend 950, num_head_partitions=P > 1 packs each output as contiguous [P,S,H/P,D].
+    This requires B=1, output_bnsd=False and each of Hq/Hk/Hv divisible by P.
     Tensors must be nonempty with numel <= INT32_MAX. Shapes use qkv.shape/head_counts without data reads; no backward.
     """
     return torch.ops.mindiesd.eagle_split_norm_rope_concat(
@@ -267,6 +270,7 @@ def eagle_split_norm_rope_concat(
         eps,
         output_bnsd,
         norm_out_fp32=norm_out_fp32,
+        num_head_partitions=num_head_partitions,
     )
 
 
@@ -285,6 +289,7 @@ def eagle_split_norm_rope_concat_fake(
     output_bnsd: bool = True,
     *,
     norm_out_fp32: bool = False,
+    num_head_partitions: int = 1,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     torch._check(qkv.ndim in (3, 4), lambda: "qkv must be SND or BSND")
     torch._check(qkv.dtype in (torch.float16, torch.bfloat16), lambda: "qkv must be FP16/BF16")
@@ -297,7 +302,17 @@ def eagle_split_norm_rope_concat_fake(
     torch._check(sum(head_counts) == total_heads, lambda: "head counts must sum to Htotal")
     from ..utils.get_platform import is_a5_device
 
-    if is_a5_device():
+    is950 = is_a5_device()
+    torch._check(num_head_partitions > 0, lambda: "num_head_partitions must be positive")
+    if num_head_partitions > 1:
+        torch._check(is950, lambda: "Grouped output requires Ascend950")
+        torch._check(not output_bnsd, lambda: "Grouped output requires output_bnsd=False")
+        torch._check(batch == 1, lambda: "Grouped output requires batch one")
+        for heads in head_counts:
+            torch._check(
+                heads % num_head_partitions == 0, lambda: "Each head count must be divisible by num_head_partitions"
+            )
+    if is950:
         for heads in head_counts:
             torch._check(heads <= 128, lambda: "Ascend950 requires each Q/K/V head count in [1,128]")
     else:
@@ -343,7 +358,9 @@ def eagle_split_norm_rope_concat_fake(
         torch._check(rope_cos.shape[2] == 1)
     outputs = []
     for heads in head_counts:
-        if output_bnsd:
+        if num_head_partitions > 1:
+            shape = (num_head_partitions, sequence, heads // num_head_partitions, dim)
+        elif output_bnsd:
             shape = (batch, heads, sequence, dim)
         elif qkv.ndim == 4:
             shape = (batch, sequence, heads, dim)

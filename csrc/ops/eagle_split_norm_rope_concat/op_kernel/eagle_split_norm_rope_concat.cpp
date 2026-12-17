@@ -36,10 +36,64 @@ __aicore__ inline void RunEagle(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos
     op.Process();
 }
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+template <typename T, bool normOutFp32, uint32_t dim>
+__aicore__ inline void RunPartitioned(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos, GM_ADDR sin, GM_ADDR query,
+    GM_ADDR key, GM_ADDR value, GM_ADDR tiling) {
+    GET_TILING_DATA_WITH_STRUCT(EagleSplitNormRopeConcatPartitionedTilingData, data, tiling);
+    eagle_snrc::EagleSplitNormRopeConcatAscend950<T, normOutFp32, dim, EagleSplitNormRopeConcatPartitionedTilingData>
+        op;
+    op.Init(qkv, qw, kw, cos, sin, query, key, value, data);
+    op.Process();
+}
+#endif
+
 extern "C" __global__ __aicore__ void eagle_split_norm_rope_concat(GM_ADDR qkv, GM_ADDR head_counts,
     GM_ADDR norm_query_weight, GM_ADDR norm_key_weight, GM_ADDR rope_cos, GM_ADDR rope_sin, GM_ADDR query, GM_ADDR key,
     GM_ADDR value, GM_ADDR workspace, GM_ADDR tiling) {
-    GET_TILING_DATA(data, tiling);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    if (TILING_KEY_IS(211)) {
+        RunPartitioned<half, true, 128>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+    if (TILING_KEY_IS(212)) {
+        RunPartitioned<bfloat16_t, true, 128>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+    if (TILING_KEY_IS(221)) {
+        RunPartitioned<half, false, 128>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+    if (TILING_KEY_IS(222)) {
+        RunPartitioned<bfloat16_t, false, 128>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+    if (TILING_KEY_IS(311)) {
+        RunPartitioned<half, true, 64>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+    if (TILING_KEY_IS(312)) {
+        RunPartitioned<bfloat16_t, true, 64>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+    if (TILING_KEY_IS(321)) {
+        RunPartitioned<half, false, 64>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+    if (TILING_KEY_IS(322)) {
+        RunPartitioned<bfloat16_t, false, 64>(
+            qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, tiling);
+        return;
+    }
+#endif
+    GET_TILING_DATA_WITH_STRUCT(EagleSplitNormRopeConcatTilingData, data, tiling);
     // head_counts is value-dependent host metadata; its values are carried in tiling.
     if (TILING_KEY_IS(11)) {
         RunEagle<half, true>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, data);

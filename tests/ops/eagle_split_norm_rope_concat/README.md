@@ -25,6 +25,7 @@ query, key, value = torch.ops.mindiesd.eagle_split_norm_rope_concat(
 | `eps` | 转为 FP32 后仍为有限正数，默认 1e-5 |
 | `output_bnsd` | 默认 True，返回 BNSD，3D 输入时 B=1；False 保留 SND/BSND |
 | `norm_out_fp32` | 仅限关键字，默认 False。Q/K 的 RMSNorm 输出按 qkv.dtype 舍入后升回 FP32 做 RoPE。True 直接以 FP32 进入 RoPE |
+| `num_head_partitions` | 仅限关键字，默认 1，沿用上面的输出布局。P > 1 用于 950 的 A2A 发送缓冲区，要求 B=1、`output_bnsd=False` 且每路头数均可被 P 整除。Q、K、V 分别连续写出为 [P,S,Nq/P,D]、[P,S,Nk/P,D]、[P,S,Nv/P,D] |
 
 本算子的 `norm_type` 不含跳过归一化的模式，编号如下。除 2、3 外，当前实现均在接口、形状推导及 tiling 校验中拒绝。
 
@@ -310,7 +311,7 @@ RoPE 有两个独立 VECIN 缓存槽，cos、sin 在各槽中分别连续。每�
 
 输出仍按三个独立单槽队列 1→2→3→1 轮转，每次 Q/K 子任务占一槽。三路 Tile 不同时，Q/K 任务数量可能不同；某一路耗尽后继续处理另一路，不强行补齐或统一 Tile。V 使用自己的 Tv 和 Hv，沿用 BSND 多段搬入或 BNSD 按 token 搬入布局变换，以及 MTE2→MTE3 的绑定队列。K 轮先预取首个 V Tile，再计算并提交 K 写回，随后提交 V；当 V Tile 更小时，继续搬运本轮 K 已推进范围内的其余 V Tile。V 单槽重用仍等待 MTE3。
 
-小 shape 和接口测试共用 `test_eagle_split_norm_rope_concat.py` 一个 pytest 入口，共 **216 项**。950 有一项倒平方根舍入边界回归，用同一组 Q/K 输入与 CANN RMSNorm 单算子逐位比对，覆盖四头主循环和尾头。910B 的 40 项成对输出轮转回归将 8 组参数与序列长度 1、2、3、128、129 组合。覆盖 56-head、55-head 对齐、57-head 回退、GQA/MQA、R=32/64/96/128、batch 内双 token 与尾组、共享和独立 batch 系数、重复调用及 V 位模式。910B 生产精度沿用八个大 shape 场景。
+算子精度和接口测试共用 `test_eagle_split_norm_rope_concat.py` 一个 pytest 入口，共 **252 项**，其中 32 项覆盖分组写回、原布局兼容性、Fake/Meta 推形和参数约束。USP4、USP8 的 BF16 回归分别使用 packed QKV [9440, 168, 128]、[4720, 168, 128]，逐位比较 Q/K/V 和原布局按 rank 打包的结果。950 有一项倒平方根舍入边界回归，用同一组 Q/K 输入与 CANN RMSNorm 单算子逐位比对，覆盖四头主循环和尾头。910B 的 40 项成对输出轮转回归将 8 组参数与序列长度 1、2、3、128、129 组合。覆盖 56-head、55-head 对齐、57-head 回退、GQA/MQA、R=32/64/96/128、batch 内双 token 与尾组、共享和独立 batch 系数、重复调用及 V 位模式。910B 生产精度沿用八个大 shape 场景。
 
 950 流水场景使用 [1,128,128] 和 [128,65,43]，检查不对称 Tile、系数更换和 V 位模式。共用用例中的 130/512/4096-head 配置在 910B 做数值检查，在 950 检查超限错误。HALF/INTERLEAVE、BSND/BNSD、Full/Compact 均覆盖 R=32/64/96/128，并检查 Q/K 混合容差、cosine、模长比及 V 位模式。
 

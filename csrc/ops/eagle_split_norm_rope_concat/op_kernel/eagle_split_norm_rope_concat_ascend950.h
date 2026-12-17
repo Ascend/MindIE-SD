@@ -23,10 +23,11 @@ using namespace AscendC;
 // Each core owns a contiguous token interval, split at batch boundaries.
 // Q/K advance independently inside each shared coefficient window; V has its
 // own tile and may advance beyond that window without consuming coefficients.
-template <typename T, bool normOutFp32, uint32_t DIM> class EagleSplitNormRopeConcatAscend950 {
+template <typename T, bool normOutFp32, uint32_t DIM, typename TilingData = EagleSplitNormRopeConcatTilingData>
+class EagleSplitNormRopeConcatAscend950 {
   public:
     __aicore__ inline void Init(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos, GM_ADDR sin, GM_ADDR query,
-        GM_ADDR key, GM_ADDR value, const EagleSplitNormRopeConcatTilingData &tiling) {
+        GM_ADDR key, GM_ADDR value, const TilingData &tiling) {
         data_ = tiling;
         totalHeads_ = data_.qHeads + data_.kHeads + data_.vHeads;
         packed_.SetGlobalBuffer((__gm__ T *)qkv);
@@ -269,6 +270,16 @@ template <typename T, bool normOutFp32, uint32_t DIM> class EagleSplitNormRopeCo
     }
 
     __aicore__ inline void Store(const GlobalTensor<T> &dst, const LocalTensor<T> &src, const Task &x, uint16_t heads) {
+        if constexpr (IsSameType<TilingData, EagleSplitNormRopeConcatPartitionedTilingData>::value) {
+            const uint32_t localHeads = heads / data_.numHeadPartitions;
+            const uint32_t rowBytes = localHeads * ROW_BYTES;
+            // Adjacent rank slices in GM are one full sequence apart.
+            for (uint16_t t = 0; t < x.tokens; ++t) {
+                dma950::Store(dst[(x.token + t) * localHeads * DIM], src[t * heads * DIM], data_.numHeadPartitions,
+                    rowBytes, 0, static_cast<uint64_t>(data_.seq - 1) * rowBytes);
+            }
+            return;
+        }
         const int64_t batch = x.token / data_.seq, sequence = x.token % data_.seq;
         if (data_.outputBnsd) {
             const int64_t base = (batch * heads * data_.seq + sequence) * DIM;
@@ -310,7 +321,7 @@ template <typename T, bool normOutFp32, uint32_t DIM> class EagleSplitNormRopeCo
     TBuf<QuePosition::VECCALC> maps_;
     LocalTensor<T> weights_;
     GlobalTensor<T> packed_, qw_, kw_, cos_, sin_, query_, key_, value_;
-    EagleSplitNormRopeConcatTilingData data_;
+    TilingData data_;
     int64_t totalHeads_;
     uint32_t outputSlot_ = 0;
 };
