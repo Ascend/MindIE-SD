@@ -20,6 +20,7 @@ from ._custom_ops import apply_rotary_pos_emb, frequency_regulator
 from .activation import get_activation_layer
 from .fir_resample1d import fir_resample1d, is_fir_resample1d_supported
 from . import glm_ar_decode
+from .channel_rms_norm_act import channel_rms_norm_act, is_channel_rms_norm_act_supported
 from .norm import RMSNorm, add_layer_norm, add_rms_norm, fast_layernorm, group_norm_silu
 from .dist_group_norm import dist_group_norm
 from .adalayernorm import layernorm_scale_shift
@@ -63,6 +64,8 @@ __all__ = [
     "get_activation_layer",
     "glm_ar_decode",
     "group_norm_silu",
+    "channel_rms_norm_act",
+    "is_channel_rms_norm_act_supported",
     "indexed_gate_rms_norm_scale_shift",
     "indexed_gate_rms_norm_scale_shift_packed",
     "indexed_gate_rms_norm_scale_shift_dynamic_mx_quant",

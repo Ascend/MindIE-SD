@@ -290,6 +290,7 @@ The fused operator series interfaces provide Ascend high-performance fused opera
 | add_layer_norm | Function | Fused residual Add and LayerNorm operator |
 | add_rms_norm | Function | Fused residual Add and RMSNorm operator |
 | RMSNorm | Class | RMS normalization fused operator |
+| channel_rms_norm_act | Function | Channel RMSNorm with optional SiLU or ReLU |
 | group_norm_silu | Function | Fused GroupNorm and SiLU operator |
 | dist_group_norm | Function | VAE GroupNorm across spatial shards with optional fused SiLU |
 | fast_layernorm | Function | High-performance LayerNorm fused operator |
@@ -670,6 +671,32 @@ norm = RMSNorm(1024, eps=1e-6).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 out = norm(x)
 ```
+
+### channel_rms_norm_act
+
+Normalize a nonempty video tensor of shape `[N, C, T, H, W]` across channels at each
+temporal and spatial position. The operator computes the mean square in FP32, multiplies
+by the reciprocal square root of the mean square plus `eps`, then rounds to the input
+dtype before applying the optional activation. It has no affine parameters.
+
+```python
+import torch
+from mindiesd import channel_rms_norm_act, is_channel_rms_norm_act_supported
+
+x = torch.randn(1, 128, 3, 16, 16, dtype=torch.bfloat16, device="npu")
+with torch.no_grad():
+    supported = is_channel_rms_norm_act_supported(x, 1e-8, "silu")
+    y = channel_rms_norm_act(x, eps=1e-8, activation="silu", fused=None)
+```
+
+- `x` supports BF16, FP16 and FP32. Output shape, dtype and device match the input.
+- `eps` defaults to `1e-8` and must be a positive finite float in FP32 range.
+  `activation` accepts `None` (default), `"silu"` or `"relu"`.
+- `fused=None` selects Triton-Ascend for eligible eager BF16 NPU inputs with gradients
+  disabled, 64, 128, 256 or 512 channels and fewer than 2³¹ elements per sample.
+  The kernel wrapper makes noncontiguous inputs contiguous. Other valid calls use PyTorch.
+- `fused=True` requires the fused path and raises if unavailable. `fused=False` forces
+  PyTorch. Kernel execution errors propagate to the caller.
 
 ### group_norm_silu
 

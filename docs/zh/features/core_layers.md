@@ -289,6 +289,7 @@ out, lse = sol_attn(q, k, v, return_lse=True)
 | add_layer_norm | 函数 | 残差 Add 与 LayerNorm 融合算子 |
 | add_rms_norm | 函数 | 残差 Add 与 RMSNorm 融合算子 |
 | RMSNorm | 类 | RMS 归一化融合算子 |
+| channel_rms_norm_act | 函数 | 沿通道归一化，可选融合 SiLU 或 ReLU |
 | group_norm_silu | 函数 | GroupNorm 与 SiLU 融合算子 |
 | dist_group_norm | 函数 | 跨空间分片的 VAE GroupNorm，支持融合 SiLU |
 | fast_layernorm | 函数 | 高性能 LayerNorm 融合算子 |
@@ -597,6 +598,31 @@ norm = RMSNorm(1024, eps=1e-6).to(device="npu", dtype=torch.float16)
 x = torch.randn(2, 4096, 1024, device="npu", dtype=torch.float16)
 out = norm(x)
 ```
+
+### channel_rms_norm_act
+
+对非空视频张量 `[N, C, T, H, W]` 的每个时空位置沿通道维计算 RMSNorm，不含仿射参数。
+先用 FP32 计算通道均方值，再将输入乘以均方值加 `eps` 后的平方根倒数。
+结果先舍入到输入类型，再执行可选的激活函数。
+
+```python
+import torch
+from mindiesd import channel_rms_norm_act, is_channel_rms_norm_act_supported
+
+x = torch.randn(1, 128, 3, 16, 16, dtype=torch.bfloat16, device="npu")
+with torch.no_grad():
+    supported = is_channel_rms_norm_act_supported(x, 1e-8, "silu")
+    y = channel_rms_norm_act(x, eps=1e-8, activation="silu", fused=None)
+```
+
+- `x` 支持 BF16、FP16 和 FP32。输出的形状、类型、设备与输入一致。
+- `eps` 默认为 `1e-8`，取 FP32 范围内的有限正浮点数。
+  `activation` 可选 `None`（默认）、`"silu"`、`"relu"`。
+- `fused=None` 时自动选择实现。Triton-Ascend 融合路径要求关闭梯度、使用即时执行模式、
+  输入为 NPU 上的 BF16 张量，通道数为 64、128、256 或 512，每个样本的元素数小于 2³¹。
+  融合前会将非连续输入转为连续布局。其他合法输入使用 PyTorch。
+- `fused=True` 强制融合，条件不满足时报错。`fused=False` 强制使用 PyTorch。
+  内核执行错误会直接抛出。
 
 ### dist_group_norm
 
