@@ -129,7 +129,7 @@ RUN mkdir -p /opt/buildtools && cd /opt/buildtools && \
     ln -sf /opt/buildtools/obsutil_linux_arm64_5.5.12/obsutil /usr/local/bin/obsutil && \
     rm -rf obsutil_linux_arm64.tar.gz
 
-RUN git config --global credential.helper store
+RUN git config --global credential.helper 'cache --timeout=3600'
 
 RUN echo "export TZ='Asia/Shanghai'" >> ~/.bashrc && \
     echo "export LC_ALL='en_US.UTF-8'" >> ~/.bashrc && \
