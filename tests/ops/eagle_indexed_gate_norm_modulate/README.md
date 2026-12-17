@@ -2,9 +2,9 @@
 
 本目录直接调用注册算子 torch.ops.mindiesd.eagle_indexed_gate_norm_modulate，包含小 shape 精度、大 shape 精度与稳定性压测、单算子性能采集。运行前安装支持该算子的 MindIE-SD，并加载 CANN 环境。
 
-Ascend 950PR_957b 与 Ascend 910B 均支持 1≤D≤7168。950 路径按行分核，双缓冲流水处理相邻行，使用 RegBase VF 计算 FP32 中间结果。对非对齐 D，GM 每行只搬入和写回 D 个有效元素。
+Ascend 950PR_957b、Ascend 910B 与 Ascend 910C（A3，`ascend910_93`）均支持 1≤D≤7168。950 路径按行分核，双缓冲流水处理相邻行，使用 RegBase VF 计算 FP32 中间结果。对非对齐 D，GM 每行只搬入和写回 D 个有效元素。
 
-910B 采用单缓冲。五份逐行输入均整行搬入，较大尺寸按 3072、2048 或 1024 元素容量分段进行 FP32 计算；branch/scale、residual/shift 分别复用一份 FP32 计算缓存。weight 每核加载并转 FP32 一次，后续行只读复用，updated 与归一化工作区整行驻留。indices 通过 GlobalTensor::GetValue 由 Scalar 直接读取 GM。默认保留 8 KiB API 空间和 256 B 系统空间，不添加禁用预留 UB 的编译选项。Host 按实际显式缓存检查容量，整行计算辅助区为 288 B、分段计算辅助区为 1056 B；D=7168 时显式分配 185376 B，距可用 188160 B 余 2784 B。
+910B 与 A3 共用单缓冲向量路径。五份逐行输入均整行搬入，较大尺寸按 3072、2048 或 1024 元素容量分段进行 FP32 计算；branch/scale、residual/shift 分别复用一份 FP32 计算缓存。weight 每核加载并转 FP32 一次，后续行只读复用，updated 与归一化工作区整行驻留。indices 通过 GlobalTensor::GetValue 由 Scalar 直接读取 GM。默认保留 8 KiB API 空间和 256 B 系统空间，不添加禁用预留 UB 的编译选项。Host 按实际显式缓存检查容量，整行计算辅助区为 288 B、分段计算辅助区为 1056 B；D=7168 时显式分配 185376 B，距可用 188160 B 余 2784 B。
 
 计算分段先确定段数，再将完整 128 元素块按商余数均分，非对齐尾部并入最后一段；各段最多相差 128 个有效元素。D≤3968 使用整行计算，D=3969～6144 使用 3072 容量，D=6145～6656 使用 2048 容量，D=6657～7168 使用 1024 容量，D>7168 拒绝。5376 分为 2688＋2688，6656 分为 四段 1664，7168 分为七段 1024。搬运长度与计算分段独立，每行五份输入各搬运一次；所有路径均无显式 MTE2 barrier。
 
@@ -88,7 +88,7 @@ y, h = indexed_gate_rms_norm_scale_shift_packed(
 
 ## 运行精度与压测
 
-在已加载 CANN 的目标环境中，于仓库根目录构建并安装本次 wheel。950 的计算单元为 `ascend950`，910B 回归构建使用 `ascend910b`。将 pip 命令中的文件名替换为本次生成的文件名。
+在已加载 CANN 的目标环境中，于仓库根目录构建并安装本次 wheel。950 的计算单元为 `ascend950`，910B 使用 `ascend910b`，A3 使用 `ascend910_93`。将 pip 命令中的文件名替换为本次生成的文件名。
 
 ```bash
 unset MINDIESD_SKIP_OPS_BUILD SKIP_ALL_OPS_PLUGIN_BUILD

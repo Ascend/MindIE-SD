@@ -168,7 +168,7 @@ def test_fixture_selects_logical_device_and_actual_registered_family(monkeypatch
     assert fixture.__wrapped__() == select.return_value
     select.assert_called_once_with()
     assert os.environ["ASCEND_RT_VISIBLE_DEVICES"] == "1,2"
-    if family in ("A2", "A5") or (family == "A3" and name == "eagle_split_norm_rope_concat"):
+    if family in ("A2", "A3", "A5"):
         module.supported_soc_fixture.__wrapped__("npu:1")
     else:
         with pytest.raises(unittest.SkipTest):

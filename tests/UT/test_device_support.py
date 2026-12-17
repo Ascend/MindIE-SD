@@ -41,7 +41,7 @@ def test_matrix_exactly_matches_opdef(operator):
 def test_indexed_and_split_soc_support():
     for operator in ["eagle_indexed_gate_norm_modulate", "eagle_split_norm_rope_concat"]:
         assert support.supports(operator, "A2")
-        assert support.supports(operator, "A3") == (operator == "eagle_split_norm_rope_concat")
+        assert support.supports(operator, "A3")
         assert support.supports(operator, "A5")
         assert not support.supports(operator, "Duo")
 
@@ -55,9 +55,10 @@ def test_real_query_requires_available_device(monkeypatch):
         patch.object(torch_npu.npu, "get_soc_version", return_value=250),
     ):
         assert support.current_device_family() == "A3"
+        assert support.require_support("eagle_indexed_gate_norm_modulate") == "A3"
         with pytest.raises(Exception, match="not registered"):
-            support.require_support("eagle_indexed_gate_norm_modulate")
-        assert support.require_support("eagle_indexed_gate_norm_modulate", "meta") == "A3"
+            support.require_support("eagle_quant_batch_matmul_swiglu")
+        assert support.require_support("eagle_quant_batch_matmul_swiglu", "meta") == "A3"
     monkeypatch.setenv("MINDIE_TEST_DEVICE_ID", "3")
     assert support.selected_device_index() == 3
     monkeypatch.setenv("MINDIE_TEST_DEVICE_ID", "-1")
