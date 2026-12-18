@@ -77,11 +77,11 @@ class TestDataContracts(unittest.TestCase):
         partial = replace(summary("mean"), rows=(pkg.topology.RowShard(0, 0, 2, 4),))
         for invalid in (None, summary("sum"), partial):
             with self.assertRaisesRegex(ValueError, "full K domain"):
-                consumer.build_mask(sentinel.q_pool, invalid, sparsity=0.2)
+                consumer.build_mask(sentinel.q_pool, invalid, sparsity=0.2, scale=0.5)
         builder.assert_not_called()
         full = summary("mean")
-        self.assertIs(consumer.build_mask(sentinel.q_pool, full, sparsity=0.2), sentinel.mask)
-        builder.assert_called_once_with(sentinel.q_pool, full, sentinel.protected, 0.2)
+        self.assertIs(consumer.build_mask(sentinel.q_pool, full, sparsity=0.2, scale=0.5), sentinel.mask)
+        builder.assert_called_once_with(sentinel.q_pool, full, sentinel.protected, 0.2, scale=0.5)
 
     def test_payload_only_preserves_dtype_and_order(self):
         fields = pkg.packet.PacketFields

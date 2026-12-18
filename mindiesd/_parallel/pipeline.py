@@ -163,7 +163,7 @@ class Chain:
             head = self._restore_head_inputs(round_id, received, quantized)
             head_context = components.strategy.prepare_head_context(head, self.transport)
             mask = components.consumer.build_mask(
-                head_context.q_summary, head_context.full_k_summary, sparsity=sparsity
+                head_context.q_summary, head_context.full_k_summary, sparsity=sparsity, scale=scale
             )
             components.strategy.compute_head(
                 head_context,
