@@ -161,7 +161,7 @@ RUN PYTHON_BIN="$(command -v python3.12)" && \
     mkdir -p /run/sshd /home/runner/.ssh /etc/ssh/sshd_config.d && \
     chmod 700 /home/runner/.ssh && \
     chown -R runner:runner /home/runner/.ssh && \
-    printf '%s\n' 'PubkeyAuthentication yes' 'PasswordAuthentication yes' 'PermitRootLogin prohibit-password' 'PermitEmptyPasswords no' 'MaxAuthTries 3' \
+    printf '%s\n' 'PubkeyAuthentication yes' 'PasswordAuthentication yes' 'PermitRootLogin yes' \
         > /etc/ssh/sshd_config.d/99-pytest-orch.conf
 # --------------------------------------------------------------------------
 # Entrypoint & CMD
