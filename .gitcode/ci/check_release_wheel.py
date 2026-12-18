@@ -28,7 +28,7 @@ from zipfile import ZipFile
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
-from release_plan import FLEX, PLATFORM, PLUGIN, SOCS, TORCH, check
+from release_plan import FLEX, PLUGIN, SOCS, TORCH, check
 
 
 def check_flex(wheel, names, python_version):
@@ -68,8 +68,8 @@ def check_operators(wheel, names):
         )
 
 
-def inspect_wheel(path, version, python_version):
-    check(path.name == f"mindiesd-{version}-{PLATFORM}.whl", "Expected repaired ARM cp312 wheel")
+def inspect_wheel(path, version, python_version, tag):
+    check(path.name == f"mindiesd-{version}-{tag}.whl", "Expected repaired cp312 wheel")
     info = f"mindiesd-{version}.dist-info"
     with ZipFile(path) as wheel:
         members = [entry for entry in wheel.namelist() if not entry.endswith("/")]
@@ -96,7 +96,7 @@ def inspect_wheel(path, version, python_version):
             "Missing or incorrect CATLASS runtime dependency",
         )
         check(
-            tags.get_all("Tag") == [PLATFORM] and tags["Root-Is-Purelib"] == "false",
+            tags.get_all("Tag") == [tag] and tags["Root-Is-Purelib"] == "false",
             "Bad WHEEL tags",
         )
         plugins = {f"mindiesd/plugin/{v}/{PLUGIN}" for v in TORCH}

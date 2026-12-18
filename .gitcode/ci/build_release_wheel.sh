@@ -9,10 +9,10 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-# Use the vLLM-Omni ARM image and CANN initialization from the Nightly wheel job.
+# Use the vLLM-Omni A5 image and CANN initialization from the Nightly wheel job.
 set -eo pipefail
 cd "${ATOMGIT_WORKSPACE:?Missing workflow workspace}"
-test "$(uname -m)" = aarch64
+test "$(uname -m)" = "${RELEASE_ARCH:?Missing target architecture}"
 test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.35'
 # A local Flex source archive is allowed. The pinned dev packager checks its SHA-256.
 unset PYTHONPATH MINDIESD_PLUGIN_VARIANT MINDIESD_SPANS_TARGETS

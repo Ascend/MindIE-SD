@@ -10,7 +10,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Immutable inputs shared by the ARM wheel jobs. No PyPI write operations."""
+"""Immutable inputs shared by the cp312 wheel jobs. No PyPI write operations."""
 
 import ast
 import hashlib
@@ -19,10 +19,12 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 UPSTREAM = "https://gitcode.com/Ascend/MindIE-SD.git"
-PLATFORM = "cp312-cp312-manylinux_2_35_aarch64"
+ARCHES = ("aarch64", "x86_64")
 SOCS = ["ascend910", "ascend910b", "ascend910_93", "ascend950"]
 # Use the A5 Omni tag from docker/omni/daily for the Ascend 950 runtime operators.
 RELEASE_IMAGE = "swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5"
@@ -159,13 +161,18 @@ def checkout(src, frozen=None):
     return sha
 
 
-def check_plan(plan, run):
+def wheel_tag(arch):
+    check(arch in ARCHES, f"Unsupported architecture: {arch}")
+    return f"cp312-cp312-manylinux_2_35_{arch}"
+
+
+def check_plan(plan, run, arch):
     for key in RUN_FIELDS:
         check(plan.get(key) == run[key], f"Different workflow run: {key}")
     check(re.fullmatch("[0-9a-f]{40}", plan["source_sha"]), "Invalid source SHA")
     check(VERSION.fullmatch(plan["version"]), "Bad version")
     check(
-        plan["source"] == UPSTREAM and plan["socs"] == SOCS and plan["tag"] == PLATFORM,
+        plan["source"] == UPSTREAM and plan["socs"] == SOCS and plan["tag"] == wheel_tag(arch),
         "Source, SoC or wheel tag mismatch",
     )
     check(
@@ -184,7 +191,7 @@ def prepare(src, run):
         print(f"Workflow run #{number}")
     sha = checkout(src)
     version = read_version()
-    print(f"Ascend/MindIE-SD dev {sha} -> mindiesd {version} {PLATFORM} multi_torch")
+    print(f"Ascend/MindIE-SD dev {sha} -> mindiesd {version} cp312 multi_torch")
     return dict(
         run,
         source_sha=sha,
@@ -194,8 +201,18 @@ def prepare(src, run):
         matrix=TORCH,
         flex=FLEX,
         socs=SOCS,
-        tag=PLATFORM,
         image=os.environ["RELEASE_IMAGE"],
         cann=CANN_BY_IMAGE[os.environ["RELEASE_IMAGE"]],
         catlass="2.2.0",
     )
+
+
+def main():
+    with TemporaryDirectory() as tmp:
+        frozen = prepare(Path(tmp) / "source", identity())
+        Path("plan").mkdir(exist_ok=True)
+        save(Path("plan/release.json"), frozen)
+
+
+if __name__ == "__main__":
+    main()

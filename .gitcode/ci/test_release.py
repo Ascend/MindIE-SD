@@ -30,7 +30,7 @@ from check_release_wheel import inspect_wheel, verify_install
 from release_plan import (
     CANN_BY_IMAGE,
     FLEX,
-    PLATFORM,
+    wheel_tag,
     PLUGIN,
     RELEASE_IMAGE,
     SOCS,
@@ -41,6 +41,9 @@ from release_plan import (
     release_version,
     resolve_sha,
 )
+
+
+PLATFORM = "cp312-cp312-manylinux_2_35_aarch64"
 
 
 class PrepareTest(unittest.TestCase):
@@ -88,7 +91,7 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(CANN_BY_IMAGE[RELEASE_IMAGE], "9.3.0")
         self.assertIn(f"RELEASE_IMAGE: {RELEASE_IMAGE}", lines)
         images = [line.removeprefix("image: ") for line in lines if line.startswith("image: ")]
-        self.assertEqual(images, [RELEASE_IMAGE] * 4)
+        self.assertEqual(images, [RELEASE_IMAGE] * 9)
 
     def test_frozen_head_short_full(self):
         a, b = "abc01234" + "a" * 32, "b" * 40
@@ -159,7 +162,7 @@ class FlexSourceTest(unittest.TestCase):
         ):
             (Path(tmp) / "flash_attn_npu.tar.gz").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "SHA256"):
-                release_pipeline.build_and_repair(self.src, [])
+                release_pipeline.build_and_repair(self.src, [], PLATFORM)
         self.fetch.assert_not_called()
         environment.assert_not_called()
 
@@ -237,11 +240,23 @@ class StructureTest(unittest.TestCase):
             name = "mindiesd-3.3.5.dist-info/RECORD"
             archive.writestr(name, "\n".join(records + [name + ",,"]))
 
+    def test_x86_wheel_requires_matching_tag(self):
+        tag = wheel_tag("x86_64")
+        self.assertEqual(tag, "cp312-cp312-manylinux_2_35_x86_64")
+        self.wheel = self.wheel.with_name(self.wheel.name.replace(PLATFORM, tag))
+        self.build()
+        with self.assertRaisesRegex(ValueError, "WHEEL"):
+            inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION, tag)
+        key = "mindiesd-3.3.5.dist-info/WHEEL"
+        self.files[key] = self.files[key].replace(PLATFORM.encode(), tag.encode())
+        self.build()
+        inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION, tag)
+
     def test_complete_matrix_and_python_version(self):
         self.build()
-        inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION)
+        inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION, PLATFORM)
         with self.assertRaisesRegex(ValueError, "Flex matrix"):
-            inspect_wheel(self.wheel, "3.3.5", "3.12.16")
+            inspect_wheel(self.wheel, "3.3.5", "3.12.16", PLATFORM)
 
     def test_no_partial_matrix(self):
         for path in (
@@ -253,7 +268,7 @@ class StructureTest(unittest.TestCase):
             data = self.files.pop(path)
             self.build()
             with self.assertRaises(ValueError):
-                inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION)
+                inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION, PLATFORM)
             self.files[path] = data
 
     def test_flex_requires_pinned_catlass_dependency(self):
@@ -263,12 +278,12 @@ class StructureTest(unittest.TestCase):
             self.files[key] = header + requirement
             self.build()
             with self.assertRaisesRegex(ValueError, "CATLASS"):
-                inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION)
+                inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION, PLATFORM)
 
     def test_record_mismatch(self):
         self.build(corrupt=True)
         with self.assertRaisesRegex(ValueError, "RECORD"):
-            inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION)
+            inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION, PLATFORM)
 
 
 class TransferTest(unittest.TestCase):
@@ -299,15 +314,17 @@ class TransferTest(unittest.TestCase):
         self.checksums.write_text(f"{self.plan['sha256']}  {self.wheel.name}\n")
 
     def test_plan_is_bound_to_workflow_and_run(self):
-        check_plan(self.plan, self.run_info)
+        check_plan(self.plan, self.run_info, "aarch64")
+        with self.assertRaises(ValueError):
+            check_plan(self.plan, self.run_info, "x86_64")
         for key, value in (("run_id", "124"), ("workflow_sha", "f" * 40)):
             with self.subTest(field=key), self.assertRaisesRegex(ValueError, "Different workflow run"):
-                check_plan(self.plan, {**self.run_info, key: value})
+                check_plan(self.plan, {**self.run_info, key: value}, "aarch64")
 
     def test_plan_rejects_incompatible_profile(self):
         for field, value in [("mode", "fixed"), ("matrix", {}), ("flex", []), ("cann", "9.2.0"), ("socs", [])]:
             with self.subTest(field=field), self.assertRaises(ValueError):
-                check_plan({**self.plan, field: value}, self.run_info)
+                check_plan({**self.plan, field: value}, self.run_info, "aarch64")
 
     def test_checksum_list_is_checked_before_install(self):
         self.checksums.write_text("wrong\n")

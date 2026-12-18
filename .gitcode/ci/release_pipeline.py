@@ -10,7 +10,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""ARM CPU plugins -> A5 Flex -> CPU repair -> A5 clean install tests."""
+"""CPU plugins -> A5 Flex -> CPU repair -> A5 clean install tests."""
 
 import json
 import os
@@ -28,7 +28,6 @@ from check_release_wheel import inspect_wheel
 from release_plan import (
     CANN_BY_IMAGE,
     FLEX,
-    PLATFORM,
     PLUGIN,
     SOCS,
     TORCH,
@@ -37,8 +36,8 @@ from release_plan import (
     checkout,
     digest,
     identity,
-    prepare,
     save,
+    wheel_tag,
 )
 
 CHECKS = Path(__file__).resolve().with_name("check_release_wheel.py")
@@ -129,13 +128,13 @@ def plugins(src, plan):
 
 
 def flex_source(src, *, stage=False):
-    """Carry the A5 producer's pinned sdist in arm-with-flex for offline CPU packaging."""
+    """Carry the A5 producer's pinned sdist for offline CPU packaging."""
     packager = runpy.run_path(str(src / "build/block_causal/package_flash_attn.py"))
     archive = PARTS / "flash_attn_npu.tar.gz"
     if stage:
         with packager["source_archive"]().open("rb") as source, archive.open("xb") as output:
             shutil.copyfileobj(source, output)
-    check(archive.is_file() and not archive.is_symlink(), "Missing Flex sdist in arm-with-flex")
+    check(archive.is_file() and not archive.is_symlink(), "Missing Flex sdist")
     check(digest(archive) == packager["SDIST_SHA256"], "Unexpected Flex sdist SHA256")
     return archive
 
@@ -166,7 +165,7 @@ def flex(src, plan):
             )
 
 
-def build_and_repair(src, paths):
+def build_and_repair(src, paths, tag):
     archive = flex_source(src)
     BUNDLE.mkdir()
     with environment("torch213") as (python, env, root):
@@ -189,7 +188,7 @@ def build_and_repair(src, paths):
             "repair",
             "--only-plat",
             "--plat",
-            "manylinux_2_35_aarch64",
+            tag.split("-", 2)[2],
             *excluded,
             "-w",
             BUNDLE,
@@ -206,8 +205,8 @@ def build_and_repair(src, paths):
 def package(src, plan):
     paths = [PARTS / "spans" / v for v in FLEX]
     check(all((p / "target.json").is_file() for p in paths), "Missing Flex target")
-    wheel = build_and_repair(src, paths)
-    inspect_wheel(wheel, plan["version"], plan["python"])
+    wheel = build_and_repair(src, paths, plan["tag"])
+    inspect_wheel(wheel, plan["version"], plan["python"], plan["tag"])
     plan.update(wheel=wheel.name, sha256=digest(wheel), runtime_libraries=list(RUNTIME_LIBS))
     save(BUNDLE / "build-manifest.json", plan)
     (BUNDLE / "SHA256SUMS").write_text(f"{plan['sha256']}  {wheel.name}\n")
@@ -218,7 +217,7 @@ def validate(src, plan):
     check(wheel.name == plan["wheel"] and digest(wheel) == plan["sha256"], "Wheel transfer mismatch")
     checksums = (BUNDLE / "SHA256SUMS").read_text(encoding="utf-8")
     check(checksums.strip() == f"{plan['sha256']}  {wheel.name}", "Invalid wheel checksum list")
-    inspect_wheel(wheel, plan["version"], plan["python"])
+    inspect_wheel(wheel, plan["version"], plan["python"], plan["tag"])
     passed, spans = [], []
     for variant in TORCH:
         with environment(variant, npu=True) as (python, env, root):
@@ -242,6 +241,8 @@ def validate(src, plan):
             identity(),
             source_sha=plan["source_sha"],
             sha256=plan["sha256"],
+            tag=plan["tag"],
+            version=plan["version"],
             device="A5",
             passed=passed,
             spans_passed=spans,
@@ -251,7 +252,9 @@ def validate(src, plan):
 
 
 def main(stage):
-    check(sysconfig.get_config_var("SOABI") == "cpython-312-aarch64-linux-gnu", "ARM cp312 required")
+    arch = os.environ["RELEASE_ARCH"]
+    tag = wheel_tag(arch)
+    check(sysconfig.get_config_var("SOABI") == f"cpython-312-{arch}-linux-gnu", f"{arch} cp312 required")
     check(os.environ["MINDIESD_WHEEL_MODE"] == "multi_torch", "Only multi_torch is supported")
     cann = CANN_BY_IMAGE[os.environ["RELEASE_IMAGE"]]
     for module in ("compiler", "opp"):
@@ -261,29 +264,30 @@ def main(stage):
     with TemporaryDirectory(prefix="release-") as tmp:
         src = Path(tmp) / "source"
         if stage == "plugins":
-            plan = prepare(src, run_info)
+            plan = json.loads(Path("plan/release.json").read_text(encoding="utf-8"))
             plan.update(
+                tag=tag,
                 python=platform.python_version(),
                 glibc=platform.libc_ver()[1],
             )
         else:
             directory = BUNDLE if stage == "validate" else PARTS
             plan = json.loads((directory / "build-manifest.json").read_text())
-            check_plan(plan, run_info)
+        check_plan(plan, run_info, arch)
+        check(
+            plan["python"] == platform.python_version() and plan["image"] == os.environ["RELEASE_IMAGE"],
+            "Release image or Python version changed",
+        )
+        if stage in ("flex", "package"):
             check(
-                plan["python"] == platform.python_version() and plan["image"] == os.environ["RELEASE_IMAGE"],
-                "Release image or Python version changed",
+                plan["plugins"] == {v: digest(PARTS / v / PLUGIN) for v in TORCH},
+                "Plugin mismatch",
             )
-            if stage != "validate":
-                check(
-                    plan["plugins"] == {v: digest(PARTS / v / PLUGIN) for v in TORCH},
-                    "Plugin mismatch",
-                )
-            checkout(src, plan["source_sha"])
+        checkout(src, plan["source_sha"])
         os.environ.update(MINDIE_SD_VERSION_OVERRIDE=plan["version"], ASCEND_COMPUTE_UNIT=";".join(SOCS))
         version = subprocess.check_output([sys.executable, "version.py"], cwd=src, text=True).strip()
         check(version == plan["version"], "Version override was not honored")
-        print(stage, plan["source_sha"], version, PLATFORM, flush=True)
+        print(stage, plan["source_sha"], version, tag, flush=True)
         {"plugins": plugins, "flex": flex, "package": package, "validate": validate}[stage](src, plan)
 
 

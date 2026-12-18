@@ -8,7 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-name: Manual ARM multi-Torch wheel validation
+name: Wheel Build (ARM, x86)
 
 on:
   workflow_dispatch:
@@ -31,7 +31,34 @@ env:
   RELEASE_IMAGE: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
 
 jobs:
+  prepare:
+    permissions:
+      repository: read
+    if: ${{ atomgit.repository == 'Ascend/MindIE-SD' && atomgit.ref == 'refs/heads/dev' }}
+    name: Freeze source and version
+    select: selected_by_default
+    runs-on: [self-hosted, mindie, arm, cpu=32]
+    timeout-minutes: 30
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Resolve source and version
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: python3.12 .gitcode/ci/release_plan.py
+      - name: Upload release plan
+        uses: upload-artifact
+        with:
+          name: release-plan
+          path: plan/
+          if-no-files-found: error
+
   plugins:
+    needs: [prepare]
     permissions:
       repository: read
     if: ${{ atomgit.repository == 'Ascend/MindIE-SD' && atomgit.ref == 'refs/heads/dev' }}
@@ -45,10 +72,14 @@ jobs:
     steps:
       - name: Checkout workflow scripts
         uses: checkout
+      - name: Download release plan
+        uses: download-artifact
+        with:
+          name: release-plan
+          path: plan/
       - name: Compile seven ARM plugins
         env:
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_ARCH: aarch64
         run: bash .gitcode/ci/build_release_wheel.sh plugins
       - name: Upload arm-plugins
         uses: upload-artifact
@@ -77,6 +108,8 @@ jobs:
           name: arm-plugins
           path: parts/
       - name: Generate A5 Flex targets
+        env:
+          RELEASE_ARCH: aarch64
         run: bash .gitcode/ci/build_release_wheel.sh flex
       - name: Upload arm-with-flex
         uses: upload-artifact
@@ -105,6 +138,8 @@ jobs:
           name: arm-with-flex
           path: parts/
       - name: Build and repair one cp312 multi-Torch wheel
+        env:
+          RELEASE_ARCH: aarch64
         run: bash .gitcode/ci/build_release_wheel.sh package
       - name: Upload arm-wheel
         uses: upload-artifact
@@ -133,10 +168,133 @@ jobs:
           name: arm-wheel
           path: bundle/
       - name: Test the repaired wheel on A5
+        env:
+          RELEASE_ARCH: aarch64
         run: bash .gitcode/ci/build_release_wheel.sh validate
       - name: Upload arm-verified
         uses: upload-artifact
         with:
           name: arm-verified
+          path: bundle/
+          if-no-files-found: error
+
+  plugins_x86:
+    needs: [prepare]
+    permissions:
+      repository: read
+    if: ${{ atomgit.repository == 'Ascend/MindIE-SD' && atomgit.ref == 'refs/heads/dev' }}
+    name: Compile seven x86 plugins
+    select: selected_by_default
+    runs-on: [self-hosted, mindie, x86, cpu=32]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download release plan
+        uses: download-artifact
+        with:
+          name: release-plan
+          path: plan/
+      - name: Compile seven x86 plugins
+        env:
+          RELEASE_ARCH: x86_64
+        run: bash .gitcode/ci/build_release_wheel.sh plugins
+      - name: Upload x86-plugins
+        uses: upload-artifact
+        with:
+          name: x86-plugins
+          path: parts/
+          if-no-files-found: error
+
+  flex_x86:
+    permissions:
+      repository: read
+    name: Generate A5 Flex targets (x86)
+    select: selected_by_default
+    needs: [plugins_x86]
+    runs-on: [self-hosted, default, x86, A5=1]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download x86-plugins
+        uses: download-artifact
+        with:
+          name: x86-plugins
+          path: parts/
+      - name: Generate A5 Flex targets (x86)
+        env:
+          RELEASE_ARCH: x86_64
+        run: bash .gitcode/ci/build_release_wheel.sh flex
+      - name: Upload x86-with-flex
+        uses: upload-artifact
+        with:
+          name: x86-with-flex
+          path: parts/
+          if-no-files-found: error
+
+  package_x86:
+    permissions:
+      repository: read
+    name: Build and repair one cp312 multi-Torch wheel (x86)
+    select: selected_by_default
+    needs: [flex_x86]
+    runs-on: [self-hosted, mindie, x86, cpu=32]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download x86-with-flex
+        uses: download-artifact
+        with:
+          name: x86-with-flex
+          path: parts/
+      - name: Build and repair one cp312 multi-Torch wheel (x86)
+        env:
+          RELEASE_ARCH: x86_64
+        run: bash .gitcode/ci/build_release_wheel.sh package
+      - name: Upload x86-wheel
+        uses: upload-artifact
+        with:
+          name: x86-wheel
+          path: bundle/
+          if-no-files-found: error
+
+  validate_x86:
+    permissions:
+      repository: read
+    name: Test the repaired wheel on A5 (x86)
+    select: selected_by_default
+    needs: [package_x86]
+    runs-on: [self-hosted, default, x86, A5=1]
+    timeout-minutes: 240
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download x86-wheel
+        uses: download-artifact
+        with:
+          name: x86-wheel
+          path: bundle/
+      - name: Test the repaired wheel on A5 (x86)
+        env:
+          RELEASE_ARCH: x86_64
+        run: bash .gitcode/ci/build_release_wheel.sh validate
+      - name: Upload x86-verified
+        uses: upload-artifact
+        with:
+          name: x86-verified
           path: bundle/
           if-no-files-found: error
