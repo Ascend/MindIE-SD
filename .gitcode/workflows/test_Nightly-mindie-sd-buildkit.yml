@@ -447,3 +447,21 @@ jobs:
           LATEST_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
           crane cp "$SOURCE_IMAGE" "$LATEST_IMAGE"
           echo "Published ${LATEST_IMAGE} from ${SOURCE_IMAGE}"
+
+      - name: push A5 arm64 image as mindie-sd-nightly-a5
+        run: |
+          set -euo pipefail
+          DEVICE="${{ matrix.device }}"
+          ARCH="${{ matrix.arch }}"
+          if [ "$DEVICE" != "a5" ] || [ "$ARCH" != "arm64" ]; then
+            echo "Skip mindie-nightly-a5 tag for ${DEVICE}/${ARCH}"
+            exit 0
+          fi
+          if ! command -v crane >/dev/null 2>&1; then
+            curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.20.2/go-containerregistry_Linux_x86_64.tar.gz" -o /tmp/crane.tar.gz
+            tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane
+          fi
+          SOURCE_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindiesd:v3.2.0-a5-ubuntu22.04-py3.12-arm64"
+          NIGHTLY_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie-sd-nightly-a5:latest"
+          crane cp "$SOURCE_IMAGE" "$NIGHTLY_IMAGE"
+          echo "Published ${NIGHTLY_IMAGE} from ${SOURCE_IMAGE}"

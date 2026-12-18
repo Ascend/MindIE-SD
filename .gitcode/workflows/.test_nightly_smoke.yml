@@ -14,6 +14,14 @@ on:
         type: string
         default: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
         description: "Full image reference to smoke test"
+      artifact_name_prefix:
+        required: false
+        type: string
+        default: ""
+      testcase_repo:
+        required: false
+        type: string
+        default: "Ascend/pytest-infra"
   workflow_call:
     inputs:
       testcase_config_file:
@@ -25,7 +33,14 @@ on:
         required: true
         type: string
         description: "Full reference of the nightly image built and pushed by stage_0"
-
+      artifact_name_prefix:
+        required: false
+        type: string
+        default: "a2-"
+      testcase_repo:
+        required: false
+        type: string
+        default: "Ascend/pytest-infra"
 permissions:
   repository: read
   id-token: write
@@ -54,7 +69,7 @@ jobs:
         with:
           testcase-config-file: ${{ inputs.testcase_config_file }}
           scheduler-secret: ${{ secrets.SCHEDULER_SECRET }}
-          testcase-repo: AscendTest/pytest-infra
+          testcase-repo: ${{ inputs.testcase_repo }}
           testcase-branch: main
           image-label: ${{ inputs.image_label }}
           archive-log-dir: /tmp/pytest-orch/workspace/nightly-artifacts
@@ -66,7 +81,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: all-case-execution-logs
+          name: ${{ inputs.artifact_name_prefix }}all-case-execution-logs
           path: ${{ steps.run-nightly-smoke.outputs.case-logs }}
           overwrite: true
           if-no-files-found: error
@@ -79,7 +94,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: all-case-env-logs
+          name: ${{ inputs.artifact_name_prefix }}all-case-env-logs
           path: ${{ steps.run-nightly-smoke.outputs.case-env-log }}
           overwrite: true
           if-no-files-found: error
@@ -92,7 +107,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: failed-case-execution-logs
+          name: ${{ inputs.artifact_name_prefix }}failed-case-execution-logs
           path: ${{ steps.run-nightly-smoke.outputs.case-logs-fail }}
           overwrite: true
           if-no-files-found: error
@@ -105,7 +120,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: failed-case-env-logs
+          name: ${{ inputs.artifact_name_prefix }}failed-case-env-logs
           path: ${{ steps.run-nightly-smoke.outputs.case-env-log-fail }}
           overwrite: true
           if-no-files-found: error

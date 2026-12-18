@@ -95,3 +95,12 @@ stages:
         uses: .gitcode/workflows/.test_nightly_smoke.yml
         with:
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
+
+      Test_nightly_smoke_a5:
+        name: Test_nightly_smoke_a5
+        uses: .gitcode/workflows/.test_nightly_smoke.yml
+        with:
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie-sd-nightly-a5:latest"
+          testcase_config_file: "resources/pytest_mindie_sd_a5.ini"
+          artifact_name_prefix: "A5-"
+          testcase_repo: "Ascend/pytest-infra"
