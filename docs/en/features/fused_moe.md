@@ -1,5 +1,7 @@
 # Fused MoE
 
+This document describes `fused_moe`, the public MoE entry point used to perform expert selection, token dispatch, expert computation, and result combining during MoE forward inference on NPU. It is intended for developers who need to integrate MoE inference into open-source frameworks.
+
 ## Overview
 
 `fused_moe` is the MindIE SD entry point for MoE, responsible for expert selection, token dispatch, expert computation, and result combining in MoE forward inference on NPU. This API targets open-source framework integration scenarios: callers provide activations, router logits, expert weights, and communication configurations, and the unified entry handles the entire routed experts forward computation.

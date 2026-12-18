@@ -50,7 +50,7 @@ python <model>_infer.py --device_id <N> --num_layers <N>
 | `--compile` | False | Enables MindieSDBackend compilation |
 | `--profile` | False | Enables NPU profiling (level=l1) |
 | `--skip-vae` / `--no-skip-vae` | True | Skips VAE decode (default). `--no-skip-vae` turns it on (Wan2.2 / Qwen-Image / FLUX.1-dev) |
-| `--quant` | bf16 | Quantization/compute mode: `bf16` / `w8a8` / `fp32` (Wan2.2 / MiniMax-H3 / Qwen-Image / FLUX.1-dev). bf16 = model-layer weights are cast and activations use native bf16, with zero implicit precision conversion on the compilation side (GEMM ~15x faster); w8a8 = W8A8 online quantization (Matmul only, FA not enabled; the format depends on the device: Ascend 950PR&950DT products → MXFP8, Atlas 800I A2 / Atlas 800I A3 → INT8); fp32 = the original fp32 computation |
+| `--quant` | bf16 | Quantization/compute mode: `bf16` / `w8a8` / `fp32` (Wan2.2 / MiniMax-H3 / Qwen-Image / FLUX.1-dev). bf16 = model-layer weights are cast and activations use native bf16, with zero implicit precision conversion on the compilation side (GEMM ~15x faster); w8a8 = W8A8 online quantization (Matmul only, FA not enabled; the format depends on the device: 950PR&950DT products → MXFP8, Atlas 800I A2 / Atlas 800I A3 → INT8); fp32 = the original fp32 computation |
 
 Additional MiniMax-H3 parameters (see the [MiniMax-H3](#minimax-h3) section): `--height`, `--width`, `--num_frames`, and `--num_inference_steps`; there is no `--skip-vae` (the output is a fixed latent without decoding).
 
@@ -58,6 +58,9 @@ Additional MiniMax-H3 parameters (see the [MiniMax-H3](#minimax-h3) section): `-
 
 Configuration files (JSON and tokenizer, at the KB level) are downloaded automatically to the HuggingFace Hub cache on the first run, and later runs do not require network access.
 Use `--config_cache /path/to/config` to specify an offline cache directory.
+
+When `huggingface.co` cannot be reached directly (typically a 504 response or a connection timeout during the configuration download), set
+`HF_ENDPOINT=https://hf-mirror.com` to use a mirror instead; if the download still fails, the script points out this option and offline mode.
 
 For **gated models** (such as FLUX.1-dev), set `HF_TOKEN` or download the files from modelscope and then
 load them through `--config_cache`.
@@ -227,7 +230,7 @@ python minimax_h3_infer.py --device_id 0                    # Default bf16
 python minimax_h3_infer.py --device_id 0 --num_layers 4
 python minimax_h3_infer.py --device_id 0 --height 512 --width 768
 python minimax_h3_infer.py --device_id 0 --quant fp32   # fp32 baseline (about 10x slower)
-python minimax_h3_infer.py --device_id 0 --quant w8a8   # W8A8 online quantization (Ascend 950PR&950DT products → MXFP8, Atlas 800I A2 / Atlas 800I A3 → INT8)
+python minimax_h3_infer.py --device_id 0 --quant w8a8   # W8A8 online quantization (950PR&950DT products → MXFP8, Atlas 800I A2 / Atlas 800I A3 → INT8)
 python minimax_h3_infer.py --device_id 0 --config_cache /path/to/config
 python minimax_h3_infer.py --device_id 0 --compile
 python minimax_h3_infer.py --device_id 0 --profile
@@ -269,7 +272,7 @@ Shared cross-model capabilities are grouped by responsibility, and each `*_infer
 `--quant w8a8` selects the format automatically by device:
 
 <!-- npu="950" id1 -->
-- **Ascend 950PR&950DT products → MXFP8**.
+- **950PR&950DT products → MXFP8**.
 <!-- end id1 -->
 <!-- npu="910b" id2 -->
 - **Atlas 800I A2 (910B) → INT8**;

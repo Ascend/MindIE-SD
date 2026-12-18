@@ -1,8 +1,6 @@
 # Build Guide
 
-## Build Instructions
-
-This document describes how to build MindIE SD from source. For installing the compiled `.whl` package, see [Installation Guide](../installation.md#source-build).
+This document provides build guidance, describing how to compile MindIE SD from source and generate a `.whl` package with `python -m build`. It is intended for users who need to build MindIE SD from source. To install a compiled `.whl` package, see [Installation Guide](../installation.md#source-build).
 
 ## Build and Install
 

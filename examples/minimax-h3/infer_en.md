@@ -1,6 +1,6 @@
 # MiniMax-H3
 
-This document describes how to deploy and run inference with MiniMax-H3 on Ascend NPUs, covering environment preparation, service startup, request sending, training-assisted inference, and benchmark results.
+This document describes how to deploy and run inference with MiniMax-H3 on Ascend NPUs, covering environment preparation, service startup, request sending, training-assisted inference, and benchmark results. It is intended for developers who deploy and tune the model on Atlas 800I A2/A3 and 950PR&950DT products.
 
 ## 1. Overview
 
@@ -106,9 +106,9 @@ Start the Ref2VA service:
 ```
 
 <!-- npu="950" id2 -->
-### 3.1 Ascend 950PR&950DT Series
+### 3.1 950PR&950DT products
 
-Below are the 8-card launch commands adapted for Ascend 950PR&950DT series products, using 8-card USP, VAE `tile` parallelism, and layerwise offloading for `text_encoder` only via `--diffusion-offload-config` (without DLO).
+Below are the 8-card launch commands adapted for 950PR&950DT products, using 8-card USP, VAE `tile` parallelism, and layerwise offloading for `text_encoder` only via `--diffusion-offload-config` (without DLO).
 The recommended lossless optimization section enables only lossless optimizations (fused operators and a high-performance FlashAttention backend).
 The recommended lossy optimization section builds on the lossless configuration by adding DiT sparse FlashAttention and online MXFP8 quantization. Additional optional lossy optimizations are also provided below.
 

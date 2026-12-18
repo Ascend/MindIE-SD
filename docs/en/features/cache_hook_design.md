@@ -1,8 +1,8 @@
 # Cache Optimization: Keep Model Hooks Fired on Cache Hit
 
-> Related Issue: [#139 cache功能优化-MindIE-SD](https://gitcode.com/Ascend/MindIE-SD/issues/139)
+This document describes the Cache feature optimization for keeping model-built-in hooks compatible on cache hits. By replicating the forward hook invocation chain of `Module._call_impl`, model hooks fire exactly once on a cache hit and produce output identical to a cache miss. It is intended for users who enable cache acceleration in MindIE SD and rely on model-built-in hooks.
 
-## 1. Background
+## Background
 
 MindIE SD provides compute-memory trade-off cache acceleration (`AttentionCache` /
 `DiTBlockCache`) that reuses intermediate results at block / attention granularity
@@ -14,9 +14,9 @@ models.
 extraction, intermediate-result capture, quantization, offload, etc.) are skipped
 on a cache hit, making model behavior inconsistent with cache disabled.
 
-## 2. Current Status
+## Current Status
 
-### 2.1 Cache Mechanism
+### Cache Mechanism
 
 ```text
 CacheAgent.apply(func, *args, **kwargs)
@@ -30,7 +30,7 @@ On a cache hit the cached result is returned directly without invoking `func`.
 Since PyTorch forward hooks are triggered inside `nn.Module.__call__ → _call_impl`,
 when `func` (the block module) is not invoked, its hooks are never executed.
 
-### 2.2 PyTorch Hook Mechanism (torch 2.x)
+### PyTorch Hook Mechanism (torch 2.x)
 
 Execution order in `nn.Module._call_impl`:
 
@@ -51,7 +51,7 @@ Key internal structures:
 | `torch.nn.modules.module._global_forward_pre_hooks` / `_global_forward_hooks` | global hooks |
 | `_global_forward_hooks_with_kwargs` | global with_kwargs markers |
 
-## 3. Design Goals
+## Design Goals
 
 1. **Compatibility**: cache-eligible blocks trigger forward pre-hooks / forward
    hooks on a cache hit (module-level hooks support `with_kwargs`; global forward
@@ -69,9 +69,9 @@ Key internal structures:
    simulated forward output (approximated for DiT), which is inherent to
    compute-memory trade-off.
 
-## 4. Technical Design
+## Technical Design
 
-### 4.1 Core Idea
+### Core Idea
 
 Before selecting a cache path, the implementation checks whether the module needs
 the complete native call chain. Such modules run normally without caching. For
@@ -119,7 +119,7 @@ This guarantees each hook is applied exactly once per logical forward pass, and
 the output on a cache hit equals the output on a cache miss (no duplicated
 application of output-modifying hooks).
 
-### 4.2 Design Alternatives
+### Design Alternatives
 
 | Option | Description | Verdict |
 | ------ | ------ | ------ |
@@ -131,7 +131,7 @@ Option **A** is adopted: hooks are read and executed manually without replacing
 forward, matching the standard PyTorch `_call_impl` call chain and fully
 verifiable by unit tests.
 
-### 4.3 Implementation
+### Implementation
 
 Six methods are added to `CacheBase` in `mindiesd/cache_agent/cache.py`
 (shared by `AttentionCache` / `DiTBlockCache`):
@@ -177,7 +177,7 @@ Integration points:
   - cache hit (single output): `cached_raw = hidden_states + res[0]`;
     `self._call_with_hooks(func, cached_raw, (hidden_states,) + args, kwargs)`
 
-### 4.4 Key Details
+### Key Details
 
 - **Global hooks first**: consistent with `_call_impl`, global pre-hooks / hooks
   run before module-level ones.
@@ -219,7 +219,7 @@ Integration points:
   Concurrent or reentrant use of one instance raises `ModelExecError`; use one
   agent per request or execution stream.
 
-## 5. Test Plan
+## Test Plan
 
 New file `tests/cache/test_cache_hooks.py` covers:
 
@@ -245,7 +245,7 @@ New file `tests/cache/test_cache_hooks.py` covers:
 | Hook-only cache miss | pre-hooks and forward hooks fire exactly once and output is unchanged |
 | Caller mutation / concurrency | cached outputs are isolated; concurrent or reentrant agent use raises `ModelExecError` |
 
-## 6. Verification Results
+## Verification Results
 
 - `tests/cache/`: all **61 test cases pass** (35 new + 26 existing, no
   regressions).
@@ -258,7 +258,7 @@ New file `tests/cache/test_cache_hooks.py` covers:
 - The new test file is wired into the incremental test mapping
   (`tests/incremental_test_finder.py`) so MR gates cover it.
 
-## 7. Risks and Follow-ups
+## Risks and Follow-ups
 
 - **Risk**: the implementation relies on PyTorch internal hook structures
   (`_forward_pre_hooks`, etc.); verify on PyTorch upgrades. The native-call

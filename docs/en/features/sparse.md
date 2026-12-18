@@ -1,5 +1,7 @@
 # Sparse
 
+This document describes the sparse attention feature, which provides the rf_v2, rf_v3, and ada_bsa sparsity schemes and their parameter descriptions through the `sparse_attention` API. It is intended for users who want to optimize the inference performance of image and video generation models on Ascend NPU.
+
 ## Sparse Attention Overview
 
 The attention mechanism is the core computational bottleneck in DiT-class models. During inference, the Q-K attention score matrix contains significant redundant computation --- some token pairs have extremely low correlation and contribute almost nothing to the output. The basic idea of sparse attention is to skip these unimportant computations, retaining only the attention interactions between critical token pairs, thereby reducing computation and inference latency.

@@ -1,5 +1,7 @@
 # Installation Guide
 
+This document describes how to install MindIE SD. It covers two methods: Python package installation (installing dependencies, quick installation, and source installation) and vLLM-Omni image installation, and is intended for users who need to install MindIE SD.
+
 ## Python Package Installation
 
 MindIE SD is a Python package built on PyTorch that can be easily integrated into Python applications.
@@ -15,7 +17,7 @@ Python package installation suits most use cases but requires installing CANN ma
 
 #### CANN Installation
 
-MindIE SD depends on the CANN Toolkit development package and CANN ops operator package. See the <a href="https://gitcode.com/cann/ops-cv/blob/master/docs/zh/install/quick_install.md" target="_blank" rel="noopener noreferrer">CANN Software Installation Guide</a> for installation instructions. Choose the installation scenario based on your installation method and operating system, then click "Start Reading" and follow the "Install CANN" section.
+MindIE SD depends on the CANN Toolkit development package and CANN ops operator package. See the <a href="https://gitcode.com/cann/ops-cv/blob/master/docs/zh/install/quick_install.md" target="_blank" rel="noopener noreferrer">CANN Software Installation Guide</a> for installation instructions.
 
 After installation, run the following command to set environment variables (using the default installation path as an example):
 

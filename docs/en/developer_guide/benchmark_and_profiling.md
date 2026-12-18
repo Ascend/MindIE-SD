@@ -1,5 +1,7 @@
 # Performance Analysis
 
+This document describes performance analysis. It explains how to use torch_npu.profiler to collect NPU operator-level performance data, and how to analyze profiling data through stage separation, operator classification, and bottleneck identification to locate optimization directions. It is intended for users who need to pinpoint inference performance bottlenecks.
+
 ## Profile Data Collection
 
 Use `torch_npu.profiler` to collect NPU operator-level performance data:
@@ -27,7 +29,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 Warmup configuration notes:
 
-- Execute **2 steps** of warmup (including `torch.npu.synchronize()`) before enabling the profiler to exclude JIT compilation overhead
+- Execute **2 steps** of warmup (including `torch_npu.synchronize()`) before enabling the profiler to exclude JIT compilation overhead
 - Only enable the profiler after warmup, collecting **5 or more** timed steps
 
 Collected output files:

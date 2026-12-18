@@ -93,7 +93,7 @@ Pattern fusion toggles are controlled via `fusion_patterns`:
 |"aclgraph_with_compile"| Full compilation (Pattern fusion + AOT Autograd) first, then capture as ACLGraph |
 |"npugraph_ex"| Uses torch_npu's `npugraph_ex.compile_fx` entry point |
 
-Enum member names (such as `"NPUGRAPH_EX"`) are equivalent to the value strings. Unrecognized values are ignored with a warning and fall back to the boolean-field derivation. When the target backend is unavailable (no NPU, or `npugraph_ex` missing), the backend degrades to `default` with a warning.
+`BackendMode` enum member names (such as `"NPUGRAPH_EX"`) are equivalent to the value strings. Unrecognized values are ignored with a warning and fall back to the boolean-field derivation. When the target backend is unavailable (NPU unavailable, or `npugraph_ex` unavailable), the backend degrades to `default` with a warning.
 
 ### npugraph_ex Backend
 

@@ -38,11 +38,11 @@ For supported models and feature stacking, see [Model/Framework Support](docs/en
 ## 📢 Latest News
 
 - 11/18/2026: [MindIE SD quantized attention is now integrated into SGLang main](https://github.com/sgl-project/sglang/pull/46029) 🤝
-- 11/11/2026: Completed [MiniMax-H3-Image Day0 inference adaptation on Ascend](examples/minimax-h3-image/infer.md) 🚀
+- 11/11/2026: Completed [MiniMax-H3-Image Day0 inference adaptation on Ascend](examples/minimax-h3-image/infer_en.md) 🚀
 - 09/23/2026: [MXAttention paper](docs/tech_report/MXAttention.pdf) has been submitted to ICLR ([arXiv:2607.24377](https://arxiv.org/abs/2607.24377)) 📄
-- 09/20/2026: Completed [high-performance Qwen-Image-2.1 inference adaptation and optimization on Ascend](examples/qwen-image-2.1/infer.md) 🚀
+- 09/20/2026: Completed [high-performance Qwen-Image-2.1 inference adaptation and optimization on Ascend](examples/qwen-image-2.1/infer_en.md) 🚀
 - 09/04/2026: MindIE SD supports the Lightx2v framework to accelerate MiniMax H3 on 950PR&950DT products
-- 08/03/2026: Completed [high-performance MiniMax-H3 inference adaptation and optimization on Huawei Ascend](examples/minimax-h3/infer.md) 🚀
+- 08/03/2026: Completed [high-performance MiniMax-H3 inference adaptation and optimization on Huawei Ascend](examples/minimax-h3/infer_en.md) 🚀
 - 07/2026: [RotateAttention](docs/tech_report/RotateAttention.pdf) was accepted to ECCV 2026 🏆
 - 06/2026: Enhanced low-precision inference, multimodal MoE, sparse attention, and the deployment ecosystem ⚡
 - 05/28/2026: [Cache-DiT completed its MindIE SD integration](https://github.com/vipshop/cache-dit/pull/1004) 🤝
@@ -71,7 +71,7 @@ For details about the MindIE SD architecture and key features, see [Architecture
 
 ## ⚡️ Quick Start
 
-[Quick Start](docs/en/quick_start.md): Using MiniMax-H3 as an example, this document describes the complete workflow of audio-video generation with MindIE SD + vLLM-Omni on Ascend 950PR / 950DT.
+[Quick Start](docs/en/quick_start.md): Using MiniMax-H3 as an example, this document describes the complete workflow of audio-video generation with MindIE SD + vLLM-Omni on 950PR&950DT products.
 
 ## 📚 Development Documentation
 
@@ -93,9 +93,14 @@ The following projects have integrated MindIE SD as a multimodal inference backe
 We thank the [CANN ops-transformer](https://gitcode.com/cann/ops-transformer) and [CANN ops-nn](https://gitcode.com/cann/ops-nn) communities for their operator source code.
 
 - **Migration and multimodal performance optimization**: The local operators `QuantFlashAttn`, `EagleFusedInferAttentionScore`, `EagleBlockSparseAttention`, and `EagleFfn` are migrated from CANN [QuantFlashAttn](https://gitcode.com/cann/ops-transformer/tree/master/attention/quant_flash_attn), [FusedInferAttentionScore](https://gitcode.com/cann/ops-transformer/tree/master/attention/fused_infer_attention_score), [BlockSparseAttention](https://gitcode.com/cann/ops-transformer/tree/master/attention/block_sparse_attention), and [FFN](https://gitcode.com/cann/ops-transformer/tree/master/ffn/ffn), respectively, and optimized for multimodal inference.
-- **Development based on CANN operators**: `EagleQuantBlockSparseAttention` builds on CANN [BlockSparseAttention](https://gitcode.com/cann/ops-transformer/tree/master/attention/block_sparse_attention) to implement mixed-precision block-sparse attention. `quant_four_over_six_a5` builds on CANN [dynamic MX quantization](https://gitcode.com/cann/ops-nn/tree/master/quant/dynamic_mx_quant) infrastructure to implement the Four Over Six quantization extension.
+- **Development based on CANN operators**:
+  - `sigmoid_mul_dynamic_mx_quant` reuses the vector computation of CANN [Sigmoid](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/activation/sigmoid) and the grouped max reduction, two shared scale algorithms, and E4M3FN quantization of [DynamicMxQuant](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/quant/dynamic_mx_quant), completing FP32 or BF16 gated multiplication in UB.
+  - `EagleQuantBlockSparseAttention` builds on CANN [BlockSparseAttention](https://gitcode.com/cann/ops-transformer/tree/master/attention/block_sparse_attention) to implement mixed-precision block-sparse attention.
+  - `quant_four_over_six_a5` builds on CANN [dynamic MX quantization](https://gitcode.com/cann/ops-nn/tree/master/quant/dynamic_mx_quant) infrastructure to implement the Four Over Six quantization extension.
+  - `eagle_quant_batch_matmul_swiglu` implements quantized matrix multiplication based on CANN [QuantBatchMatmulV3](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/matmul/quant_batch_matmul_v3), referencing the gated computation of [SwiGlu](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/activation/swi_glu), and completes INT8 matrix multiplication, FP32 dequantization, and SwiGLU activation within the same operator.
+  - [EagleHadamardQuant](https://gitcode.com/gcw_t2Nl6ebF/MindIE-SD_Hadamard/tree/f06dbfa2407e1981189a96dcfe5b9c8d713b0548/csrc/ops/eagle_hadamard_quant) combines [MatMul](https://gitcode.com/cann/ops-nn/tree/master/matmul/mat_mul_v3) and [DynamicMxQuant](https://gitcode.com/cann/ops-nn/tree/master/quant/dynamic_mx_quant), corresponding to rotated matrix multiplication and dynamic MX quantization, respectively. It follows the tiled scheduling, Cube matrix multiplication, and Vector quantization flow of CANN [RotateQuant](https://gitcode.com/cann/ops-nn/tree/366f71944fbe6788139af2d4ac6242cf529b0eb7/matmul/rotate_quant).
 
-We thank the following contributors for their work on the related CANN operators: [cardiac_index](https://gitcode.com/cardiac_index), [XiyueL](https://gitcode.com/XiyueL), [jiang-lirui](https://gitcode.com/jiang-lirui), [monologue815](https://gitcode.com/monologue815), [chenyizhou](https://gitcode.com/chenyizhou), [liwenguihw](https://gitcode.com/liwenguihw).
+We thank the following contributors for their work on the related CANN operators: [cardiac_index](https://gitcode.com/cardiac_index), [XiyueL](https://gitcode.com/XiyueL), [jiang-lirui](https://gitcode.com/jiang-lirui), [monologue815](https://gitcode.com/monologue815), [chenyizhou](https://gitcode.com/chenyizhou), [liwenguihw](https://gitcode.com/liwenguihw), [wmg1](https://gitcode.com/wmg1), [liyuanqiang](https://gitcode.com/liyuanqiang), [llqx-1](https://gitcode.com/llqx-1), [wuyi_huawei](https://gitcode.com/wuyi_huawei), [merlinsantosh](https://gitcode.com/merlinsantosh), [lhlll](https://gitcode.com/lhlll), [pingchuantang](https://gitcode.com/pingchuantang), [F0rty-tw0](https://gitcode.com/F0rty-tw0), [pyq17870581669](https://gitcode.com/pyq17870581669), [luo-yong-qing](https://gitcode.com/luo-yong-qing), [ji-jun1](https://gitcode.com/ji-jun1).
 
 <a id="paper-citations"></a>
 

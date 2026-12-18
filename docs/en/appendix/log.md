@@ -81,7 +81,7 @@ Use the following command to view logs. Replace the log file name in the command
 cat mindie-sd_123_20241008020600.log
 ```
 
-## Others
+## Configuration Logging
 
 ### Setting the Log Level
 

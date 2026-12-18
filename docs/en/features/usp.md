@@ -287,7 +287,7 @@ KV-AllGather/Q-edge exchange transmits packets unchanged, using shared scales fo
 
 The public entry points are distributed_sparse_attention and ParallelState. Communicators go only in State; execution rejects group/cp_group. Optional world/rank check its Ulysses group; other arguments are grouped by precision/numerical policy, sparsity, geometry/RF order and diagnostics. Legacy layout/group helpers remain lazy compatibility imports. State.quantized_comm defaults to False (BF16 communication followed by consumer quantization); True retains quantized communication. The boolean is fixed for the state lifetime and must agree across ranks; precision still selects the BSA.
 
-All four paths support pure Ulysses and CP with the following options. Device acceptance is recorded separately; CPU checks do not establish NPU acceptance.
+All four paths support pure Ulysses and CP with the following options. Device acceptance and functional support are recorded separately; CPU checks do not establish NPU acceptance.
 
 | Optimization | Configuration/conditions |
 | --- | --- |

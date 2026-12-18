@@ -197,7 +197,7 @@ FA (Flash Attention) quantization applies low-bit processing to Q/K/V activation
 
 ### FA Technical Features
 
-This repository provides FA quantization via the `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, and `MXFP4_DYNAMIC` algorithms, with a three-step processing flow:
+This repository provides FA quantization via the `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, and `MXFP4_DYNAMIC` algorithms. `FP8_DYNAMIC` uses FP8 block quantization; `MXFP8_DYNAMIC` uses full MXFP8 format quantization; `MXFP4_DYNAMIC` reuses the custom `quant_flash_attn` AI Core operator and supports switching among `MXFP4`, `FP8`, and `FLOAT` per timestep. `MXFP4_FOUROVERSIX_DYNAMIC` builds on MXFP4 FA by replacing the Q/K activation quantization with `quant_four_over_six_a5` (4/6 adaptive); that operator supports only the tail axis, while `quant_flash_attn` requires V to be block-quantized along the sequence axis, so V still goes through `npu_dynamic_mx_quant`.
 
 #### Rotate
 
@@ -219,8 +219,6 @@ outputs dequantized back to original precision. `FP8RotateQuantFA` selects the q
 |C8V16_TILING512| `7/7/12` | `4` (C8V16) | 512×64 |
 
 Later features should be added as new enum members instead of unbound quant switches.
-
-In addition to `FP8_DYNAMIC` and `MXFP4_DYNAMIC`, `MXFP4_FOUROVERSIX_DYNAMIC` replaces the Q/K activation quantization of MXFP4 FA with `quant_four_over_six_a5` (4/6 adaptive). The operator only supports the tail axis, while `quant_flash_attn` requires V to be block-quantized along the sequence axis, so V still goes through `npu_dynamic_mx_quant`.
 
 ### FA Selection and Tool Algorithms
 

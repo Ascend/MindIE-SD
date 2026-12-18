@@ -1,5 +1,7 @@
 # Architecture Design
 
+This document describes the architecture of MindIE SD, covering the key features of the Ascend-native multimodal acceleration suite and the architecture and directory structure of modules such as cache, parallelism, quantization, layer, and kernel. It is intended for users who need to accelerate diffusers models on Ascend based on MindIE SD.
+
 ## Architecture Goals
 
 MindIE SD aims to build an Ascend-native multimodal acceleration series suite, working alongside industry model suites (e.g., diffusers) to achieve efficient multimodal inference on Ascend. It primarily focuses on providing key operators and fused operators for multimodal generation, combined with Ascend-native quantization/sparsity algorithms, compute-to-memory tradeoff strategies, multi-card parallelism, and other approaches to enable rapid migration and Ascend acceleration of diffusers models. In the future, it will further expand to multimodal understanding, omnimodal, and other acceleration scenarios.

@@ -1,5 +1,7 @@
 # Repository Structure
 
+This document describes the repository structure, covering the top-level directories, the key modules under `mindiesd/`, the test architecture under `tests/`, the documentation architecture under `docs/`, and the key configuration files. It is intended for developers who need to understand how the code in this repository is organized and what each directory is responsible for.
+
 ## Top-Level Directory
 
 | Directory | Purpose |
