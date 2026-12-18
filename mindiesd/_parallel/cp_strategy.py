@@ -12,15 +12,12 @@
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from torch import Tensor
 
 from .consumer import BlockPoolSummary
 
 
-@dataclass(frozen=True)
-class AttentionTensor:
-    payload: Tensor
-    scale: Tensor | None
+from .distributed_quant import AttentionTensor
+from .topology import get_cp_window
 
 
 @dataclass(frozen=True)
@@ -68,3 +65,32 @@ class PlaceholderStrategy:
     def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise):
         head = ctx.window_data
         head_output_buffer.copy_(consumer.attention(head.q, head, mask, scale=scale, inner_precise=inner_precise))
+
+
+def _write_head_output(buffer, result, valid_rows):
+    slot = buffer.flatten(0, 1)
+    slot[:valid_rows].copy_(result[0, 0])
+    slot[valid_rows:].zero_()
+
+
+class NoCPStrategy:
+    """One U group owns every valid row after the forward A2A."""
+
+    expected_max_reductions = 1
+
+    def __init__(self, plan, quantizer):
+        self.window = get_cp_window(plan.config, 0)
+        self.quantizer = quantizer
+
+    def align_quant_stats(self, stats, transport):
+        return transport.all_reduce_max(stats)
+
+    def prepare_head_context(self, head, transport):
+        return HeadExecutionContext(head.q_summary, head.k_summary, head)
+
+    def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise):
+        head = ctx.window_data
+        query = self.quantizer.prepare_query_input(head.q, self.window)
+        kv = self.quantizer.prepare_kv_inputs(head.k, head.v, self.window)
+        result, _ = consumer.attention(query, kv, mask, scale=scale, inner_precise=inner_precise)
+        _write_head_output(head_output_buffer, result, self.window.valid_rows)

@@ -61,6 +61,12 @@ class DistributedQuantizer(Protocol):
     def restore_quant_scales(self, received_scales, retained_scales, head_id) -> QKVScales: ...
 
 
+@dataclass(frozen=True)
+class AttentionTensor:
+    payload: Tensor
+    scale: Tensor | None
+
+
 class MixScaleRestorer:
     """Restore block scales after the U exchange."""
 
@@ -200,3 +206,19 @@ class MixQuantizer(MixScaleRestorer):
         v8 = self._encode_v(v, vscale, valid)
         (_, query, qs), (_, key, ks) = provisional
         return QuantizedQKV("mix", LayerQKV(query, key, v8), QKVScales(qs.T, ks.T), QKVScales(v=vscale))
+
+    def prepare_query_input(self, query, window):
+        first, stop = window.start // 64, (window.stop + 63) // 64
+        return AttentionTensor(_valid_payload(query.payload, window), query.scale[first:stop].reshape(1, 1, -1))
+
+    def prepare_kv_inputs(self, key, value, window):
+        length = (window.valid_rows + 63) // 64
+        k = AttentionTensor(_valid_payload(key.payload.view(torch.int8), window), key.scale[:length].reshape(1, 1, -1))
+        v = AttentionTensor(
+            _valid_payload(value.payload.view(torch.float8_e4m3fn), window), value.scale.reshape(1, 1, -1)
+        )
+        return k, v
+
+
+def _valid_payload(payload, window):
+    return payload.reshape(1, 1, window.physical_stop - window.start, -1)[:, :, : window.valid_rows]

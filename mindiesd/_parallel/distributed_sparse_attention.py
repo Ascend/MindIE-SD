@@ -44,9 +44,16 @@ def distributed_sparse_attention(
 ):
     """Return O in the input RF order, with the caller's local shard and head positions.
 
-    The caller reorders and partitions Q/K/V before DSA and undoes RF order afterwards.
-    used_len counts valid tokens across all ranks, excluding padding. Only diagnostic modes run here.
-    The default mix path is not registered yet.
+    The caller supplies RF-ordered BF16 Q/K/V shards [1, S, H, 128] with pre_rearranged=True
+    and restores the original order after DSA. H must be divisible by the U group size.
+    used_len counts valid tokens across all ranks, excluding padding. RF spans refer to
+    this global sequence. A single span must end at used_len.
+
+    For precision="mix", pass ParallelState(group=group, bsa_backend="eagle",
+    quantized_comm=True) with a single U group (CP size 1). Each rank computes H/U heads
+    using INT8 Q/K, E4M3 V, RF-v3 masks and one EQBSA call per head. Reverse A2A returns
+    BF16 O with zero padding. Set return_stats=True for (O, stats) including communication
+    counts, cache usage, execution plan, strategy and mask type.
 
     Set precision="placeholder" for a communication-only round trip. Each U group exchanges
     unquantized BF16 Q/K/V and returns Q + 2*K + V + global_head_id through reverse A2A.

@@ -19,8 +19,10 @@ from .topology import get_group_size_and_rank
 class ParallelState:
     """Reuse chains on the same device and caller-owned process groups.
 
-    The diagnostic path exchanges data only within group. CP, backend, scheduling
-    and layout options are part of the cache key or binding, not execution promises.
+    For pure USP with Mix, set group to the U process group, leave cp_group unset
+    and pass bsa_backend="eagle", quantized_comm=True. Reuse this state across layers.
+    The diagnostic paths also exchange data only within group. Scheduling and layout
+    options distinguish cache entries but do not enable additional execution paths.
     """
 
     def __init__(
