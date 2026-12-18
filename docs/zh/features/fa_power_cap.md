@@ -6,17 +6,17 @@
 
 `FA_Power_Cap`技术通过将FA算子适当切分，并将FA执行前的通信插入到切分后的FA之间，撑大FA与FA的间隙，打断AI处理器的持续高密计算，让AI处理器计算一段时间，能稍微休息一下再继续执行高密计算，这种切分FA算子并重排FA与通信的执行顺序的技术能降低整网平均功耗，提升整网性能。
 
-本文以Wan2.2模型为例，介绍如何使能`FA_Power_Cap`技术。
+本文以[MindIE/Wan2.2](https://modelers.cn/models/MindIE/Wan2.2)的`t2v-A14B`任务为例。以下文件路径和启动参数对应模型仓提交`e52d830`。
 
 面向已经能够运行Wan2.2模型仓的用户，本文介绍如何在一个未接入该特性的Wan仓中，手动加入`FA_Power_Cap`技术的`insertcomm`和`blockattn`两种单例优化。整个流程只新增一个统一入口：`--comm_type`。
 
 `FA_Power_Cap`技术面向Wan Ulysses序列并行，在单卡上对attention做进一步切分，并优化FA与通信的执行顺序。它保留`attention_forward`作为FA计算入口，不改变输出投影和整体attention语义，只调整`A2A`通信、RoPE/旋转编码、量化和FA计算在head分块或Q块循环中的执行位置。
 
-如下图所示，baseline保持原始的QKV投影、RoPE、`A2A QKV`、旋转/量化和FA路径；`insertcomm`将`A2A -> 旋转/量化 -> FA -> A2A`放入按attention head切分的循环中；`blockattn`在此基础上进一步拆分Q，对每个Q块重复旋转、量化和FA，再拼接Q块和head结果。代码接入时，只需要在`attnlayer.py`中通过`comm_type`在baseline、`_run_insertcomm`和`_run_blockattn`三条路径之间分发。
+如下图所示，baseline保持原始的QKV投影、RoPE、`A2A QKV`、旋转/量化和FA路径；`insertcomm`将`A2A -> 旋转/量化 -> FA -> A2A`放入按attention head切分的循环中；`blockattn`在此基础上进一步拆分Q，对每个Q块重复旋转、量化和FA，再拼接Q块和head结果。代码接入时，在`wan/modules/attn_layer.py`中保留原有overlap分支的优先级，再通过`comm_type`选择baseline、`_run_insertcomm`或`_run_blockattn`。
 
 ## 适用场景
 
-`FA_Power_Cap`技术只适用于已经开启Ulysses序列并行的Wan推理任务。也就是说，运行命令中需要有`ulysses_size > 1`，并且模型的attention head数能够被Ulysses并行度整除。
+`insertcomm`和`blockattn`要求`ulysses_size > 1`，且attention head总数能被`ulysses_size`整除。示例固定切分10次，因此每个rank分得的head数还须是10的正整数倍。`t2v-A14B`有40个head，使用4路Ulysses时每个rank分得10个head，每块1个。
 
 三种模式在原理上呈递进关系，但实际使用时只能选择其中一个模式：
 
@@ -156,22 +156,27 @@ out = torch.cat(block_outputs, dim=1)
 
 这里的`block_count`固定为2，不再暴露额外参数。这样用户只需要选择`--comm_type 2`，不用再理解额外拆分粒度。
 
-## attnlayer.py完整修改示例
+## attn_layer.py完整修改示例
 
-下面示例展示了在`attnlayer.py`中把baseline、`insertcomm`和`blockattn`三条路径放到同一个attention类里的完整组织方式。实际迁移时，类名、`all_to_all_4D`的import路径以及attention前后的投影、RoPE、padding、ring、RainFusion、量化分支需要按目标Wan仓的真实代码保留和合并。
+下面示例展示了在`attn_layer.py`中把baseline、`insertcomm`和`blockattn`三条路径放到同一个attention类里的完整组织方式。实际迁移时，类名、`all_to_all_4D`的import路径以及attention前后的投影、RoPE、padding、ring、RainFusion、量化分支需要按目标Wan仓的真实代码保留和合并。
+
+启用原有的FA/AllToAll overlap时，将该分支在当前模型实例上的实现作为`overlap_forward`传入。
 
 ```python
 import torch
 import torch.distributed as dist
 
 from mindiesd import attention_forward
-# from your_wan_sequence_parallel_module import all_to_all_4D
+from wan.distributed.comm import all_to_all_4D
 
 
 class FAPowerCapAttention:
-    def __init__(self, args, ulysses_pg, fa_alltoall_overlap=False):
+    def __init__(self, args, ulysses_pg, fa_alltoall_overlap=False, overlap_forward=None):
         self.args = args
         self.ulysses_pg = ulysses_pg
+        if fa_alltoall_overlap and not callable(overlap_forward):
+            raise ValueError("Pass the model's overlap_forward when fa_alltoall_overlap is enabled.")
+        self.overlap_forward = overlap_forward
         self.fa_alltoall_overlap = fa_alltoall_overlap
         self.comm_type = int(getattr(self.args, "comm_type", 0))
         if self.comm_type not in (0, 1, 2):
@@ -253,7 +258,7 @@ class FAPowerCapAttention:
     def forward(self, query, key, value):
         # 保留目标 Wan 仓中 forward 已有的 qkv projection、RoPE、norm、padding 等前置逻辑。
         if self.fa_alltoall_overlap:
-            output = self._run_fa_alltoall_overlap(query, key, value)
+            output = self.overlap_forward(query, key, value)
         elif self.comm_type == 1:
             output = self._run_insertcomm(query, key, value)
         elif self.comm_type == 2:
@@ -265,35 +270,27 @@ class FAPowerCapAttention:
         return output
 ```
 
-接入时不要新建一个和原模型无关的attention类。更稳妥的做法是在原`attnlayer.py`的attention类里增加`_run_insertcomm`、`_run_blockattn`和`_split_qkv_by_head`这类辅助函数，再把原forward中的并行attention分支改成`comm_type`分发。
+接入时不要新建一个和原模型无关的attention类。更稳妥的做法是在原`attn_layer.py`的attention类里增加`_run_insertcomm`、`_run_blockattn`和`_split_qkv_by_head`这类辅助函数，再把原forward中的并行attention分支改成`comm_type`分发。
 
 ## 第六步：在脚本中传入comm_type
 
-脚本只保留一个变量：
+完成上述接入后，将以下脚本保存为 Wan2.2 模型仓根目录下的 `infer_t2v.sh`，与 `generate.py` 放在同一目录。运行前，将环境变量 `WAN_CKPT_DIR` 设为本地 Wan2.2-T2V-A14B 权重目录并导出。在该目录下运行下一节的命令。脚本关闭已有的 overlap 分支，使 `COMM_TYPE` 选择的路径生效。
 
 ```bash
 COMM_TYPE=${COMM_TYPE:-0}
-```
-
-加一个简单校验：
-
-```bash
 case "${COMM_TYPE}" in
   0|1|2) ;;
   *) echo "COMM_TYPE must be 0, 1, or 2"; exit 1 ;;
 esac
-```
 
-运行`generate.py`时传入：
-
-```bash
-torchrun --nproc_per_node=8 generate.py \
-  --task t2v-14B \
-  --ulysses_size 8 \
+OVERLAP=0 torchrun --nproc_per_node=4 generate.py \
+  --task t2v-A14B \
+  --ckpt_dir "${WAN_CKPT_DIR:?Set WAN_CKPT_DIR to the Wan2.2-T2V-A14B checkpoint directory}" \
+  --dit_fsdp --t5_fsdp \
+  --ulysses_size 4 \
+  --base_seed 0 \
   --comm_type "${COMM_TYPE}"
 ```
-
-脚本侧只需要保留`COMM_TYPE`这一个变量，并通过`--comm_type`传给`generate.py`。
 
 ## 运行示例
 
@@ -318,7 +315,7 @@ COMM_TYPE=2 bash infer_t2v.sh
 ## 验证与排查
 
 - 确认`ulysses_size > 1`，否则`comm_type=1/2`不应启用。
-- 确认attention head数能被`ulysses_size`整除。
+- 对于`comm_type=1/2`，确认head总数能被`ulysses_size`整除，且每个rank分得的head数是10的正整数倍。
 - 确认attention层的`self.comm_type`来自`args.comm_type`。
 - 确认命令行里出现`--comm_type 0/1/2`。
 - 用相同prompt、seed、分辨率和步数分别跑三种模式，对比输出视频是否正常。

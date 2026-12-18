@@ -38,11 +38,13 @@ RainFusion2.0 是一种在线自适应的块稀疏注意力方案，通过以下
 <!-- npu="950" id1 -->
 ### rf_v3（RainFusion3.0 / BSA）
 
-面向 Ascend 950PR&950DT系列产品的块稀疏注意力方案。掩码生成与空时重排复用 rf_v2 的策略（代表 Token 预测、空时感知重排、首帧保护），算子侧通过 `aclnnBlockSparseAttention` 系列 Kernel 执行块稀疏计算，加载时自动探测 V3→V2→V1 并降级。`precision` 参数支持四档执行精度：
+面向 Ascend 950PR&950DT系列产品的块稀疏注意力方案。掩码生成与空时重排复用 rf_v2 的策略（代表 Token 预测、空时感知重排、首帧保护），算子侧通过 `aclnnBlockSparseAttention` 系列 Kernel 执行块稀疏计算，加载时自动探测 V3→V2→V1 并降级。`precision` 参数接受以下六个值。显式指定 `bsa_backend="eagle"` 时，仅支持 `bf16`、`fp16` 和 `mix`。
 
 - `"bf16"`（默认）：不量化，纯 BF16 稀疏注意力。
+- `"fp16"`：FP16 输入走非量化路径。
 - `"mix"`：EagleQBSA 混合精度（Q/K 分块 INT8 + V 逐通道 FP8）。
 - `"fp8"`：Q/K 先做 Hadamard 旋转打散离群值，再对 Q/K/V 做 FP8 块量化（依赖 V2 及以上版本 kernel）。
+- `"mxfp8"`：Q/K 旋转后，将 Q/K/V 按序列块量化为 FP8 E4M3。每块使用一个 FP32 缩放因子，其值为 2 的整数次幂。此路径仅支持 Ascend 950PR/950DT。分布式接口另有[原生 MXFP8 路径](usp.md)。
 - `"mxfp4"`：走 `aclnnBlockSparseAttentionV3` 的 MXFP4 通路——保留 Q/K 的 Hadamard 旋转后量化为 FP4 E2M1 数据 + E8M0 缩放（Q/K 沿头维、V 沿序列维按 32 元素分组）。`mxfp4_dst_type_max` 选择量程策略：`0` 为 OCP（quantMode=2，floor），正值（常用 6~12）为 CX（quantMode=3，ceil，量程标定推荐 7.25）。仅 Ascend 950PR&950DT系列产品支持。
 
 接口参数与调用示例参见[核心加速API中的 sparse_attention 章节](core_layers.md#sparse_attention)。
@@ -78,7 +80,7 @@ out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="r
 | 参数 | 必选 | 说明 |
 |------|------|------|
 | sparse_type | 否 | 稀疏策略：`None`（全注意力）、`"rf_v2"`、`"rf_v3"`、`"ada_bsa"` |
-| sparsity | 否 | 稀疏率，取值范围 `[0, 1]`，`0` 表示不稀疏 |
+| sparsity | 否 | RainFusion 的 top-k KV 块选择目标丢弃比例，取值范围为 `[0, 1)`。设置为 `0` 时，该步骤保留全部块。文本块和受保护的首帧块会额外保持稠密，实际丢弃比例可能更低 |
 | video_spans | 否 | 视频区间列表，每项为 `{"start": int, "latent_shape": [T, H, W]}`，支持多个视频片段 |
 | image_spans | 否 | 参考图区间列表，每项为 `{"start": int, "latent_shape": [H, W]}`，需同时提供 `video_spans` 和 `image_sparsity` |
 | image_sparsity | 否 | 参考图独立稀疏率，范围 `[0, 1]`；`0` 表示保留全部参考图块，默认 `None` |
@@ -88,6 +90,7 @@ out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="r
 | keep_sink | 否 | 是否保留 Sink Token，仅在 `sparse_type="ada_bsa"` 时生效 |
 | keep_recent | 否 | 是否保留 Recent Token，仅在 `sparse_type="ada_bsa"` 时生效 |
 | cdf_threshold | 否 | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
+| precision | 否 | rf_v3 执行精度，默认 `"bf16"`。取值及后端约束见上文 rf_v3 小节。 |
 
 ### 使用示例
 
@@ -104,9 +107,17 @@ v = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.6, latent_shape_q=[1, 64, 64], latent_shape_k=[1, 64, 64])
 ```
 
-视频模型：
+视频模型示例使用 4 帧、每帧 32 × 32 个潜空间 token，序列中不含文本 token。
 
 ```python
+import torch
+from mindiesd import sparse_attention
+
+t, h, w = 4, 32, 32
+q = torch.randn(1, 24, t * h * w, 128, device="npu", dtype=torch.bfloat16)
+k = torch.randn_like(q)
+v = torch.randn_like(q)
+
 out = sparse_attention(
     q, k, v,
     head_num=24,

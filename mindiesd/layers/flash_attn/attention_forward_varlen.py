@@ -57,25 +57,26 @@ def validate_varlen_attention_inputs(inputs: AttentionInputs):
 
 
 def attention_forward_varlen(
-        q: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        cu_seqlens_q: list[torch.Tensor],
-        cu_seqlens_k: list[torch.Tensor],
-        max_seqlen_q: Optional[int] = None,
-        max_seqlen_k: Optional[int] = None,
-        dropout_p: float = 0.0,
-        softmax_scale: Optional[float] = None,
-        causal: bool = False,
-        window_size: Optional[int] = None,
-        softcap: Optional[float] = None,
-        alibi_slopes: Optional[torch.Tensor] = None,
-        deterministic: Optional[bool] = None,
-        return_attn_probs: Optional[bool] = None,
-        block_table: Optional[torch.Tensor] = None,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens_q: list[torch.Tensor],
+    cu_seqlens_k: list[torch.Tensor],
+    max_seqlen_q: Optional[int] = None,
+    max_seqlen_k: Optional[int] = None,
+    dropout_p: float = 0.0,
+    softmax_scale: Optional[float] = None,
+    causal: bool = False,
+    window_size: Optional[int] = None,
+    softcap: Optional[float] = None,
+    alibi_slopes: Optional[torch.Tensor] = None,
+    deterministic: Optional[bool] = None,
+    return_attn_probs: Optional[bool] = None,
+    block_table: Optional[torch.Tensor] = None,
 ):
     """
-    Attention forward function for npu. Input layout must be 'BSND'.
+    Compute variable-length attention on the NPU with packed inputs in TND layout
+    (total tokens, number of heads, head dimension).
     Args:
         q ('torch.Tensor'):
             The input query of attention calculation formula.
@@ -83,10 +84,10 @@ def attention_forward_varlen(
             The input key of attention calculation formula.
         v ('torch.Tensor'):
             The input value of attention calculation formula.
-        cu_seqlens_q ('list[torch.Tensor]'):
-            (batch_size + 1,), dtype torch.int32. The cumulative sequence length for q.
-        cu_seqlens_k ('list[torch.Tensor]'):
-            (batch_size + 1,), dtype torch.int32. The cumulative sequence length for k.
+        cu_seqlens_q ('list[int]'):
+            Cumulative token offsets for q, starting at zero, with batch_size + 1 entries.
+        cu_seqlens_k ('list[int]'):
+            Cumulative token offsets for k, starting at zero, with batch_size + 1 entries.
         max_seqlen_q ('int', *optional*, defaults to `None`):
             Reserved for future use (planned for regularization).
         max_seqlen_k ('int', *optional*, defaults to `None`):
@@ -96,7 +97,7 @@ def attention_forward_varlen(
         softmax_scale ('float', *optional*, defaults to `None`):
             The input scale of attention calculation formula.
         causal ('bool', defaults to False):
-            Reserved for future use (planned for regularization).
+            Enable causal attention by passing a triangular mask to the backend with sparse_mode=3.
         window_size ('int', *optional*, defaults to `None`):
             Reserved for future use (planned for regularization).
         softcap: ('float', *optional*, defaults to `None`).
@@ -124,14 +125,14 @@ def attention_forward_varlen(
         alibi_slopes=alibi_slopes,
         deterministic=deterministic,
         return_attn_probs=return_attn_probs,
-        block_table=block_table
+        block_table=block_table,
     )
     validate_varlen_attention_inputs(inputs)
 
     _, num_heads, head_dim = q.shape
 
     if softmax_scale is None:
-        softmax_scale = head_dim ** -0.5
+        softmax_scale = head_dim**-0.5
 
     if causal:
         atten_mask = torch.triu(torch.ones([2048, 2048]), diagonal=1).bool().to(q.device)
@@ -140,10 +141,18 @@ def attention_forward_varlen(
         atten_mask = None
         sparse_mode = 0
 
-    return torch_npu.npu_fusion_attention(q, k, v, num_heads, pse=None, padding_mask=None,
-                                          atten_mask=atten_mask, scale=softmax_scale, keep_prob=1 - dropout_p,
-                                          input_layout="TND",
-                                          actual_seq_qlen=cu_seqlens_q[1:],
-                                          actual_seq_kvlen=cu_seqlens_k[1:],
-                                          sparse_mode=sparse_mode,
-                                          )[0]
+    return torch_npu.npu_fusion_attention(
+        q,
+        k,
+        v,
+        num_heads,
+        pse=None,
+        padding_mask=None,
+        atten_mask=atten_mask,
+        scale=softmax_scale,
+        keep_prob=1 - dropout_p,
+        input_layout="TND",
+        actual_seq_qlen=cu_seqlens_q[1:],
+        actual_seq_kvlen=cu_seqlens_k[1:],
+        sparse_mode=sparse_mode,
+    )[0]

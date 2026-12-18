@@ -231,7 +231,7 @@ for audio_chunk in chunks:
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
 |MINDIE_SD_ATTENTION_DYNAMO_DISABLE| `1` | 对 `attention_forward` 关闭 Dynamo 追踪。关闭追踪是为绕开旧环境 autocast 相关的 trace 崩溃，避免打断整图编译。设为 `0` 可让 attention 回到图内，用于在 NPU 上复验该崩溃是否已消失并做 A/B 对比 |
-|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | 进程级 Dynamo 兼容补丁：NPU 下的Ttriton/TMA 设备探测、`torch_npu` 对 `os.getenv` 的包装（会导致 trace 期碎图）。设为 `0` 整体关闭，用于与 torch_npu 官方补丁共存或排除本补丁影响 |
+|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | 进程级 Dynamo 兼容补丁：NPU 下的 Triton/TMA 设备探测、`torch_npu` 对 `os.getenv` 的包装（会导致 trace 期碎图）。设为 `0` 整体关闭，用于与 torch_npu 官方补丁共存或排除本补丁影响 |
 |MINDIE_SD_ADALN_DTYPE_ALIGN| `1` | AdaLayerNorm 融合前把调制量对齐到 `x.dtype`。融合算子要求所有输入 dtype 一致，不能依赖 eager 的类型提升。设为 `0` 关闭对齐，此时需调用方自行保证 dtype 一致 |
 
 ### 问题定位技巧

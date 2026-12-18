@@ -63,13 +63,16 @@ share_memory(module, device=None, dtype=None)
 
 ### 使用示例
 
+主从实例应使用相同的模型结构，参数和缓冲区的形状需一致。调用 `share_memory` 前将两个模型保留在 CPU 上，以便主实例发送共享句柄、从实例接收。
+
 主实例（加载权重并共享）：
 
 ```python
 from mindiesd.share_memory import init_share_memory, share_memory
 
 init_share_memory(instance_world_size=2, instance_id=0)
-model = ModelClass().to("npu")
+model = ModelClass()
+# 在 CPU 上将检查点权重加载到 model。
 model = share_memory(model, device="npu:0")
 ```
 
@@ -79,7 +82,7 @@ model = share_memory(model, device="npu:0")
 from mindiesd.share_memory import init_share_memory, share_memory
 
 init_share_memory(instance_world_size=2, instance_id=1)
-model = ModelClass()  # 不加载权重
+model = ModelClass()  # 在 CPU 上构造相同的模型，不加载权重。
 model = share_memory(model, device="npu:0")  # 通过共享句柄构建 Tensor
 ```
 

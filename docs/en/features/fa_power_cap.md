@@ -6,17 +6,17 @@ As multimodal video generation moves toward longer durations and higher resoluti
 
 `FA_Power_Cap` splits the FA operator appropriately and inserts the communication before FA between the split FA executions. This increases the interval between consecutive FA executions and interrupts sustained high-density compute on the AI processor, giving the processor a short gap before the next high-density compute segment. By splitting FA and reordering FA and communication, the technique reduces end-to-end model average power consumption and improves end-to-end performance.
 
-This guide uses Wan2.2 as an example to explain how to enable `FA_Power_Cap`.
+This guide uses the `t2v-A14B` task in [MindIE/Wan2.2](https://modelers.cn/models/MindIE/Wan2.2). The file paths and launch arguments below refer to model repository commit `e52d830`.
 
 This guide is intended for users who can already run a Wan2.2 model repository. It explains how to manually add the `FA_Power_Cap` `insertcomm` and `blockattn` single-case optimizations to a Wan model repository that has not integrated this feature yet. The only public switch introduced in this flow is one `--comm_type` argument.
 
 `FA_Power_Cap` targets Wan Ulysses sequence parallelism. Within each card, it further splits attention and optimizes the execution order of FA and communication. It keeps `attention_forward` as the FA compute entry point and does not change the output projection path or the overall attention semantics. The optimization only changes where `A2A` communication, RoPE/rotation, quantization, and FA computation are placed in the head-chunk or Q-block loops.
 
-As shown in the diagram below, baseline keeps the original QKV projection, RoPE, `A2A QKV`, rotation/quantization, and FA path; `insertcomm` moves `A2A -> rotation/quantization -> FA -> A2A` into a per-attention-head-chunk loop; `blockattn` further splits Q into blocks, repeats rotation, quantization, and FA for each Q block, then concatenates the Q-block and head results. During integration, `attnlayer.py` only needs to dispatch by `comm_type` among baseline, `_run_insertcomm`, and `_run_blockattn`.
+As shown in the diagram below, baseline keeps the original QKV projection, RoPE, `A2A QKV`, rotation/quantization, and FA path; `insertcomm` moves `A2A -> rotation/quantization -> FA -> A2A` into a per-attention-head-chunk loop; `blockattn` further splits Q into blocks, repeats rotation, quantization, and FA for each Q block, then concatenates the Q-block and head results. In `wan/modules/attn_layer.py`, keep the existing overlap branch first, then dispatch by `comm_type` among baseline, `_run_insertcomm`, and `_run_blockattn`.
 
 ## Application Scenario
 
-`FA_Power_Cap` is only meaningful when Wan inference already uses Ulysses sequence parallelism. The runtime command must use `ulysses_size > 1`, and the attention head count must be divisible by the Ulysses world size.
+`insertcomm` and `blockattn` require `ulysses_size > 1` and an attention head count divisible by `ulysses_size`. The example uses 10 head chunks, so each rank must receive a positive multiple of 10 heads. The `t2v-A14B` model has 40 heads. Four Ulysses ranks give each rank 10 heads, one per chunk.
 
 Conceptually, the three modes form a progressive relationship, but runtime use selects only one mode:
 
@@ -156,22 +156,27 @@ out = torch.cat(block_outputs, dim=1)
 
 Keep `block_count` fixed to 2. Users only need to select `--comm_type 2`; they do not need another tuning parameter.
 
-## Complete attnlayer.py modification example
+## Complete attn_layer.py modification example
 
-The example below shows how to organize baseline, `insertcomm`, and `blockattn` in one attention class inside `attnlayer.py`. When applying it to a real Wan repository, keep and merge the target code's real class name, `all_to_all_4D` import path, projections around attention, RoPE, padding, ring, RainFusion, and quantization branches.
+The example below shows how to organize baseline, `insertcomm`, and `blockattn` in one attention class inside `attn_layer.py`. When applying it to a real Wan repository, keep and merge the target code's real class name, `all_to_all_4D` import path, projections around attention, RoPE, padding, ring, RainFusion, and quantization branches.
+
+When the original FA/AllToAll overlap path is enabled, pass its implementation bound to the current model as `overlap_forward`.
 
 ```python
 import torch
 import torch.distributed as dist
 
 from mindiesd import attention_forward
-# from your_wan_sequence_parallel_module import all_to_all_4D
+from wan.distributed.comm import all_to_all_4D
 
 
 class FAPowerCapAttention:
-    def __init__(self, args, ulysses_pg, fa_alltoall_overlap=False):
+    def __init__(self, args, ulysses_pg, fa_alltoall_overlap=False, overlap_forward=None):
         self.args = args
         self.ulysses_pg = ulysses_pg
+        if fa_alltoall_overlap and not callable(overlap_forward):
+            raise ValueError("Pass the model's overlap_forward when fa_alltoall_overlap is enabled.")
+        self.overlap_forward = overlap_forward
         self.fa_alltoall_overlap = fa_alltoall_overlap
         self.comm_type = int(getattr(self.args, "comm_type", 0))
         if self.comm_type not in (0, 1, 2):
@@ -253,7 +258,7 @@ class FAPowerCapAttention:
     def forward(self, query, key, value):
         # Keep the target Wan repository's existing qkv projection, RoPE, norm, padding, and other pre-attention logic.
         if self.fa_alltoall_overlap:
-            output = self._run_fa_alltoall_overlap(query, key, value)
+            output = self.overlap_forward(query, key, value)
         elif self.comm_type == 1:
             output = self._run_insertcomm(query, key, value)
         elif self.comm_type == 2:
@@ -265,35 +270,27 @@ class FAPowerCapAttention:
         return output
 ```
 
-Do not create a new attention class unrelated to the original model. A safer migration is to add helpers such as `_run_insertcomm`, `_run_blockattn`, and `_split_qkv_by_head` to the original attention class in `attnlayer.py`, then replace only the original parallel attention branch in `forward` with the `comm_type` dispatch.
+Do not create a new attention class unrelated to the original model. A safer migration is to add helpers such as `_run_insertcomm`, `_run_blockattn`, and `_split_qkv_by_head` to the original attention class in `attn_layer.py`, then replace only the original parallel attention branch in `forward` with the `comm_type` dispatch.
 
 ## Step 6: Pass comm_type from the shell script
 
-Keep only one script variable:
+After integrating the changes above, save the following script as `infer_t2v.sh` alongside `generate.py` in the Wan2.2 repository root. Export `WAN_CKPT_DIR` with the local path to the Wan2.2-T2V-A14B checkpoint and run the commands in the next section from the repository root. The script disables the existing overlap branch so that `COMM_TYPE` selects the attention path.
 
 ```bash
 COMM_TYPE=${COMM_TYPE:-0}
-```
-
-Validate it:
-
-```bash
 case "${COMM_TYPE}" in
   0|1|2) ;;
   *) echo "COMM_TYPE must be 0, 1, or 2"; exit 1 ;;
 esac
-```
 
-Pass it to `generate.py`:
-
-```bash
-torchrun --nproc_per_node=8 generate.py \
-  --task t2v-14B \
-  --ulysses_size 8 \
+OVERLAP=0 torchrun --nproc_per_node=4 generate.py \
+  --task t2v-A14B \
+  --ckpt_dir "${WAN_CKPT_DIR:?Set WAN_CKPT_DIR to the Wan2.2-T2V-A14B checkpoint directory}" \
+  --dit_fsdp --t5_fsdp \
+  --ulysses_size 4 \
+  --base_seed 0 \
   --comm_type "${COMM_TYPE}"
 ```
-
-The shell script only needs this one `COMM_TYPE` variable, which is forwarded to `generate.py` through `--comm_type`.
 
 ## Run Examples
 
@@ -318,7 +315,7 @@ COMM_TYPE=2 bash infer_t2v.sh
 ## Validation and Troubleshooting
 
 - Confirm `ulysses_size > 1`; otherwise `comm_type=1/2` should not be enabled.
-- Confirm the attention head count is divisible by `ulysses_size`.
+- For `comm_type=1/2`, confirm the head count is divisible by `ulysses_size` and each rank receives a positive multiple of 10 heads.
 - Confirm the attention layer gets `self.comm_type` from `args.comm_type`.
 - Confirm the runtime command contains `--comm_type 0/1/2`.
 - Run all three modes with the same prompt, seed, resolution, and step count, then check that generated videos are valid.

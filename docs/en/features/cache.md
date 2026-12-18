@@ -25,7 +25,7 @@ from mindiesd import CacheConfig
 | Parameter | Type | Required | Default | Description |
 |------|------|------|--------|------|
 |method| `str` | Yes | - | Caching method, `"attention_cache"` or `"dit_block_cache"` |
-|blocks_count| `int` | Yes | - | Number of blocks per step |
+|blocks_count| `int` | Yes | - | Number of block calls handled by the same `CacheAgent.apply` in one inference step. With caching enabled, the internal cache step advances after this many completed calls. When the configuration bypasses caching (for example, `step_interval=1`), `apply` calls the original function and the internal step stays unchanged. |
 |steps_count| `int` | Yes | - | Total number of iteration steps |
 |step_start| `int` | No | `0` | Step index to start caching |
 |step_interval| `int` | No | `1` | Caching interval in steps |
@@ -127,7 +127,7 @@ apply(function: callable, *args, **kwargs) -> Any
       ```python
       config = CacheConfig(
               method="dit_block_cache",
-              blocks_count=len(transformer.single_blocks), # Number of blocks with caching enabled
+              blocks_count=len(transformer.transformer_blocks), # One self.cache.apply call per block per step
               steps_count=args.infer_steps,                # Total number of inference iteration steps
               step_start=args.cache_start_steps,           # Step index to start caching
               step_interval=args.cache_interval,           # Interval steps for forced recomputation
@@ -143,11 +143,9 @@ apply(function: callable, *args, **kwargs) -> Any
       self.cache = None
       ```
 
-  4. Initialize CacheAgent and assign it to the block.
+  4. Assign one `CacheAgent` to the transformer's `cache` attribute for all blocks in its forward loop to share.
 
       ```python
-      cache_agent = CacheAgent(config)
-      # Enable ditcache
       pipeline.transformer.cache = CacheAgent(config)
       ```
 
@@ -214,7 +212,7 @@ apply(function: callable, *args, **kwargs) -> Any
       ```python
       config = CacheConfig(
                   method="attention_cache",
-                  blocks_count=len(transformer.transformer_blocks), # Number of blocks contained in the transformer model
+                  blocks_count=len(transformer.transformer_blocks), # Attention blocks calling the shared CacheAgent per step
                   steps_count=args.infer_steps,                # Total number of inference iteration steps
                   step_start=args.start_step,                  # Step index to start caching
                   step_interval=args.attentioncache_interval,  # Interval steps for forced recomputation

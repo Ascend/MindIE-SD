@@ -63,13 +63,16 @@ share_memory(module, device=None, dtype=None)
 
 ### Usage Example
 
+Use the same model structure and matching parameter and buffer shapes in both instances. Keep both models on CPU until calling `share_memory` so the primary can publish the handles and the secondary can receive them.
+
 Primary instance (loads weights and shares):
 
 ```python
 from mindiesd.share_memory import init_share_memory, share_memory
 
 init_share_memory(instance_world_size=2, instance_id=0)
-model = ModelClass().to("npu")
+model = ModelClass()
+# Load the checkpoint weights into model on CPU.
 model = share_memory(model, device="npu:0")
 ```
 
@@ -79,7 +82,7 @@ Secondary instance (receives shared memory):
 from mindiesd.share_memory import init_share_memory, share_memory
 
 init_share_memory(instance_world_size=2, instance_id=1)
-model = ModelClass()  # No weight loading
+model = ModelClass()  # Construct the same model on CPU without loading weights.
 model = share_memory(model, device="npu:0")  # Build tensors via shared handles
 ```
 

@@ -631,15 +631,17 @@ def bsa_sparse_attention_v3(
         along the sequence dim. mxfp4_dst_type_max > 0 selects the CX scaling
         strategy (quantMode=3, ceil truncation with a custom range in [6, 12]);
         otherwise OCP (quantMode=2, floor truncation).
-      - ``'bf16'`` (default) → BF16 path (no quantization).
+      - ``'mxfp8'`` → rotate Q/K, then quantize Q/K/V to FP8 E4M3 with a power-of-two
+        FP32 scale per sequence block. Requires Ascend 950PR/950DT.
+      - ``'bf16'`` (default) and ``'fp16'`` → unquantized attention with the corresponding input dtype.
 
-    Mask generation always operates on BF16 tensors (before quantization).
+    Mask generation uses the inputs before Q/K/V quantization.
 
     Args:
-        q / k / v:           BF16 tensors [B, S, N, D] (BSND) or [B, N, S, D] (BNSD)
-        latent_shape_q:      (t, h, w) for query; t*h*w == S. Omit in multi-span mode.
-        latent_shape_k:      (t, h, w) for key/value, default equals latent_shape_q
-        txt_len:             text token length (currently only 0 is supported)
+        q / k / v:           Input tensors [B, S, N, D] (BSND) or [B, N, S, D] (BNSD).
+        latent_shape_q:      Single-video grid (t, h, w), with S = txt_len + t*h*w. Omit in multi-span mode.
+        latent_shape_k:      Optional single-video key grid. Defaults to latent_shape_q.
+        txt_len:             Number of leading text tokens in the single-video layout. Defaults to zero.
         sparsity:            Target drop ratio [0, 1) for top-k KV block selection; 0 means no
                              sparsity. Text and protected first-frame blocks are additionally
                              kept dense, so the realized drop ratio may be lower.
@@ -650,9 +652,8 @@ def bsa_sparse_attention_v3(
         inner_precise:       precision mode; resolved by hardware constraint
         cached_mask:         cached int8 block_sparse_mask from a previous step
         protect_first_frame: protect first frame generation
-        q_rot / k_rot:       rotation matrices for FP8/MXFP4 paths.
-                              Generate once per attention instance (e.g. via QR on randn).
-                              Used by the FP8 and MXFP4 quantization paths.
+        q_rot / k_rot:       Q/K rotation matrices for the 'fp8', 'mxfp8', and 'mxfp4' modes.
+                             Generated and cached internally when either matrix is omitted.
         block_size:          Block size for Q dimension: used for rearrangement pooling,
                              CANN operator blockShapeX, and FP8 Q quantization. Default 128.
         block_size_kv:       KV block size for CANN operator blockShapeY and FP8 KV quant.
@@ -667,9 +668,8 @@ def bsa_sparse_attention_v3(
                              its compatibility with legacy layout arguments.
                              The same layout reorders Q, K, and V.
         precision:           Execution precision for the sparse kernel:
-                             'bf16' (default, no quantization), 'mix' (EagleQBSA),
-                             'fp8' (BSA FP8 with Hadamard rotation), or 'mxfp4'
-                             (BSA MXFP4 via aclnnBlockSparseAttentionV3).
+                             'bf16' (default), 'fp16', 'mix', 'fp8', 'mxfp8', or 'mxfp4'.
+                             See the precision paths above for hardware and quantization details.
         mxfp4_dst_type_max:  MXFP4 quantization range (dstTypeMax). 0 (default) selects
                              OCP scaling (quantMode=2); a positive value (typically in
                              [6, 12]) selects CX scaling (quantMode=3).
@@ -681,7 +681,7 @@ def bsa_sparse_attention_v3(
                              in RF order, with no Q/K/V gather or output inverse.
 
     Returns:
-        out (Tensor):      BF16 attention output, same layout as input
+        out (Tensor):      Attention output in the same layout as the input.
         new_mask (Tensor): int8 block_sparse_mask for caching
     """
     if (image_spans is None) != (image_sparsity is None):

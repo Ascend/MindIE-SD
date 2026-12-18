@@ -137,7 +137,7 @@ def sparse_attention(
             Whether to apply causal mask to the attention matrix.
         head_num (int, default to 1):
             The head of qkv.
-        input_layout (str, default to 'BSND'):
+        input_layout (str, default to 'BNSD'):
             The tensor layout, either 'BSND' or 'BNSD'.
         inner_precise (int, default to 0):
             0 represents high-precision; 1 represents high-performance.
@@ -157,13 +157,15 @@ def sparse_attention(
               - 'rf_v2' is automatically routed to 'rf_v3' (higher-performance equivalent).
               - 'ada_bsa' raises ParametersInvalid; a successor operator is planned for the next release.
         txt_len:
-            Length of text sequence. Only takes effect when sparse_type is 'rf_v2'.
+            Number of leading text tokens in the single-video layout for 'rf_v2' and 'rf_v3'.
         block_size (int, default to 128):
             Only supports 128.
         latent_shape_q (list, default to None):
-            (t, h, w), t**h*w = qseqlen. Only takes effect when sparse_type is 'rf_v2'.
+            Video grid (t, h, w) for 'rf_v2' and 'rf_v3' when video_spans is omitted.
+            The sequence contains txt_len + t*h*w tokens.
         latent_shape_k (list, default to None):
-            (t, h, w), t**h*w = kseqlen. Only takes effect when sparse_type is 'rf_v2'.
+            Optional key grid for the single-video layout. Native 'rf_v2' uses latent_shape_q
+            for Q, K, and V. In 'rf_v3', latent_shape_k defaults to latent_shape_q.
         video_spans (list, default to None):
             Non-empty ordered video layout for self-attention over one unpadded
             effective sequence. Each span is ``{"start": int, "latent_shape": [T, H, W]}``.
@@ -190,7 +192,7 @@ def sparse_attention(
         cdf_threshold (float, default to 1.0):
             Only takes effect when sparse_type is 'ada_bsa'.
         sparsity:
-            Target drop ratio for the top-k KV block selection, in [0, 1]; 0 disables sparsity.
+            Target drop ratio for top-k KV block selection, in [0, 1). A value of 0 keeps all blocks at this step.
             Text and protected first-frame KV blocks are additionally kept dense after top-k
             selection, so the realized drop ratio can be lower than this value.
         precision (str, default to 'bf16'):
@@ -200,7 +202,9 @@ def sparse_attention(
               - 'mxfp4': BSA MXFP4 path via aclnnBlockSparseAttentionV3 (Q/K Hadamard
                 rotation retained, then FP4 E2M1 data + E8M0 scales; Q/K rowwise along
                 the head dim, V columnwise along the sequence dim).
-              - 'bf16' (default): no quantization, pure BF16 sparse attention.
+              - 'mxfp8': rotate Q/K, then quantize Q/K/V to FP8 E4M3 with a power-of-two FP32
+                scale per sequence block. Requires Ascend 950PR/950DT.
+              - 'bf16' (default) and 'fp16': unquantized attention with the corresponding input dtype.
         mxfp4_dst_type_max (float, default to 0.0):
             MXFP4 quantization range (dstTypeMax). 0 selects OCP scaling (quantMode=2);
             a positive value (typically in [6, 12]) selects CX scaling (quantMode=3).

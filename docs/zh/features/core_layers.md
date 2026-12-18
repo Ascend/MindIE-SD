@@ -178,6 +178,8 @@ out = attention_forward_varlen(q, k, v, cu_seqlens_q, cu_seqlens_k, causal=False
 
 稀疏注意力前向计算接口，支持 RainFusion（rf_v2 / rf_v3）和自适应块稀疏（ada_bsa）两种稀疏策略。
 
+选择 Eagle 后端（`bsa_backend="eagle"` 或 `exec_kernel="eagle_bsa"`）时，精度仅支持 `bf16`、`fp16`、`mix`。各精度的含义和硬件要求见[稀疏注意力指南](sparse.md)。
+
 ```python
 from mindiesd import sparse_attention
 ```
@@ -237,7 +239,8 @@ sparse_attention(
 |keep_sink| `bool` | 否 | `True` | 是否保留 sink token，仅在 `sparse_type="ada_bsa"` 时生效 |
 |keep_recent| `bool` | 否 | `True` | 是否保留 recent token，仅在 `sparse_type="ada_bsa"` 时生效 |
 |cdf_threshold| `float` | 否 | `1.0` | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
-|sparsity| `float` | 否 | `0.0` | 稀疏率，取值范围 `[0, 1]`，`0` 表示不使用稀疏算法 |
+|sparsity| `float` | 否 | `0.0` | RainFusion 的 top-k KV 块选择目标丢弃比例，取值范围为 `[0, 1)`。设置为 `0` 时，该步骤保留全部块。文本块和受保护的首帧块会额外保持稠密，实际丢弃比例可能更低 |
+|precision| `str` | 否 | `"bf16"` | RF-v3 的执行精度，可选 `bf16`、`fp16`、`mix`、`fp8`、`mxfp8`、`mxfp4` |
 
 #### 返回值
 

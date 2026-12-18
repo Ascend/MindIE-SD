@@ -91,6 +91,8 @@ This solution dynamically adjusts expert weights on Ranks based on load informat
 4. Insert load collection and weight replacement after `npu_moe_init_routing` and before `npu_grouped_matmul_finalize_routing` in the MoE forward pass.
 
     ```python
+    import torch_npu
+
     expanded_tokens, expanded_row_idx, expanded_indices = torch_npu.npu_moe_init_routing(
         tokens, row_idx, indices, tokens.shape[0])
 
@@ -105,7 +107,7 @@ This solution dynamically adjusts expert weights on Ranks based on load informat
         self.weight2 = weight2
         self.local_expert_num = local_expert_num
 
-    tokens = torch_npu.npu_grouped_matmul_finalize_routing()
+    # Continue with the model's existing npu_grouped_matmul_finalize_routing call and its arguments.
     ```
 
 ### Class Descriptions
@@ -148,4 +150,4 @@ from mindiesd.eplb.task_manager import construct_expert_info_transfer_pool
 |device| `int` | Yes | - | Device number corresponding to the rank |
 |ip| `str` | Yes | - | Same as the server IP |
 |port| `int` | Yes | - | Same as the server port |
-|auth_key| `str` | Yes | - | Pass the same non-empty key as the scheduler; the worker API does not read environment variables automatically |
+|auth_key| `str` | No | See description | Uses the explicit key, then `EPLB_AUTH_KEY`, then a freshly generated random key. Configure the same non-empty key for independently started workers and scheduler. |

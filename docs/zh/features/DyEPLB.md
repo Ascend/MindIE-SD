@@ -91,6 +91,8 @@
 4. 在 MoE 前向的 `npu_moe_init_routing` 之后、`npu_grouped_matmul_finalize_routing` 之前接入负载采集和权重替换。
 
    ```python
+   import torch_npu
+
    expanded_tokens, expanded_row_idx, expanded_indices = torch_npu.npu_moe_init_routing(
        tokens, row_idx, indices, tokens.shape[0])
 
@@ -105,7 +107,7 @@
        self.weight2 = weight2
        self.local_expert_num = local_expert_num
 
-   tokens = torch_npu.npu_grouped_matmul_finalize_routing()
+   # 后续沿用模型原有的 npu_grouped_matmul_finalize_routing 调用及其参数。
    ```
 
 ### 类说明
@@ -148,4 +150,4 @@ from mindiesd.eplb.task_manager import construct_expert_info_transfer_pool
 |device| `int` | 是 | - | rank 对应的 device 编号 |
 |ip| `str` | 是 | - | 与服务端 ip 一致 |
 |port| `int` | 是 | - | 与服务端 port 一致 |
-|auth_key| `str` | 是 | - | 显式传入与调度器相同的非空密钥；worker 接口不会自动读取环境变量 |
+|auth_key| `str` | 否 | 见说明 | 依次使用显式密钥、`EPLB_AUTH_KEY` 环境变量、自动生成的随机密钥。独立启动的 worker 与调度器须配置相同的非空密钥。 |

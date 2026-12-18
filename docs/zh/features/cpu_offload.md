@@ -6,23 +6,23 @@
 
 在 DiT 模型推理中，所有层（block）的权重需要常驻 NPU 显存。当模型规模超出单卡显存容量时，需要将部分层的权重暂时卸载到 CPU 内存，在计算到该层时再搬运回 NPU。这种技术称为 offload。
 
-在同步 offload 模式中，GPU 计算完一层后需要停止，等待下一层的权重从 CPU 搬运到 NPU，加载完成后再继续计算。这会造成 GPU 在大部分时间处于空闲等待状态，利用率降低。
+在同步 offload 模式中，NPU 计算完一层后，需要等待下一层权重从 CPU 搬运到 NPU 才能继续计算。等待期间 NPU 处于空闲状态。
 
 ## 技术特点
 
 本仓库采用**异步 offload**方案来解决同步模式的效率问题。
 
-其核心原理是：通过异步流水线设计，将计算和权重加载并行化。GPU 在计算第 N 层时，第 N+1 层的权重已经在后台搬运。当第 N 层计算完成时，第 N+1 层的权重也已加载就绪，计算耗时掩盖了搬运耗时，GPU 空闲时间显著减少。
+执行第 N 个 block 前，前向预 Hook 会在目标索引有效时异步加载第 `N + min_reserved_blocks_count` 个 block 的权重。默认值为 `2`，因此可提前两个 block 搬运权重。计算流在使用本层权重前会等待传输完成。预取与计算重叠时，可掩盖部分或全部搬运耗时。
 
 下图展示了同步 offload 和异步 offload 的流程对比：
 
-![offload 流程示意图：各层权重在 CPU 内存与 NPU 显存之间串行搬运，计算与权重加载先后执行](../../figures/offload_process_image.png) ![异步 offload 流程示意图：h2d 与 d2h 拷贝流和计算流并行，计算当前层时预加载下一层权重](../../figures/async_offload_image.png)
+![同步 offload 中计算流等待本层权重从 CPU 加载到 NPU](../../figures/offload_process_image.png) ![异步 offload 中后续 block 的权重传输可与当前 block 的计算重叠](../../figures/async_offload_image.png)
 
 具体通过以下机制实现：
 
 - **独立的拷贝流**：`h2d_stream`（Host 到 Device）和 `d2h_stream`（Device 到 Host）与计算流分离，实现拷贝与计算并行。
-- **前向预 Hook**：在 block 执行前，异步加载后续 block 的权重到 NPU。
-- **前向 Hook**：在 block 执行后，将已用完的权重从 NPU 卸载，释放显存。
+- **前向预 Hook**：按 `min_reserved_blocks_count` 指定的距离加载权重，距离为 `0` 时加载当前 block。
+- **前向 Hook**：在 block 执行后，仅当索引大于或等于 `min_reserved_blocks_count` 时释放其显存。开头预留的 block 始终留在 NPU 上。
 - **预留 block 数**：通过 `min_reserved_blocks_count` 参数控制始终保留在 NPU 上的 block 数量，其余 block 动态换入换出。
 
 ## 接口说明

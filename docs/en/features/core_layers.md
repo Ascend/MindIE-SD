@@ -178,6 +178,8 @@ out = attention_forward_varlen(q, k, v, cu_seqlens_q, cu_seqlens_k, causal=False
 
 Sparse attention forward computation interface, supports two sparse strategies: RainFusion (rf_v2 / rf_v3) and adaptive block sparse attention (ada_bsa).
 
+With the Eagle backend (`bsa_backend="eagle"` or `exec_kernel="eagle_bsa"`), only `bf16`, `fp16`, and `mix` are available. See the [sparse attention guide](sparse.md) for precision formats and hardware requirements.
+
 ```python
 from mindiesd import sparse_attention
 ```
@@ -237,7 +239,7 @@ sparse_attention(
 |keep_sink| `bool` | No | `True` | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
 |keep_recent| `bool` | No | `True` | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
 |cdf_threshold| `float` | No | `1.0` | CDF threshold, only effective when `sparse_type="ada_bsa"` |
-|sparsity| `float` | No | `0.0` | Sparsity ratio, range `[0, 1]`, `0` means no sparse algorithm is used |
+|sparsity| `float` | No | `0.0` | Target drop ratio `[0, 1)` for RainFusion top-k KV block selection. `0` keeps all blocks at this step. Text and protected first-frame blocks are also kept dense, so the actual drop ratio may be lower |
 |precision| `str` | No | `"bf16"` | Kernel precision mode for `sparse_type="rf_v3"`: `"bf16"` (default) no quantization, pure BF16 sparse attention; `"mix"` EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8); `"fp8"` BSA FP8 path (Hadamard rotation + full FP8 block quantization) Also supports `fp16`, `mxfp8`, and `mxfp4`; available combinations depend on the backend operator and hardware. |
 
 #### Return Value

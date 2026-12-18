@@ -36,11 +36,13 @@ For detailed technical description, see the [RainFusion2.0 Technical Report](../
 <!-- npu="950" id1 -->
 ### rf_v3 (RainFusion3.0 / BSA)
 
-A block sparse attention solution for 950PR&950DT products. Mask generation and spatio-temporal reordering reuse rf_v2's strategy (representative token prediction, spatio-temporal aware reordering, and first-frame protection). On the operator side, block sparse computation is performed by the `aclnnBlockSparseAttention` kernel family, and the kernel version is probed as V3 -> V2 -> V1 at load time with fallback. The `precision` parameter supports four execution precisions:
+A block sparse attention solution for 950PR&950DT products. Mask generation and spatio-temporal reordering reuse rf_v2's strategy (representative token prediction, spatio-temporal aware reordering, and first-frame protection). On the operator side, block sparse computation is performed by the `aclnnBlockSparseAttention` kernel family, and the kernel version is probed as V3 -> V2 -> V1 at load time with fallback. The `precision` parameter accepts six values. Setting `bsa_backend="eagle"` limits the choice to `bf16`, `fp16`, and `mix`.
 
 - `"bf16"` (default): no quantization, plain BF16 sparse attention.
+- `"fp16"`: unquantized attention with FP16 inputs.
 - `"mix"`: EagleQBSA mixed precision (block-wise INT8 for Q/K plus per-channel FP8 for V).
 - `"fp8"`: apply Hadamard rotation to Q/K first to spread out outliers, then block-quantize Q/K/V to FP8 (requires V2 or later kernels).
+- `"mxfp8"` rotates Q/K and quantizes Q/K/V to FP8 E4M3 in sequence blocks. Each block uses a power-of-two scale stored in FP32. This path requires Ascend 950PR/950DT. The distributed API provides a separate [native MXFP8 path](usp.md).
 - `"mxfp4"`: takes the MXFP4 path of `aclnnBlockSparseAttentionV3` -- Q/K are Hadamard-rotated and then quantized to FP4 E2M1 data with E8M0 scales (grouped by 32 elements along the head dimension for Q/K and along the sequence dimension for V). `mxfp4_dst_type_max` selects the range policy: `0` for OCP (quantMode=2, floor), a positive value (6 to 12 in practice) for CX (quantMode=3, ceil, with 7.25 recommended for range calibration). Supported only on 950PR&950DT products.
 
 For API parameters and usage examples, see the [sparse_attention section in Core Acceleration API](core_layers.md#sparse_attention).
@@ -76,7 +78,7 @@ out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="r
 | Parameter | Required | Description |
 | ------ | ------ | ------ |
 | sparse_type | No | Sparse strategy: `None` (full attention), `"rf_v2"`, `"rf_v3"`, `"ada_bsa"` |
-| sparsity | No | Sparsity rate, range `[0, 1]`, `0` means no sparsification |
+| sparsity | No | Target drop ratio `[0, 1)` for RainFusion top-k KV block selection. `0` keeps all blocks at this step. Text and protected first-frame blocks are also kept dense, so the actual drop ratio may be lower |
 | video_spans | No | Video span list; each entry is `{"start": int, "latent_shape": [T, H, W]}`. Supports multiple video clips |
 | image_spans | No | Reference-image span list; each entry is `{"start": int, "latent_shape": [H, W]}`. Requires both `video_spans` and `image_sparsity` |
 | image_sparsity | No | Independent reference-image sparsity in `[0, 1]`; `0` keeps all reference-image blocks. Defaults to `None` |
@@ -86,6 +88,7 @@ out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="r
 | keep_sink | No | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
 | keep_recent | No | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
 | cdf_threshold | No | CDF threshold, only effective when `sparse_type="ada_bsa"` |
+| precision | No | rf_v3 execution precision. Defaults to `"bf16"`. See the rf_v3 section above for supported values and backend restrictions. |
 
 ### Usage Examples
 
@@ -102,9 +105,17 @@ v = torch.randn(2, 24, 4096, 128, device="npu", dtype=torch.float16)
 out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="rf_v2", sparsity=0.6, latent_shape_q=[1, 64, 64], latent_shape_k=[1, 64, 64])
 ```
 
-Video model:
+This video example uses four frames of 32 × 32 latent tokens each, with no text tokens.
 
 ```python
+import torch
+from mindiesd import sparse_attention
+
+t, h, w = 4, 32, 32
+q = torch.randn(1, 24, t * h * w, 128, device="npu", dtype=torch.bfloat16)
+k = torch.randn_like(q)
+v = torch.randn_like(q)
+
 out = sparse_attention(
     q, k, v,
     head_num=24,

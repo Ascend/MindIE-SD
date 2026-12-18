@@ -197,7 +197,7 @@ FA (Flash Attention) quantization applies low-bit processing to Q/K/V activation
 
 ### FA Technical Features
 
-This repository provides FA quantization via the `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, and `MXFP4_DYNAMIC` algorithms, with a three-step processing flow:
+This repository provides FA quantization via the `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, `MXFP4_DYNAMIC`, and `MXFP4_FOUROVERSIX_DYNAMIC` algorithms, with a three-step processing flow:
 
 #### Rotate
 
@@ -294,7 +294,7 @@ The MXFP4 FA submodule supports FLOAT, FP8 and MXFP4 timestep paths; Linear/MM c
 
 #### Notes
 
-- Hardware requirement: The `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, and `MXFP4_DYNAMIC` FA quantization algorithms (`fp8`, `mxfp8`, and `mxfp4` precisions, respectively) are supported only on 950PR&950DT products; Atlas 800I A2/A3 do not support these algorithms.
+- Hardware requirement: All four FA quantization algorithms require Ascend 950PR/950DT products. The Q/K path in `MXFP4_FOUROVERSIX_DYNAMIC` uses the `quant_four_over_six_a5` operator on these devices.
 - Q/K/V input layout supports both `BNSD` and `BSND`.
 - K/V may have fewer heads than Q (GQA, Grouped Query Attention). `FP8RotateQuantFA` passes `num_key_value_heads` from the K head count.
 - Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msmodelslim model compression tool; see the msmodelslim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.

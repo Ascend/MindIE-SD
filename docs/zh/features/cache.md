@@ -25,7 +25,7 @@ from mindiesd import CacheConfig
 | 参数 | 类型 | 必选 | 默认值 | 说明 |
 |------|------|------|--------|------|
 |method| `str` | 是 | - | 缓存方法，`"attention_cache"` 或 `"dit_block_cache"` |
-|blocks_count| `int` | 是 | - | 每步的 block 数 |
+|blocks_count| `int` | 是 | - | 每个推理步中，同一个 `CacheAgent.apply` 处理的 block 调用次数。启用缓存时，每完成这么多次调用，缓存的内部步号加一。配置使缓存旁路时（例如 `step_interval=1`），`apply` 直接执行原函数，内部步号保持不变。 |
 |steps_count| `int` | 是 | - | 总迭代步数 |
 |step_start| `int` | 否 | `0` | 开始缓存步数 |
 |step_interval| `int` | 否 | `1` | 缓存间隔步数 |
@@ -121,7 +121,7 @@ apply(function: callable, *args, **kwargs) -> Any
       ```python
       config = CacheConfig(
               method="dit_block_cache",
-              blocks_count=len(transformer.single_blocks), # 使能cache的block的个数
+              blocks_count=len(transformer.transformer_blocks), # 每步通过 self.cache.apply 的 block 数
               steps_count=args.infer_steps,                # 模型推理的总迭代步数
               step_start=args.cache_start_steps,           # 开始进行cache的步数索引
               step_interval=args.cache_interval,           # 强制重新计算的间隔步数
@@ -137,11 +137,9 @@ apply(function: callable, *args, **kwargs) -> Any
       self.cache = None
       ```
 
-  4. 初始化CacheAgent并赋值给block。
+  4. 将一个 `CacheAgent` 赋给 transformer 的 `cache` 属性，供其前向循环中的各个 block 共用。
 
       ```python
-      cache_agent = CacheAgent(config)
-      # 使能ditcache
       pipeline.transformer.cache = CacheAgent(config)
       ```
 
@@ -208,7 +206,7 @@ apply(function: callable, *args, **kwargs) -> Any
       ```python
       config = CacheConfig(
                   method="attention_cache",
-                  blocks_count=len(transformer.transformer_blocks), # transformer模型包含的block个数
+                  blocks_count=len(transformer.transformer_blocks), # 每步调用共享 CacheAgent 的 attention block 数
                   steps_count=args.infer_steps,                # 模型推理的总迭代步数
                   step_start=args.start_step,                  # 开始进行cache的步数索引
                   step_interval=args.attentioncache_interval,  # 强制重新计算的间隔步数
