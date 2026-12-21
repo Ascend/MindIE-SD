@@ -83,7 +83,8 @@ add_library(PTAExtensionOPS SHARED
     ./plugin/eagle_hadamard_quant.cpp
     ./plugin/quant_four_over_six_a5.cpp
     ./plugin/sigmoid_mul_dynamic_mx_quant.cpp
-    ./plugin/sol_attn.cpp)
+    ./plugin/sol_attn.cpp
+    ./plugin/local_moe_ffn.cpp)
 
 target_compile_features(PTAExtensionOPS PRIVATE cxx_std_17)
 if(DEFINED ENV{USER_ABI_VERSION})

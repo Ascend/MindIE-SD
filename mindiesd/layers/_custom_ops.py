@@ -1546,3 +1546,159 @@ def quant_four_over_six_a5_fake(
     scale_shape.append(2)
     mxscale = torch.empty(scale_shape, dtype=_quant_scale_dtype(), device=x.device)
     return y, mxscale
+
+
+def local_moe_ffn(
+    x: torch.Tensor,
+    topk_probs: torch.Tensor,
+    topk_indices: torch.Tensor,
+    num_experts: int,
+    w_gate: torch.Tensor,
+    w_up: torch.Tensor,
+    w_down: torch.Tensor,
+    x_shared: Optional[torch.Tensor] = None,
+    w_shared_fc1: Optional[torch.Tensor] = None,
+    w_shared_fc2: Optional[torch.Tensor] = None,
+    shared_group_sizes: Optional[List[int]] = None,
+    num_aic: int = 28,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Single-launch Ascend 950 BF16 local MoE FFN op."""
+    return getattr(torch.ops.mindiesd, "local_moe_ffn")(
+        x,
+        topk_probs,
+        topk_indices,
+        num_experts,
+        w_gate,
+        w_up,
+        w_down,
+        x_shared,
+        w_shared_fc1,
+        w_shared_fc2,
+        shared_group_sizes,
+        num_aic,
+    )
+
+
+@register_ops.register_mindie_fake_op("local_moe_ffn")
+def local_moe_ffn_fake(
+    x: torch.Tensor,
+    topk_probs: torch.Tensor,
+    topk_indices: torch.Tensor,
+    num_experts: int,
+    w_gate: torch.Tensor,
+    w_up: torch.Tensor,
+    w_down: torch.Tensor,
+    x_shared: Optional[torch.Tensor] = None,
+    w_shared_fc1: Optional[torch.Tensor] = None,
+    w_shared_fc2: Optional[torch.Tensor] = None,
+    shared_group_sizes: Optional[List[int]] = None,
+    num_aic: int = 28,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    max_n_cap = ((1 << 31) - 1) // 256
+    torch._check(num_aic >= 1, lambda: "local_moe_ffn requires 1 <= num_aic <= 32")
+    torch._check(num_aic <= 32, lambda: "local_moe_ffn requires 1 <= num_aic <= 32")
+    for tensor in (topk_probs, topk_indices, w_gate, w_up, w_down):
+        torch._check(tensor.device == x.device, lambda: "local_moe_ffn routed tensors must share x.device")
+
+    torch._check(x.dim() in (2, 3), lambda: "local_moe_ffn requires 2D or 3D x")
+    torch._check(x.size(-1) == 256, lambda: "local_moe_ffn requires x.size(-1) == 256")
+    torch._check(x.dtype == torch.bfloat16, lambda: "local_moe_ffn requires BF16 x")
+
+    squeeze_output = x.dim() == 2
+    s_len = x.size(0)
+    heads = 1 if squeeze_output else x.size(1)
+    torch._check(s_len > 0, lambda: "local_moe_ffn requires S > 0")
+    torch._check(heads >= 1, lambda: "local_moe_ffn requires 1 <= H <= 13")
+    torch._check(heads <= 13, lambda: "local_moe_ffn requires 1 <= H <= 13")
+    torch._check(num_experts >= 1, lambda: "local_moe_ffn requires 1 <= num_experts <= 256")
+    torch._check(num_experts <= 256, lambda: "local_moe_ffn requires 1 <= num_experts <= 256")
+
+    e_total = heads * num_experts
+    torch._check(e_total <= 2 * num_aic * 96, lambda: "local_moe_ffn requires H * num_experts <= 2 * num_aic * 96")
+    n_cap = heads * s_len * 6 + 15 * e_total + 16
+    torch._check(n_cap <= max_n_cap, lambda: "local_moe_ffn N_cap exceeds int32 row-offset limit")
+
+    torch._check(topk_indices.dtype == torch.int32, lambda: "local_moe_ffn requires int32 topk_indices")
+    if squeeze_output and topk_indices.dim() == 2:
+        torch._check(topk_indices.size(0) == s_len, lambda: "local_moe_ffn topk_indices dim 0 must match S")
+        torch._check(topk_indices.size(1) == 6, lambda: "local_moe_ffn topk_indices last dim must be 6")
+    else:
+        torch._check(topk_indices.dim() == 3, lambda: "local_moe_ffn topk_indices must be [H, S, 6]")
+        torch._check(topk_indices.size(0) == heads, lambda: "local_moe_ffn topk_indices dim 0 must match H")
+        torch._check(topk_indices.size(1) == s_len, lambda: "local_moe_ffn topk_indices dim 1 must match S")
+        torch._check(topk_indices.size(2) == 6, lambda: "local_moe_ffn topk_indices last dim must be 6")
+
+    torch._check(topk_probs.dtype == torch.float32, lambda: "local_moe_ffn requires float32 topk_probs")
+    if squeeze_output and topk_probs.dim() == 2:
+        torch._check(topk_probs.size(0) == s_len, lambda: "local_moe_ffn topk_probs dim 0 must match S")
+        torch._check(topk_probs.size(1) == 6, lambda: "local_moe_ffn topk_probs last dim must be 6")
+    else:
+        torch._check(topk_probs.dim() == 3, lambda: "local_moe_ffn topk_probs must be [H, S, 6]")
+        torch._check(topk_probs.size(0) == heads, lambda: "local_moe_ffn topk_probs dim 0 must match H")
+        torch._check(topk_probs.size(1) == s_len, lambda: "local_moe_ffn topk_probs dim 1 must match S")
+        torch._check(topk_probs.size(2) == 6, lambda: "local_moe_ffn topk_probs last dim must be 6")
+
+    for weight, d0, d1 in ((w_gate, 256, 1280), (w_up, 256, 1280), (w_down, 1280, 256)):
+        torch._check(weight.is_contiguous(), lambda: "local_moe_ffn routed weights must be contiguous")
+        torch._check(weight.dtype == torch.bfloat16, lambda: "local_moe_ffn routed weights must be BF16")
+        torch._check(weight.dim() in (3, 4), lambda: "local_moe_ffn routed weights must be 3D or 4D")
+        if weight.dim() == 3:
+            torch._check(weight.size(0) == e_total, lambda: "local_moe_ffn 3D routed weight dim 0 must equal H * E")
+            torch._check(weight.size(1) == d0, lambda: "local_moe_ffn 3D routed weight dim 1 mismatch")
+            torch._check(weight.size(2) == d1, lambda: "local_moe_ffn 3D routed weight dim 2 mismatch")
+        else:
+            torch._check(weight.size(0) == heads, lambda: "local_moe_ffn 4D routed weight dim 0 must match H")
+            torch._check(weight.size(1) == num_experts, lambda: "local_moe_ffn 4D routed weight dim 1 must match E")
+            torch._check(weight.size(2) == d0, lambda: "local_moe_ffn 4D routed weight dim 2 mismatch")
+            torch._check(weight.size(3) == d1, lambda: "local_moe_ffn 4D routed weight dim 3 mismatch")
+
+    torch._check(x_shared is not None, lambda: "local_moe_ffn BF16 kernel requires x_shared")
+    torch._check(x_shared.device == x.device, lambda: "local_moe_ffn x_shared must share x.device")
+    torch._check(x_shared.dim() == 2, lambda: "local_moe_ffn x_shared must be 2D")
+    torch._check(x_shared.size(1) == 3072, lambda: "local_moe_ffn x_shared must have last dim 3072")
+    torch._check(x_shared.dtype == torch.bfloat16, lambda: "local_moe_ffn x_shared must be BF16")
+    m_sh = x_shared.size(0)
+    torch._check(m_sh > 0, lambda: "local_moe_ffn requires M_sh > 0")
+
+    torch._check(w_shared_fc1 is not None and w_shared_fc2 is not None, lambda: "local_moe_ffn requires shared weights")
+    torch._check(w_shared_fc1.device == x.device, lambda: "local_moe_ffn w_shared_fc1 must share x.device")
+    torch._check(w_shared_fc2.device == x.device, lambda: "local_moe_ffn w_shared_fc2 must share x.device")
+    torch._check(w_shared_fc1.is_contiguous(), lambda: "local_moe_ffn w_shared_fc1 must be contiguous")
+    torch._check(w_shared_fc2.is_contiguous(), lambda: "local_moe_ffn w_shared_fc2 must be contiguous")
+    torch._check(w_shared_fc1.dtype == torch.bfloat16, lambda: "local_moe_ffn w_shared_fc1 must be BF16")
+    torch._check(w_shared_fc2.dtype == torch.bfloat16, lambda: "local_moe_ffn w_shared_fc2 must be BF16")
+    torch._check(w_shared_fc1.dim() == 3, lambda: "local_moe_ffn w_shared_fc1 must be 3D")
+    torch._check(w_shared_fc2.dim() == 3, lambda: "local_moe_ffn w_shared_fc2 must be 3D")
+    n_shared = w_shared_fc1.size(0)
+    torch._check(n_shared >= 1, lambda: "local_moe_ffn requires 1 <= N <= 4")
+    torch._check(n_shared <= 4, lambda: "local_moe_ffn requires 1 <= N <= 4")
+    torch._check(w_shared_fc1.size(1) == 2560, lambda: "local_moe_ffn w_shared_fc1 dim 1 must be 2560")
+    torch._check(w_shared_fc1.size(2) == 3072, lambda: "local_moe_ffn w_shared_fc1 dim 2 must be 3072")
+    torch._check(w_shared_fc2.size(0) == n_shared, lambda: "local_moe_ffn w_shared_fc2 dim 0 must match N")
+    torch._check(w_shared_fc2.size(1) == 3072, lambda: "local_moe_ffn w_shared_fc2 dim 1 must be 3072")
+    torch._check(w_shared_fc2.size(2) == 1280, lambda: "local_moe_ffn w_shared_fc2 dim 2 must be 1280")
+
+    if shared_group_sizes is None:
+        torch._check(n_shared == 1, lambda: "local_moe_ffn requires shared_group_sizes when N > 1")
+        m0, m1, m2 = m_sh, 0, 0
+    else:
+        n_groups = len(shared_group_sizes)
+        torch._check(1 <= n_groups <= 3, lambda: "local_moe_ffn shared_group_sizes must have 1 to 3 entries")
+        torch._check(n_shared == 1 + n_groups, lambda: "local_moe_ffn N must equal 1 + len(shared_group_sizes)")
+        m0 = shared_group_sizes[0]
+        m1 = shared_group_sizes[1] if n_groups > 1 else 0
+        m2 = shared_group_sizes[2] if n_groups > 2 else 0
+        torch._check(m0 >= 0, lambda: "local_moe_ffn shared_group_sizes must be nonnegative")
+        torch._check(m1 >= 0, lambda: "local_moe_ffn shared_group_sizes must be nonnegative")
+        torch._check(m2 >= 0, lambda: "local_moe_ffn shared_group_sizes must be nonnegative")
+        torch._check(m0 + m1 + m2 == m_sh, lambda: "local_moe_ffn shared_group_sizes must sum to M_sh")
+
+    total_sh_tiles = (m0 + 127) // 128 + (m1 + 127) // 128 + (m2 + 127) // 128
+    m_max = (total_sh_tiles + num_aic - 1) // num_aic
+    torch._check(m_max <= 20, lambda: "local_moe_ffn M_max shared tiles/AIC exceeds limit 20")
+
+    out_shape = (s_len, 256) if squeeze_output else (s_len, heads, 256)
+    return (
+        x.new_empty(out_shape, dtype=torch.bfloat16),
+        x_shared.new_empty((m_sh, 3072), dtype=torch.bfloat16),
+    )
