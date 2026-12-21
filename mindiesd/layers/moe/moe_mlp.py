@@ -11,13 +11,21 @@
 # See the Mulan PSL v2 for more details.
 
 import torch
+import torch.nn.functional as F
 import torch_npu
 
 from ...quantization.mode import QuantAlgorithm
 from .moe_context import get_moe_quant_algo
 from .moe_dataclass import MoEMlpComputeInput, MoEStaticCombineMetadata
 
+try:
+    from cann_ops_transformer import grouped_matmul_activation_quant
+except ImportError:
+    grouped_matmul_activation_quant = None
+
 torch_npu.npu.config.allow_internal_format = True
+
+_GELU_APPROXIMATE = {"gelu": "none", "gelu_tanh": "tanh"}
 
 
 def _ensure_nz_weight(weight: torch.Tensor) -> torch.Tensor:
@@ -54,7 +62,11 @@ def unquant_apply_mlp(mlp_input: MoEMlpComputeInput) -> torch.Tensor:
         group_type=0,
         group_list=group_list,
     )[0]
-    act_out = torch_npu.npu_swiglu(gate_up)
+    act_out = (
+        torch_npu.npu_swiglu(gate_up)
+        if mlp_input.activation == "swiglu"
+        else F.gelu(gate_up, approximate=_GELU_APPROXIMATE[mlp_input.activation])
+    )
     return torch_npu.npu_grouped_matmul(
         x=[act_out],
         weight=[w2_weight],
@@ -84,25 +96,53 @@ def w8a8_dynamic_apply_mlp(mlp_input: MoEMlpComputeInput) -> torch.Tensor:
     else:
         quant_hidden = hidden_states
 
-    swiglu_out, swiglu_out_scale, _ = torch_npu.npu_grouped_matmul_swiglu_quant(
-        x=quant_hidden,
-        weight=w13_weight,
-        weight_scale=w13_weight_scale,
-        x_scale=per_token_scale,
-        group_list=group_list if group_list_type == 0 else group_list.cumsum(dim=0),
-    )
+    if mlp_input.activation in _GELU_APPROXIMATE:
+        up = torch_npu.npu_grouped_matmul(
+            x=[quant_hidden],
+            weight=[w13_weight],
+            scale=[w13_weight_scale],
+            per_token_scale=[per_token_scale],
+            split_item=2,
+            group_list_type=group_list_type,
+            group_type=0,
+            group_list=group_list,
+            output_dtype=mlp_output_dtype,
+        )[0]
+        activated = F.gelu(up, approximate=_GELU_APPROXIMATE[mlp_input.activation])
+        act_out, act_out_scale = torch_npu.npu_dynamic_quant(activated, dst_type=torch.int8)
+    else:
+        act_out, act_out_scale, _ = torch_npu.npu_grouped_matmul_swiglu_quant(
+            x=quant_hidden,
+            weight=w13_weight,
+            weight_scale=w13_weight_scale,
+            x_scale=per_token_scale,
+            group_list=group_list if group_list_type == 0 else group_list.cumsum(dim=0),
+        )
 
     return torch_npu.npu_grouped_matmul(
-        x=[swiglu_out],
+        x=[act_out],
         weight=[w2_weight],
         scale=[w2_weight_scale],
-        per_token_scale=[swiglu_out_scale],
+        per_token_scale=[act_out_scale],
         split_item=2,
         group_list_type=group_list_type,
         group_type=0,
         group_list=group_list,
         output_dtype=mlp_output_dtype,
     )[0]
+
+
+def _supports_gelu_quant_weight(weight: torch.Tensor) -> bool:
+    """Weight constraints specific to GroupedMatmulActivationQuantWeightNz."""
+    experts, k, n = weight.shape
+    return (
+        weight.dtype == torch.float8_e4m3fn
+        and torch_npu.get_npu_format(weight) == 29
+        and experts <= 1024
+        and k > 2
+        and k % 2 == 0
+        and n % 64 == 0
+    )
 
 
 def w8a8_mxfp8_apply_mlp(
@@ -127,22 +167,57 @@ def w8a8_mxfp8_apply_mlp(
         quant_hidden = hidden_states
         per_token_scale = _normalize_mxfp_scale_layout(per_token_scale)
 
-    swiglu_out, swiglu_out_scale = torch_npu.npu_grouped_matmul_swiglu_quant_v2(
-        x=quant_hidden,
-        weight=[w13_weight],
-        weight_scale=[w13_weight_scale],
-        x_scale=per_token_scale,
-        group_list=group_list,
-        group_list_type=group_list_type,
-        dequant_mode=2,
-        quant_mode=2,
-        dequant_dtype=torch.float32,
-        quant_dtype=torch.float8_e4m3fn,
-        x_dtype=None,
-        weight_dtype=None,
-        weight_scale_dtype=torch_npu.float8_e8m0fnu,
-        x_scale_dtype=torch_npu.float8_e8m0fnu,
-    )
+    if (
+        mlp_input.activation == "gelu_tanh"
+        and grouped_matmul_activation_quant is not None
+        and _supports_gelu_quant_weight(w13_weight)
+    ):
+        act_out, act_out_scale = grouped_matmul_activation_quant(
+            x=quant_hidden,
+            group_list=group_list,
+            weight=[w13_weight],
+            weight_scale=[w13_weight_scale],
+            activation_type="gelu_tanh",
+            x_scale=per_token_scale,
+            group_list_type=group_list_type,
+            quant_mode="mx",
+            weight_scale_dtype=torch_npu.float8_e8m0fnu,
+            x_scale_dtype=torch_npu.float8_e8m0fnu,
+        )
+        act_out_scale = act_out_scale.view(torch.uint8)
+    elif mlp_input.activation in _GELU_APPROXIMATE:
+        up = torch_npu.npu_grouped_matmul(
+            x=[quant_hidden],
+            weight=[w13_weight],
+            scale=[w13_weight_scale],
+            per_token_scale=[per_token_scale],
+            split_item=2,
+            group_list_type=group_list_type,
+            group_type=0,
+            group_list=group_list,
+            output_dtype=mlp_output_dtype,
+            scale_dtype=torch_npu.float8_e8m0fnu,
+            per_token_scale_dtype=torch_npu.float8_e8m0fnu,
+        )[0]
+        activated = F.gelu(up, approximate=_GELU_APPROXIMATE[mlp_input.activation])
+        act_out, act_out_scale = torch_npu.npu_dynamic_mx_quant(activated, dst_type=torch.float8_e4m3fn)
+    else:
+        act_out, act_out_scale = torch_npu.npu_grouped_matmul_swiglu_quant_v2(
+            x=quant_hidden,
+            weight=[w13_weight],
+            weight_scale=[w13_weight_scale],
+            x_scale=per_token_scale,
+            group_list=group_list,
+            group_list_type=group_list_type,
+            dequant_mode=2,
+            quant_mode=2,
+            dequant_dtype=torch.float32,
+            quant_dtype=torch.float8_e4m3fn,
+            x_dtype=None,
+            weight_dtype=None,
+            weight_scale_dtype=torch_npu.float8_e8m0fnu,
+            x_scale_dtype=torch_npu.float8_e8m0fnu,
+        )
 
     if combine_metadata is not None:
         expanded_row_idx = combine_metadata.expanded_row_idx
@@ -153,11 +228,11 @@ def w8a8_mxfp8_apply_mlp(
         output_bs = topk_weights.shape[0]
 
         output = torch_npu.npu_grouped_matmul_finalize_routing(
-            swiglu_out,
+            act_out,
             w2_weight,
             group_list,
             scale=w2_weight_scale,
-            pertoken_scale=swiglu_out_scale,
+            pertoken_scale=act_out_scale,
             logit=logit,
             row_index=row_index,
             output_bs=output_bs,
@@ -168,10 +243,10 @@ def w8a8_mxfp8_apply_mlp(
         return output.to(mlp_output_dtype).view(combine_metadata.restore_shape)
 
     output = torch_npu.npu_grouped_matmul(
-        x=[swiglu_out],
+        x=[act_out],
         weight=[w2_weight],
         scale=[w2_weight_scale],
-        per_token_scale=[swiglu_out_scale],
+        per_token_scale=[act_out_scale],
         split_item=2,
         group_list_type=group_list_type,
         group_type=0,

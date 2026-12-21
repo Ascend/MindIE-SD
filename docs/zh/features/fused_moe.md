@@ -8,7 +8,7 @@
 
 MoE 模型中，每个 Token 会根据 router 输出选择少量 experts 参与计算。相比 dense MLP，MoE 可以在扩大模型容量的同时控制单次推理的实际计算量，但也引入了 Token 到 expert 的路由、重排、跨卡通信和结果恢复等额外流程。`fused_moe` 将这些流程封装在统一接口中，减少框架侧重复适配成本，并便于在不同并行策略下复用同一套 MoE 计算入口。
 
-当前 `fused_moe` 包含两条路径：融合算子路径和非融合算子路径。融合算子路径当前版本暂不支持，`use_fused_op=True` 时会回退到非融合算子路径；默认 `use_fused_op=False`，直接使用非融合算子路径。
+`use_fused_op` 仅控制整个 MoE 的融合算子。当前版本尚未支持该算子，两种取值均使用分步实现。分步实现中的专家 MLP 可自动启用局部融合。
 
 ## 接口说明
 
@@ -46,6 +46,7 @@ fused_moe(
     return_dispatcher_type=False,
     use_fused_op=False,
     eplb_hook=None,
+    activation="swiglu",
 ) -> torch.Tensor | tuple[torch.Tensor, str]
 ```
 
@@ -57,9 +58,9 @@ fused_moe(
 |router_logits| `torch.Tensor` | 是 | - | 路由 logits，形状为 `[..., num_experts]`，维度不少于 2，前置维度需与 `hidden_states` 一致。 |
 |num_experts| `int` | 是 | - | 全局 expert 数量，必须与 `router_logits` 最后一维一致。使用 EP 时需能被 EP group size 整除。 |
 |top_k| `int` | 是 | - | 每个 Token 选择的 expert 数量，取值范围为 `[1, num_experts]`。 |
-|w13_weight| `torch.Tensor` | 是 | - | 融合后的 gate/up 投影权重，形状为 `[local_experts, hidden_size, 2 * intermediate_size]`，必须为 3D Tensor。 |
+|w13_weight| `torch.Tensor` | 是 | - | 第一层投影权重，形状为 `[local_experts, hidden_size, width]`。SwiGLU 的 `width` 为 `2 * intermediate_size`，GELU 的 `width` 为 `intermediate_size`。 |
 |w2_weight| `torch.Tensor` | 是 | - | down 投影权重，形状为 `[local_experts, intermediate_size, hidden_size]`，必须与 `w13_weight` 具有相同的 `local_experts`。 |
-|w13_bias| `torch.Tensor` / `None` | 否 | `None` | gate/up 投影 bias，形状为 `[local_experts, 2 * intermediate_size]`，需与 `w13_weight` 的 expert 和输出维度一致。 |
+|w13_bias| `torch.Tensor` / `None` | 否 | `None` | 第一层投影 bias，形状为 `[local_experts, width]`，需与 `w13_weight` 的 expert 和输出维度一致。 |
 |w2_bias| `torch.Tensor` / `None` | 否 | `None` | down 投影 bias，形状为 `[local_experts, hidden_size]`，需与 `w2_weight` 的 expert 和输出维度一致。 |
 |quant_config| `QuantConfig` / `None` | 否 | `None` | MindIE SD 量化配置，用于选择 MoE 前向流程的量化算法。 |
 |w13_weight_scale| `torch.Tensor` / `None` | 否 | `None` | `w13_weight` 的 quantization scale。 |
@@ -77,17 +78,25 @@ fused_moe(
 |custom_routing_function| `callable` / `None` | 否 | `None` | 自定义路由函数，调用形式为 `custom_routing_function(hidden_states, gating_output, topk, renormalize)`，需返回 `(topk_weights, topk_ids)`。 |
 |reduce_routed_out| `bool` | 否 | `True` | static dispatcher 在 `inputs_sharded=False` 时是否对 routed output 做 all_reduce。 |
 |return_dispatcher_type| `bool` | 否 | `False` | 是否在输出中返回实际解析到的 dispatcher 类型，返回值为 `"static"` 或 `"dynamic"`。 |
-|use_fused_op| `bool` | 否 | `False` | 是否优先启用融合算子路径。当前版本暂不支持该路径，设置为 `True` 时会回退到非融合算子路径；默认 `False` 直接使用非融合算子路径。 |
+|use_fused_op| `bool` | 否 | `False` | 是否优先使用整个 MoE 的融合算子。当前版本设置为 `True` 时回退到分步实现。 |
 |eplb_hook| `MoEEplbHook` / `None` | 否 | `None` | 每层的 EPLB 集成钩子，负责采集路由信息及发布该层的专家权重和映射。与 EP 配合且该层没有逐专家 bias 和权重 scale 时要求 dynamic。见 [DyEPLB](DyEPLB.md)。 |
+|activation| `str` | 否 | `"swiglu"` | 默认使用门控 SwiGLU。传入 `"gelu"` 时，第一层投影后直接应用 GELU，再执行第二层投影。`"gelu_tanh"` 使用 tanh 近似，两种 GELU 的投影维度相同。 |
 
 ### 返回值
 
 `torch.Tensor`：MoE 前向计算结果，形状与 `hidden_states` 一致。
 若 `return_dispatcher_type=True`，返回 `(output, dispatcher_type)`。
 
-## 融合算子路径（预留）
+## MXFP8 专家自动融合
 
-当前版本暂不支持融合算子路径。若设置 `use_fused_op=True`，接口会回退到非融合算子路径完成计算。
+在昇腾 950 上，使用 W8A8_MXFP8、`activation="gelu_tanh"` 以及 E4M3FN 输入和权重时，满足以下布局要求的专家会自动融合上投影、GELU 和动态量化。
+加载时对连续的 `[E, K, N]` 上投影权重执行一次 `w13_weight = torch_npu.npu_format_cast(w13_weight, 29)`。
+E 为 1 到 1024，K 为大于 2 的偶数，N 为 64 的正整数倍。权重 scale 连续存储为 `[E, ceil(K / 64), N, 2]`，保持下投影权重不变。
+
+此路径通过公开的 Python 接口 `cann_ops_transformer.grouped_matmul_activation_quant` 调用
+`aclnnGroupedMatmulActivationQuantWeightNz`。首次使用时可能触发编译。
+融合激活与分步 tanh 近似可能存在数值差异。精确 GELU、ND 权重或缺少该接口时走分步路径。
+回退到分步计算时，分组矩阵乘直接使用原有的 NZ 权重。已选择融合算子后的执行错误会直接抛出。
 
 ## 非融合算子路径（当前默认）
 

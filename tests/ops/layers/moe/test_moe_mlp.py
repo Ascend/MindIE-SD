@@ -11,7 +11,6 @@
 # See the Mulan PSL v2 for more details.
 
 import unittest
-from unittest.mock import patch
 
 import torch
 import torch.nn.functional as F
@@ -23,14 +22,17 @@ from mindiesd.layers.moe.moe_dataclass import (
 )
 from mindiesd.layers.moe.moe_mlp import (
     unquant_apply_mlp,
-    unified_apply_mlp,
     w8a8_dynamic_apply_mlp,
     w8a8_mxfp8_apply_mlp,
 )
-from mindiesd.layers.moe.moe_context import set_moe_context
 from mindiesd.layers.moe.token_dispatcher import StaticDispatcher
-from mindiesd.quantization.mode import QuantAlgorithm
-from tests.ops.layers.moe.common import a2_a3_test, a5_test, cpu_test, make_mxfp8_ones, make_static_metadata, npu_test
+from tests.ops.layers.moe.common import (
+    a2_a3_test,
+    a5_test,
+    make_mxfp8_ones,
+    make_static_metadata,
+    npu_test,
+)
 
 
 def torch_mlp_reference(hidden_states, w13_weight, w2_weight, group_list, w13_bias=None, w2_bias=None):
@@ -130,6 +132,30 @@ class TestMoEMlp(unittest.TestCase):
                 )
 
                 torch.testing.assert_close(actual.cpu().float(), expected.cpu().float(), atol=1e-3, rtol=1e-3)
+
+    def test_gelu_matches_ungated_experts_with_empty_expert(self):
+        torch.manual_seed(587)
+        x = torch.randn(5, 128, dtype=torch.bfloat16) / 8
+        w1 = torch.randn(3, 128, 256, dtype=x.dtype) / 16
+        w2 = torch.randn(3, 256, 128, dtype=x.dtype) / 16
+        bias = torch.randn(3, 256, dtype=x.dtype) / 8
+        expected = torch.cat(
+            [
+                F.gelu(rows.float() @ w1[i].float() + bias[i].float()) @ w2[i].float()
+                for i, rows in ((0, x[:2]), (2, x[2:]))
+            ]
+        )
+        for kind, groups in enumerate(([2, 2, 5], [2, 0, 3])):
+            inputs = MoEMlpComputeInput(
+                hidden_states=x.npu(),
+                group_list=torch.tensor(groups, device="npu", dtype=torch.int64),
+                group_list_type=kind,
+                weights=MoEWeights(w13_weight=w1.npu(), w2_weight=w2.npu(), w13_bias=bias.npu()),
+                mlp_output_dtype=x.dtype,
+                activation="gelu",
+            )
+            actual = unquant_apply_mlp(inputs)
+            torch.testing.assert_close(actual.cpu().float(), expected, atol=2e-3, rtol=1e-2)
 
     def test_unquant_apply_mlp_matches_torch_reference_with_bias(self):
         torch.manual_seed(2026)

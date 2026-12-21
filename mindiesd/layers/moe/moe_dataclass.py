@@ -122,3 +122,4 @@ class MoEMlpComputeInput:
     weights: MoEWeights
     mlp_output_dtype: torch.dtype
     dynamic_scale: torch.Tensor | None = None
+    activation: str = "swiglu"

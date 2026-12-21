@@ -61,6 +61,7 @@ def validate_moe_inputs(
     custom_routing_function: Callable | None = None,
     reduce_routed_out: bool = True,
     return_dispatcher_type: bool = False,
+    activation: str = "swiglu",
 ) -> QuantAlgorithm:
     """Validate public MoE inputs and return the normalized quantization algorithm."""
     if not isinstance(hidden_states, torch.Tensor):
@@ -176,7 +177,11 @@ def validate_moe_inputs(
             "w13_weight input dimension must match w2_weight output dimension, "
             f"but got w13_weight={w13_weight.shape[1]}, w2_weight={w2_weight.shape[2]}."
         )
-    if w13_weight.shape[2] != 2 * w2_weight.shape[1]:
+    if activation not in ("swiglu", "gelu", "gelu_tanh"):
+        raise ParametersInvalid(f"activation must be 'swiglu', 'gelu' or 'gelu_tanh', but got {activation!r}.")
+    if activation in ("gelu", "gelu_tanh") and w13_weight.shape[2] != w2_weight.shape[1]:
+        raise ParametersInvalid("GELU requires w13_weight output dimension to match w2_weight input dimension.")
+    if activation == "swiglu" and w13_weight.shape[2] != 2 * w2_weight.shape[1]:
         raise ParametersInvalid(
             "w13_weight output dimension must be twice w2_weight input dimension, "
             f"but got w13_weight={w13_weight.shape[2]}, w2_weight={w2_weight.shape[1]}."
@@ -442,6 +447,7 @@ def build_mlp_compute_input(
     dispatch_output: MoETokenDispatchOutput,
     weights: MoEWeights,
     mlp_output_dtype: torch.dtype,
+    activation: str = "swiglu",
 ) -> MoEMlpComputeInput:
     """Build the grouped-MLP input wrapper."""
     return MoEMlpComputeInput(
@@ -451,4 +457,5 @@ def build_mlp_compute_input(
         group_list_type=dispatch_output.group_list_type,
         weights=weights,
         mlp_output_dtype=mlp_output_dtype,
+        activation=activation,
     )

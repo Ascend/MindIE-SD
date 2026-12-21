@@ -57,6 +57,18 @@ class TestMoEContext(unittest.TestCase):
     def test_validate_moe_inputs_accepts_valid_inputs(self):
         self.assertEqual(validate_moe_inputs(**make_moe_kwargs()), QuantAlgorithm.NO_QUANT)
 
+    def test_expert_projection_dimensions_by_activation(self):
+        args = make_moe_kwargs(w13_weight=torch.randn(2, 4, 8), w13_bias=torch.randn(2, 8))
+        for activation in ("gelu", "gelu_tanh"):
+            with self.subTest(activation=activation):
+                self.assertEqual(validate_moe_inputs(**args, activation=activation), QuantAlgorithm.NO_QUANT)
+                with self.assertRaisesRegex(ParametersInvalid, "w13_weight.*w2_weight"):
+                    validate_moe_inputs(**make_moe_kwargs(), activation=activation)
+        with self.assertRaisesRegex(ParametersInvalid, "w13_weight.*w2_weight"):
+            validate_moe_inputs(**args)
+        with self.assertRaisesRegex(ParametersInvalid, "w13_bias"):
+            validate_moe_inputs(**{**args, "w13_bias": torch.randn(2, 16)}, activation="gelu")
+
     def test_validate_moe_inputs_resolves_empty_quant_config(self):
         self.assertEqual(validate_moe_inputs(**make_moe_kwargs(quant_config=QuantConfig())), QuantAlgorithm.NO_QUANT)
 
@@ -87,6 +99,7 @@ class TestMoEContext(unittest.TestCase):
 
     def test_validate_moe_inputs_rejects_invalid_parameters(self):
         invalid_cases = (
+            dict(name="activation", kwargs=dict(activation="geglu")),
             dict(name="reduce_routed_out", kwargs=dict(reduce_routed_out="false")),
             dict(name="return_dispatcher_type", kwargs=dict(return_dispatcher_type="true")),
             dict(name="inputs_sharded", kwargs=dict(inputs_sharded="true")),

@@ -11,28 +11,23 @@
 # See the Mulan PSL v2 for more details.
 
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import torch
-import torch.distributed as dist
 import torch.nn.functional as F
 import torch_npu
 
-from mindiesd.layers.moe import moe
-from mindiesd.layers.moe.moe import resolve_dispatcher_class
+from mindiesd import fused_moe
+from mindiesd.layers.moe import moe, moe_mlp
 from mindiesd.layers.moe.moe_context import set_moe_comm_context
 from mindiesd.layers.moe.moe_dataclass import (
     MoEPrepareOutput,
-    MoEStaticCombineMetadata,
     MoETokenDispatchOutput,
 )
 from mindiesd.layers.moe.token_dispatcher import DynamicDispatcher, StaticDispatcher
-from mindiesd.utils import ParametersInvalid
 from tests.ops.layers.moe.common import (
     a2_a3_test,
     a5_test,
-    cpu_test,
-    make_moe_kwargs,
     make_mxfp8_ones,
     make_w8a8_dynamic_quant_config,
     make_w8a8_mxfp8_quant_config,
@@ -152,6 +147,39 @@ class TestMoeFunction(unittest.TestCase):
         set_moe_comm_context()
 
     @npu_test
+    def test_gelu_top_two_matches_weighted_experts(self):
+        torch.manual_seed(587)
+        x = torch.randn(3, 128, dtype=torch.bfloat16) / 8
+        logits = torch.tensor([[2.0, 1.0, 0.0], [0.0, 2.0, 1.0], [1.0, 0.0, 2.0]])
+        w1 = torch.randn(3, 128, 256, dtype=x.dtype) / 16
+        w2 = torch.randn(3, 256, 128, dtype=x.dtype) / 16
+        scores, ids = logits.topk(2)
+        probs = scores.softmax(-1)
+        for activation, approximate in (("gelu", "none"), ("gelu_tanh", "tanh")):
+            expected = torch.stack(
+                [
+                    sum(
+                        p * (F.gelu(row.float() @ w1[i].float(), approximate=approximate) @ w2[i].float())
+                        for p, i in zip(weights, experts)
+                    )
+                    for row, weights, experts in zip(x, probs, ids)
+                ]
+            )
+            actual = fused_moe(
+                x.npu(),
+                logits.npu(),
+                3,
+                2,
+                w1.npu(),
+                w2.npu(),
+                activation=activation,
+                dispatcher_type="static",
+                renormalize=True,
+                reduce_routed_out=False,
+            )
+            torch.testing.assert_close(actual.cpu().float(), expected, atol=2e-3, rtol=1e-2)
+
+    @npu_test
     def test_static_moe_matches_torch_reference(self):
         torch.manual_seed(2026)
         cases = (
@@ -213,6 +241,28 @@ class TestMoeW8A8Dynamic(unittest.TestCase):
     def setUp(self):
         set_moe_comm_context()
 
+    def test_w8a8_dynamic_gelu_preserves_projection_width(self):
+        x = torch.full((4, 256), 1 / 256, device="npu", dtype=torch.bfloat16)
+        logits = torch.tensor([[1.0, 0.0], [0.0, 1.0]] * 2, device=x.device)
+        for activation, approximate in (("gelu", "none"), ("gelu_tanh", "tanh")):
+            output = moe(
+                x,
+                logits,
+                2,
+                1,
+                torch.ones(2, 256, 128, device=x.device, dtype=torch.int8),
+                torch.ones(2, 128, 256, device=x.device, dtype=torch.int8),
+                activation=activation,
+                quant_config=make_w8a8_dynamic_quant_config(),
+                w13_weight_scale=torch.ones(2, 128, device=x.device, dtype=torch.float32),
+                w2_weight_scale=torch.ones(2, 256, device=x.device, dtype=x.dtype),
+                renormalize=True,
+                dispatcher_type="static",
+                reduce_routed_out=False,
+            )
+            expected = torch.ones_like(x.cpu()).float() * F.gelu(torch.tensor(1.0), approximate=approximate) * 128
+            torch.testing.assert_close(output.cpu().float(), expected, atol=0, rtol=0.02)
+
     def test_w8a8_dynamic_moe_produces_correct_output_shape_and_dtype(self):
         torch.manual_seed(2026)
         device = torch.device("npu")
@@ -265,6 +315,75 @@ class TestMoeW8A8Dynamic(unittest.TestCase):
 class TestMoeW8A8Mxfp8(unittest.TestCase):
     def setUp(self):
         set_moe_comm_context()
+
+    def test_mxfp8_gelu_tanh_nz_matches_separate_ops(self):
+        torch.manual_seed(587)
+        device = torch.device("npu")
+        x = torch.randn(32, 256, device=device, dtype=torch.bfloat16) / 8
+        logits = torch.randn(32, 4, device=device)
+
+        def quantize_weight():
+            matrix = torch.randn(4, 256, 256, device=device, dtype=x.dtype) / 16
+            q, scale = torch_npu.npu_dynamic_mx_quant(matrix, dst_type=torch.float8_e4m3fn)
+            return q.transpose(1, 2).contiguous(), scale.reshape(4, 256, -1, 2).transpose(1, 2).contiguous()
+
+        w1, s1 = quantize_weight()
+        w2, s2 = quantize_weight()
+
+        def run(weight):
+            return fused_moe(
+                x,
+                logits,
+                4,
+                2,
+                weight,
+                w2,
+                activation="gelu_tanh",
+                quant_config=make_w8a8_mxfp8_quant_config(),
+                w13_weight_scale=s1,
+                w2_weight_scale=s2,
+                renormalize=True,
+                dispatcher_type="static",
+                reduce_routed_out=False,
+            )
+
+        expected = run(w1)
+        nz = torch_npu.npu_format_cast(w1, 29)
+        with patch.object(moe_mlp, "grouped_matmul_activation_quant", None):
+            torch.testing.assert_close(run(nz), expected)
+        op = moe_mlp.grouped_matmul_activation_quant
+        if op is None:
+            self.skipTest("CANN lacks grouped_matmul_activation_quant")
+        with patch.object(moe_mlp, "grouped_matmul_activation_quant", wraps=op) as fused:
+            actual = run(nz)
+            fused.assert_called_once()
+        cosine = F.cosine_similarity(actual.float().flatten(), expected.float().flatten(), dim=0)
+        self.assertGreater(cosine.item(), 0.999)
+
+    def test_mxfp8_gelu_preserves_projection_width(self):
+        device = torch.device("npu")
+        w1, s1 = make_mxfp8_ones(2, 128, 64, device=device)
+        w2, s2 = make_mxfp8_ones(2, 64, 128, device=device)
+        x = torch.full((4, 128), 1 / 128, device=device, dtype=torch.bfloat16)
+        for activation, approximate in (("gelu", "none"), ("gelu_tanh", "tanh")):
+            output = moe(
+                x,
+                torch.tensor([[1.0, 0.0], [0.0, 1.0]] * 2, device=device),
+                2,
+                1,
+                w1,
+                w2,
+                activation=activation,
+                quant_config=make_w8a8_mxfp8_quant_config(),
+                w13_weight_scale=s1,
+                w2_weight_scale=s2,
+                renormalize=True,
+                dispatcher_type="static",
+                reduce_routed_out=False,
+            )
+            # GMM1 yields ones. The second projection sums 64 independently quantized GELU values.
+            expected = torch.ones_like(x.cpu()).float() * F.gelu(torch.tensor(1.0), approximate=approximate) * 64
+            torch.testing.assert_close(output.cpu().float(), expected, atol=0, rtol=0.06)
 
     def test_w8a8_mxfp8_moe_produces_correct_output_shape_and_dtype(self):
         device = torch.device("npu")

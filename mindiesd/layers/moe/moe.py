@@ -182,10 +182,14 @@ def moe(
     reduce_routed_out: bool = True,
     return_dispatcher_type: bool = False,
     eplb_hook: MoEEplbHook | None = None,
+    activation: str = "swiglu",
 ) -> torch.Tensor | tuple[torch.Tensor, str]:
     """Run the MoE forward pass on NPU.
 
     Args:
+        activation (str, optional):
+            Use gated ``"swiglu"`` (default), non-gated ``"gelu"`` or its tanh
+            approximation ``"gelu_tanh"`` after the first projection.
         eplb_hook (MoEEplbHook, optional):
             Dynamic expert load balancing hook. ``None`` (default) leaves the
             legacy path untouched. When set, the per-expert load is collected
@@ -223,6 +227,7 @@ def moe(
         custom_routing_function=custom_routing_function,
         reduce_routed_out=reduce_routed_out,
         return_dispatcher_type=return_dispatcher_type,
+        activation=activation,
     )
 
     if eplb_hook is not None:
@@ -326,6 +331,7 @@ def moe(
         dispatch_output=dispatch_output,
         weights=moe_weights,
         mlp_output_dtype=prepare_output.mlp_output_dtype,
+        activation=activation,
     )
     expert_output = unified_apply_mlp(
         mlp_input,

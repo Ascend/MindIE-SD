@@ -48,6 +48,7 @@ def fused_moe(
     return_dispatcher_type: bool = False,
     use_fused_op: bool = False,
     eplb_hook: MoEEplbHook | None = None,
+    activation: str = "swiglu",
 ) -> torch.Tensor | tuple[torch.Tensor, str]:
     """Run MoE through the public fused-MoE entry.
 
@@ -65,14 +66,13 @@ def fused_moe(
         top_k (int):
             Number of experts selected per token.
         w13_weight (torch.Tensor):
-            Fused gate/up projection weights with shape
-            ``[local_experts, hidden_size, 2 * intermediate_size]``.
+            First projection weights with shape ``[local_experts, hidden_size, width]``.
+            Width is twice the intermediate size for SwiGLU and the intermediate size for GELU.
         w2_weight (torch.Tensor):
             Down projection weights with shape
             ``[local_experts, intermediate_size, hidden_size]``.
         w13_bias (torch.Tensor, optional):
-            Optional fused gate/up projection bias with shape
-            ``[local_experts, 2 * intermediate_size]``.
+            Optional first projection bias with shape ``[local_experts, width]``.
         w2_bias (torch.Tensor, optional):
             Optional down projection bias with shape
             ``[local_experts, hidden_size]``.
@@ -117,6 +117,9 @@ def fused_moe(
         use_fused_op (bool, optional):
             Whether to use the real fused MoE op. The current version does not
             support this path and falls back to the non-fused MoE implementation.
+        activation (str, optional):
+            Use gated ``"swiglu"`` (default), non-gated ``"gelu"`` or its tanh
+            approximation ``"gelu_tanh"`` after the first projection.
         eplb_hook (MoEEplbHook, optional):
             Dynamic expert load balancing hook. ``None`` (default) keeps the
             legacy forward path unchanged. A re-placement is applied when every
@@ -157,5 +160,6 @@ def fused_moe(
         "reduce_routed_out": reduce_routed_out,
         "return_dispatcher_type": return_dispatcher_type,
         "eplb_hook": eplb_hook,
+        "activation": activation,
     }
     return moe(**moe_kwargs)

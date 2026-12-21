@@ -6,7 +6,7 @@
 
 In MoE models, each token selects a small number of experts based on router output. Compared to dense MLP, MoE can expand model capacity while controlling the actual computation per inference step, but introduces additional flows including token-to-expert routing, reordering, cross-card communication, and result recovery. `fused_moe` encapsulates these flows in a unified API, reducing repetitive adaptation costs on the framework side and enabling reuse of a single MoE computation entry across different parallelism strategies.
 
-Currently `fused_moe` includes two paths: a fused operator path and a non-fused operator path. The fused operator path is not yet supported in the current version; setting `use_fused_op=True` falls back to the non-fused operator path. The default `use_fused_op=False` directly uses the non-fused operator path.
+`use_fused_op` controls fusion of the entire MoE operation. This version uses the multi-stage implementation for both settings. Expert MLPs within that implementation can automatically fuse individual operations.
 
 ## API Reference
 
@@ -44,6 +44,7 @@ fused_moe(
     return_dispatcher_type=False,
     use_fused_op=False,
     eplb_hook=None,
+    activation="swiglu",
 ) -> torch.Tensor | tuple[torch.Tensor, str]
 ```
 
@@ -55,9 +56,9 @@ fused_moe(
 |router_logits| `torch.Tensor` | Yes | - | Router logits, shape `[..., num_experts]`, at least 2 dimensions; leading dimensions must match `hidden_states`. |
 |num_experts| `int` | Yes | - | Total number of experts, must match the last dimension of `router_logits`. Must be divisible by EP group size when using EP. |
 |top_k| `int` | Yes | - | Number of experts selected per token, range `[1, num_experts]`. |
-|w13_weight| `torch.Tensor` | Yes | - | Fused gate/up projection weight, shape `[local_experts, hidden_size, 2 * intermediate_size]`, must be a 3D tensor. |
+|w13_weight| `torch.Tensor` | Yes | - | First projection weight of shape `[local_experts, hidden_size, width]`. Use `2 * intermediate_size` for SwiGLU and `intermediate_size` for GELU. |
 |w2_weight| `torch.Tensor` | Yes | - | Down projection weight, shape `[local_experts, intermediate_size, hidden_size]`, must have the same `local_experts` as `w13_weight`. |
-|w13_bias| `torch.Tensor` / `None` | No | `None` | Gate/up projection bias, shape `[local_experts, 2 * intermediate_size]`, must match `w13_weight` expert and output dimensions. |
+|w13_bias| `torch.Tensor` / `None` | No | `None` | First projection bias, shape `[local_experts, width]`, must match `w13_weight` expert and output dimensions. |
 |w2_bias| `torch.Tensor` / `None` | No | `None` | Down projection bias, shape `[local_experts, hidden_size]`, must match `w2_weight` expert and output dimensions. |
 |quant_config| `QuantConfig` / `None` | No | `None` | MindIE SD quantization config for enabling quantization in the MoE forward flow. |
 |w13_weight_scale| `torch.Tensor` / `None` | No | `None` | Quantization scale for `w13_weight`. |
@@ -75,17 +76,27 @@ fused_moe(
 |custom_routing_function| `callable` / `None` | No | `None` | Custom routing function, called as `custom_routing_function(hidden_states, gating_output, topk, renormalize)`, must return `(topk_weights, topk_ids)`. |
 |reduce_routed_out| `bool` | No | `True` | Whether the static dispatcher all-reduces routed output when `inputs_sharded=False`. |
 |return_dispatcher_type| `bool` | No | `False` | Whether to return the resolved dispatcher type together with the MoE output. The dispatcher type is `"static"` or `"dynamic"`. |
-|use_fused_op| `bool` | No | `False` | Whether to prefer the fused operator path. Currently unsupported; setting `True` falls back to the non-fused path. Default `False` directly uses the non-fused path. |
+|use_fused_op| `bool` | No | `False` | Prefer a single operator for the entire MoE. This version falls back to the multi-stage implementation when set to `True`. |
 |eplb_hook| `MoEEplbHook` / `None` | No | `None` | Per-layer EPLB hook for collecting routes and publishing expert weights and placement. In EP, layers without per-expert bias or weight scales require the dynamic dispatcher. See [DyEPLB](DyEPLB.md). |
+|activation| `str` | No | `"swiglu"` | Select `"gelu"` for a single up projection followed by GELU and the down projection. Use `"gelu_tanh"` for the tanh approximation with the same width. The default uses gated SwiGLU. |
 
 ### Return Value
 
 `torch.Tensor`: MoE forward computation result, same shape as `hidden_states`.
 If `return_dispatcher_type=True`, returns `(output, dispatcher_type)`.
 
-## Fused Operator Path (Reserved)
+## Automatic MXFP8 expert fusion
 
-The fused operator path is not yet supported in the current version. Setting `use_fused_op=True` falls back to the non-fused operator path.
+On Ascend 950, W8A8_MXFP8 experts with `activation="gelu_tanh"` and E4M3FN inputs and weights automatically fuse the up projection, GELU and dynamic quantization when the following layout requirements are met.
+At load time, convert the contiguous `[E, K, N]` up projection once with `w13_weight = torch_npu.npu_format_cast(w13_weight, 29)`.
+Use 1 to 1024 experts, an even K greater than 2 and a positive multiple of 64 for N.
+Use contiguous weight scales of shape `[E, ceil(K / 64), N, 2]`. Keep the down projection unchanged.
+
+This path calls `aclnnGroupedMatmulActivationQuantWeightNz` via
+the public Python API `cann_ops_transformer.grouped_matmul_activation_quant`. First use may trigger compilation.
+The fused approximation can differ numerically from separate tanh GELU. Exact GELU, ND weights and installations
+without the operator use separate operations. Grouped matmul receives the original NZ weights on fallback.
+Execution errors from the selected fused operator propagate to the caller.
 
 ## Non-Fused Operator Path (Current Default)
 
