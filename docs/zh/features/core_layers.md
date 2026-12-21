@@ -49,7 +49,7 @@ attention_forward(
 |scale| `float` | 否 | `None` | 缩放因子，为 `None` 时自动取 `head_dim ** -0.5` |
 |fused| `bool` | 否 | `True` | 是否使用融合算子，`False` 时回退到原生计算 |
 |head_first| `bool` | 否 | `False` | 头维度是否在序列维度之前，`True` 表示 `[B,N,S,D]`，`False` 表示 `[B,S,N,D]` |
-|fused_preprocess| `bool` | 否 | `False` | 仅限关键字传参。选中 LaserAttention 时，设为 `True` 可尝试融合 FP16 BSND 输入的布局转换和序列补齐。要求头维为 128、输入连续、存储偏移为 0 且无需梯度。不满足条件时沿用原预处理。该参数不改变算子选择规则。 |
+|fused_preprocess| `bool` | 否 | `False` | 仅限关键字传参。选中 LaserAttention 时，设为 `True` 可尝试复用原生 `la_preprocess` 融合 BSND 输入的布局转换和序列补齐：默认支持头维 128 的 FP16 输入；当已安装的原生 `la_preprocess` 支持显式输出类型时，同时支持 BF16（保留 Q/K 为 BF16、仅转 V 为 FP16）及头维 256（BF16 且头维 256 时头数需不超过 122）。均要求输入连续、存储偏移为 0、无需梯度且未处于图捕获状态；不满足条件时沿用原预处理。该参数不改变算子选择规则。 |
 |kwargs.opt_mode| `str` | 否 | `"runtime"` | 算子调度模式，支持 `"runtime"`、`"static"`、`"manual"` |
 |kwargs.op_type| `str` | 否 | `"fused_attn_score"` | 算子类型，仅在 `opt_mode="manual"` 时生效，支持 `"prompt_flash_attn"`、`"fused_attn_score"`、`"ascend_laser_attention"` |
 |kwargs.layout| `str` | 否 | `"BNSD"` | 算子布局，仅在 `opt_mode="manual"` 时生效，支持 `"BNSD"`、`"BSND"`、`"BSH"` |

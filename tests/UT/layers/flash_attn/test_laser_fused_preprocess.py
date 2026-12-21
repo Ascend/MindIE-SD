@@ -1,6 +1,16 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-# MindIE is licensed under Mulan PSL v2.
+#!/usr/bin/env python
+# coding=utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
+from contextlib import contextmanager
 import importlib
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -249,3 +259,161 @@ def test_preprocess_fake_rejects_mismatched_heads(field):
     kv = torch.empty((2, 129, 2, 128) if field == "head_num" else (2, 129, 8, 64), device="meta")
     with pytest.raises(ValueError, match=f"{field} of query/key/value must match"):
         ops.attention_preprocess_fake(q, kv, kv, 256)
+
+
+def _explicit_dtype_schema():
+    names = ("query", "key", "value", "align_len", "q_dtype", "k_dtype", "v_dtype")
+    return SimpleNamespace(
+        default=SimpleNamespace(_schema=SimpleNamespace(arguments=[SimpleNamespace(name=n) for n in names]))
+    )
+
+
+@pytest.mark.parametrize(
+    "dtype,shape_q,shape_kv",
+    [
+        (torch.bfloat16, (1, 4200, 14, 128), (1, 4200, 14, 128)),
+        (torch.bfloat16, (1, 5280, 24, 128), (1, 8800, 24, 128)),
+        (torch.bfloat16, (1, 5280, 24, 256), (1, 8800, 24, 256)),
+        (torch.float16, (1, 5280, 24, 256), (1, 8800, 24, 256)),
+    ],
+)
+def test_bf16_and_d256_use_native_explicit_dtypes_when_supported(fused_context, dtype, shape_q, shape_kv):
+    q, k, v = metadata(shape_q, dtype), metadata(shape_kv, dtype), metadata(shape_kv, dtype)
+    with patch.object(torch.ops.mindiesd, "la_preprocess", _explicit_dtype_schema(), create=True):
+        result = AscendLaserAttention._try_fused_preprocess(q, k, v, False, None)
+    assert result is fused_context.return_value
+    if dtype == torch.bfloat16:
+        fused_context.assert_called_once_with(
+            q,
+            k,
+            v,
+            256,
+            q_dtype=torch.bfloat16,
+            k_dtype=torch.bfloat16,
+            v_dtype=torch.float16,
+        )
+    else:
+        fused_context.assert_called_once_with(q, k, v, 256)
+
+
+def test_bf16_and_d256_fall_back_when_native_lacks_explicit_dtype_support(fused_context):
+    old_schema = SimpleNamespace(
+        default=SimpleNamespace(
+            _schema=SimpleNamespace(arguments=[SimpleNamespace(name=n) for n in ("query", "key", "value", "align_len")])
+        )
+    )
+    bf16_inputs = tuple(metadata((1, 4200, 7, 128), torch.bfloat16) for _ in range(3))
+    fp16_d256 = tuple(metadata((1, 4200, 7, 256), torch.float16) for _ in range(3))
+    with patch.object(torch.ops.mindiesd, "la_preprocess", old_schema, create=True):
+        assert AscendLaserAttention._try_fused_preprocess(*bf16_inputs, False, None) is None
+        assert AscendLaserAttention._try_fused_preprocess(*fp16_d256, False, None) is None
+
+    def old_wrapper(query, key, value, align_len=256):
+        raise AssertionError(f"old wrapper must not be called: {(query, key, value, align_len)}")
+
+    with (
+        patch.object(torch.ops.mindiesd, "la_preprocess", _explicit_dtype_schema(), create=True),
+        patch.object(ops, "laser_attention_preprocess", old_wrapper),
+    ):
+        assert AscendLaserAttention._try_fused_preprocess(*bf16_inputs, False, None) is None
+        assert AscendLaserAttention._try_fused_preprocess(*fp16_d256, False, None) is None
+    fused_context.assert_not_called()
+
+
+@pytest.mark.parametrize("heads,eligible", [(122, True), (123, False)])
+def test_bf16_d256_respects_ub_head_budget(fused_context, heads, eligible):
+    inputs = tuple(metadata((1, 256, heads, 256), torch.bfloat16) for _ in range(3))
+    with patch.object(torch.ops.mindiesd, "la_preprocess", _explicit_dtype_schema(), create=True):
+        result = AscendLaserAttention._try_fused_preprocess(*inputs, False, None)
+    if eligible:
+        assert result is fused_context.return_value
+        fused_context.assert_called_once()
+    else:
+        assert result is None
+        fused_context.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "capturing_by_device,expect_launch", [({0: False, 1: True}, False), ({0: True, 1: False}, True)]
+)
+def test_cross_device_aclgraph_capture_checks_input_device_and_restores(
+    fused_context, monkeypatch, capturing_by_device, expect_launch
+):
+    active_device = 0
+    launch_devices = []
+
+    @contextmanager
+    def device_context(device):
+        nonlocal active_device
+        previous = active_device
+        active_device = getattr(device, "index", device)
+        try:
+            yield
+        finally:
+            active_device = previous
+
+    def record_launch(*args, **kwargs):
+        launch_devices.append(active_device)
+        return fused_context.return_value
+
+    q, k, v = (metadata((1, 256, 4, 128), torch.bfloat16) for _ in range(3))
+    for tensor in (q, k, v):
+        tensor.device = torch.device("privateuseone:1")
+
+    monkeypatch.setattr(torch.npu, "current_device", lambda: active_device)
+    monkeypatch.setattr(torch.npu, "device", device_context, raising=False)
+    monkeypatch.setattr(torch.npu, "is_current_stream_capturing", lambda: capturing_by_device[active_device])
+    fused_context.side_effect = record_launch
+
+    with (
+        patch.object(torch.ops.mindiesd, "la_preprocess", _explicit_dtype_schema(), create=True),
+        patch.object(torch_npu, "get_npu_format", return_value=2, create=True) as fmt,
+    ):
+        result = AscendLaserAttention._try_fused_preprocess(q, k, v, False, None)
+
+    assert active_device == 0
+    if expect_launch:
+        assert result is fused_context.return_value
+        assert launch_devices == [1]
+        assert fmt.call_count == 3
+    else:
+        assert result is None
+        assert not launch_devices
+        fmt.assert_not_called()
+
+
+def test_la_postprocess_output_direct_cast_then_slice():
+    # FP32 -> FP16 casts the contiguous buffer directly, then slices valid tokens without leaking tail NaNs.
+    fp32_for_fp16 = torch.full((1, 2, 256, 128), 1.5, dtype=torch.float32)
+    fp32_for_fp16[:, :, 200:, :] = float("nan")
+    fp16_out = AscendLaserAttention.la_postprocess_output(fp32_for_fp16, torch.float16, 200, 128)
+    assert fp16_out.shape == (1, 2, 200, 128) and fp16_out.dtype == torch.float16
+    assert torch.equal(fp16_out, torch.full((1, 2, 200, 128), 1.5, dtype=torch.float16))
+
+    # Defensive coverage: FP32 -> BF16 casts directly without FP16 overflow or double rounding.
+    fp32_large = torch.full((1, 2, 256, 128), 131072.0, dtype=torch.float32)
+    fp32_large[:, :, 200:, :] = float("nan")
+    bf16_out = AscendLaserAttention.la_postprocess_output(fp32_large, torch.bfloat16, 200, 128)
+    assert bf16_out.shape == (1, 2, 200, 128) and bf16_out.dtype == torch.bfloat16
+    assert torch.equal(bf16_out, torch.full((1, 2, 200, 128), 131072.0, dtype=torch.bfloat16))
+
+    fp32_round = torch.full((1, 1, 256, 128), 1.00392, dtype=torch.float32)
+    out_round = AscendLaserAttention.la_postprocess_output(fp32_round, torch.bfloat16, 200, 64)
+    assert torch.equal(out_round, fp32_round[:, :, :200, :64].to(torch.bfloat16))
+
+
+def test_forward_mask_routes_to_flash_attention_without_fused_preprocess():
+    param = AttentionParam(1, 7, 128, 4200, 4200, torch.bfloat16, False, fused_preprocess=True)
+    param.has_mask = True
+    q = torch.empty((1, 4200, 7, 128), dtype=torch.bfloat16, device="meta")
+    mask = torch.ones((1, 1, 16, 16), dtype=torch.bool, device="meta")
+    sentinel = object()
+    with (
+        patch.object(laser, "is_a5_device", return_value=False),
+        patch.object(laser.FlashAttentionScore, "forward_attn_bnsd", return_value=sentinel) as fa_forward,
+        patch.object(AscendLaserAttention, "_try_fused_preprocess") as fused_pre,
+    ):
+        result = AscendLaserAttention.forward_attn_bnsd(param, q, q, q, mask=mask, scale=128**-0.5)
+    assert result is sentinel
+    fa_forward.assert_called_once()
+    fused_pre.assert_not_called()

@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # coding=utf-8
-# Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
@@ -66,7 +66,8 @@ def attention_forward(
         head_first (bool):
             In the layout of q k v, if N is before S, set to True; otherwise, set to False.
         fused_preprocess (bool, optional):
-            If True, LaserAttention tries fused layout conversion and padding for eligible FP16 BSND inputs.
+            If True, LaserAttention tries the native fused layout conversion and padding for eligible BSND inputs
+            (FP16, and BF16 / head_dim=256 when supported by the installed native ``la_preprocess`` operator).
             Defaults to False. This option does not force operator selection.
         kwargs:
             opt_mode ('str', *optional*, defaults to `runtime`):

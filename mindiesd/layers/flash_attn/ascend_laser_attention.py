@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # coding=utf-8
-# Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
@@ -12,6 +12,8 @@
 
 # pylint: disable=duplicate-code
 
+from contextlib import nullcontext
+import inspect
 import torch
 from .attention_operate import AttentionOperateBase, register_op_800
 from ...utils.exception import ParametersInvalid
@@ -28,6 +30,9 @@ SEQLEN_BASE = 256
 DIM_BASE = 128
 SEQLEN_INDEX = -2
 DIM_INDEX = -1
+_LA_PREPROCESS_SUPPORTED_DIMS = (128, 256)
+_LA_PREPROCESS_MAX_UB_BYTES = 192 * 1024 - 256 - 8 * 1024
+_LA_PREPROCESS_EXPLICIT_DTYPE_ARGS = ("q_dtype", "k_dtype", "v_dtype")
 
 _A5_LA_UNSUPPORTED_MSG = (
     "ascend_laser_attention is not supported on A5 devices. "
@@ -69,20 +74,51 @@ class AscendLaserAttention(AttentionOperateBase):
         return query.contiguous(), key.contiguous(), value.contiguous()
 
     @staticmethod
-    def _try_fused_preprocess(query, key, value, head_first, mask):
-        """Fuse eligible FP16 BSND inputs without changing BF16 Q/K semantics."""
+    def _supports_native_explicit_dtypes() -> bool:
+        """Return True when the installed native la_preprocess supports explicit output dtypes and D=256."""
+        native = getattr(torch.ops.mindiesd, "la_preprocess", None)
+        if native is None:
+            return False
+        default_overload = getattr(native, "default", native)
+        schema = getattr(default_overload, "_schema", None)
+        if schema is None:
+            return False
+        schema_args = {arg.name for arg in getattr(schema, "arguments", ())}
+        if not all(name in schema_args for name in _LA_PREPROCESS_EXPLICIT_DTYPE_ARGS):
+            return False
+        try:
+            wrapper_params = inspect.signature(ops.laser_attention_preprocess).parameters
+        except (TypeError, ValueError):
+            return False
+        if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in wrapper_params.values()):
+            return True
+        return all(name in wrapper_params for name in _LA_PREPROCESS_EXPLICIT_DTYPE_ARGS)
+
+    @staticmethod
+    def _input_device_context(device: torch.device):
+        if (
+            device.type in ("npu", "privateuseone")
+            and device.index is not None
+            and device.index != torch.npu.current_device()
+        ):
+            return torch.npu.device(device)
+        return nullcontext()
+
+    @classmethod
+    def _try_fused_preprocess(cls, query, key, value, head_first, mask):
+        """Fuse eligible FP16/BF16 BSND inputs via native la_preprocess without downcasting BF16 Q/K."""
         if head_first or mask is not None or torch.compiler.is_compiling():
             return None
         tensors = (query, key, value)
-        if any(t.dim() != 4 or t.dtype != torch.float16 for t in tensors):
+        dtype = query.dtype
+        if dtype not in (torch.float16, torch.bfloat16) or any(t.dim() != 4 or t.dtype != dtype for t in tensors):
             return None
         if any(t.device.type not in ("npu", "privateuseone") for t in tensors):
             return None
         if any(t.device != query.device or t.requires_grad for t in tensors):
             return None
-        # The native kernel hardcodes D=128 and reads contiguous BSND storage.
         batch, _, heads, width = query.shape
-        if batch <= 0 or not 0 < heads <= 128 or width != MAX_DIM:
+        if batch <= 0 or not 0 < heads <= 128 or width not in _LA_PREPROCESS_SUPPORTED_DIMS:
             return None
         if any(t.shape[0] != batch or t.shape[2:] != (heads, width) for t in tensors):
             return None
@@ -98,22 +134,39 @@ class AscendLaserAttention(AttentionOperateBase):
             return None
         if not hasattr(torch.ops.mindiesd, "la_preprocess"):
             return None
-        # Keep this opt-in eager-only, matching the existing attention paths.
-        if torch.npu.is_current_stream_capturing():
+        needs_explicit_api = dtype == torch.bfloat16 or width != MAX_DIM
+        if needs_explicit_api and not cls._supports_native_explicit_dtypes():
             return None
-        import torch_npu
+        # Match native la_preprocess UB single-token budget before launching.
+        bytes_per_elem = 6 if dtype == torch.bfloat16 else 2
+        if width * 2 + heads * width * bytes_per_elem > _LA_PREPROCESS_MAX_UB_BYTES:
+            return None
+        # Check stream capture, NPU format, and launch on the input tensor's device.
+        with cls._input_device_context(query.device):
+            if torch.npu.is_current_stream_capturing():
+                return None
+            import torch_npu
 
-        if any(torch_npu.get_npu_format(t) not in (0, 2) for t in tensors):
-            return None
-        # Do not retry a failed asynchronous native operation on another path.
-        return ops.laser_attention_preprocess(query, key, value, SEQLEN_BASE)
+            if any(torch_npu.get_npu_format(t) not in (0, 2) for t in tensors):
+                return None
+            # Do not retry a failed asynchronous native operation on another path.
+            if dtype == torch.bfloat16:
+                return ops.laser_attention_preprocess(  # pylint: disable=unexpected-keyword-arg
+                    query,
+                    key,
+                    value,
+                    SEQLEN_BASE,
+                    q_dtype=torch.bfloat16,
+                    k_dtype=torch.bfloat16,
+                    v_dtype=torch.float16,
+                )
+            return ops.laser_attention_preprocess(query, key, value, SEQLEN_BASE)
 
     @staticmethod
     def la_postprocess_output(attention_out, dtype, qseqlen, head_dim):
         if dtype != attention_out.dtype:
-            attention_out = attention_out.to(torch.float16).to(dtype)
-        attention_out = attention_out[:, :, :qseqlen, :head_dim]
-        return attention_out
+            attention_out = attention_out.to(dtype)
+        return attention_out[:, :, :qseqlen, :head_dim]
 
     @classmethod
     def is_supported_shape(cls, attn_param: AttentionParam) -> bool:
@@ -173,7 +226,6 @@ class AscendLaserAttention(AttentionOperateBase):
             True,
         )
         out = AscendLaserAttention.la_postprocess_output(output1, input_dtype, attn_param.q_seqlen, attn_param.head_dim)
-
         if not head_first:
             out = out.transpose(1, 2)
         return out
