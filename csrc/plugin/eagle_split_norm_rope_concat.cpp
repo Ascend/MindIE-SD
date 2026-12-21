@@ -21,8 +21,6 @@
 namespace {
 constexpr std::string_view EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME = "aclnnEagleSplitNormRopeConcat";
 
-constexpr std::string_view PARTITIONED_ACLNN_NAME = "aclnnEagleSplitNormRopeConcatV2";
-
 void CheckFloatingInput(const at::Tensor &tensor, const at::Tensor &qkv, const char *name) {
     TORCH_CHECK(tensor.device() == qkv.device(), name, " must be on the same NPU as qkv");
     TORCH_CHECK(tensor.scalar_type() == qkv.scalar_type(), name, " must have the same dtype as qkv");
@@ -123,12 +121,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
     auto key = allocate(head_counts[1]);
     auto value = allocate(head_counts[2]);
     // ValueDepend(REQUIRED) generates an aclIntArray argument for this metadata input.
-    if (num_head_partitions == 1) {
-        EXEC_NPU_CMD<EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos,
-            rope_sin, norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, query, key, value);
-    } else {
-        EXEC_NPU_CMD<PARTITIONED_ACLNN_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos, rope_sin,
-            norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, num_head_partitions, query, key, value);
-    }
+    EXEC_NPU_CMD<EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos,
+        rope_sin, norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, num_head_partitions, query, key,
+        value);
     return std::make_tuple(query, key, value);
 }

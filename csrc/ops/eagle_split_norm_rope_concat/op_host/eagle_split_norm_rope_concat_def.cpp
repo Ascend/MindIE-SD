@@ -51,7 +51,7 @@ class EagleSplitNormRopeConcat : public OpDef {
         this->Attr("eps").AttrType(OPTIONAL).Float(1e-5);
         this->Attr("output_bnsd").AttrType(OPTIONAL).Bool(true);
         this->Attr("norm_out_fp32").AttrType(OPTIONAL).Bool(false);
-        this->Attr("num_head_partitions").AttrType(OPTIONAL).Version(2).Int(1);
+        this->Attr("num_head_partitions").AttrType(OPTIONAL).Int(1);
         this->AICore().AddConfig("ascend910b");
         this->AICore().AddConfig("ascend910_93");
         // Older A2/A3 toolkits cannot load an OpDef that requests an unknown SoC.
