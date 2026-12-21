@@ -56,8 +56,8 @@ class PoolMapping:
 class ParallelPlan:
     config: ParallelConfig
     owned_head_ids: tuple[int, ...]
-    quant_blocks: int | None
-    pool_mapping: PoolMapping | None = None
+    quant_blocks: int
+    pool_mapping: PoolMapping
     boundary_blocks: tuple[int, ...] = ()
 
     @property
@@ -65,16 +65,12 @@ class ParallelPlan:
         return range(self.config.num_rounds)
 
 
-def derive_plan(config, *, quant_block_size=None, pool_mapping=None):
+def derive_plan(config, *, quant_block_size, pool_mapping):
     heads = get_owned_head_ids(config.ulysses_rank, config.ulysses_size, config.num_rounds)
-    blocks = None
-    if quant_block_size is not None:
-        blocks = (config.valid_seq_len + quant_block_size - 1) // quant_block_size
-    boundaries = ()
-    if quant_block_size is not None:
-        # Use the same global slots on every participant in the MAX reduction.
-        edges = range(config.local_seq_len, config.valid_seq_len, config.local_seq_len)
-        boundaries = tuple(sorted({i // quant_block_size for i in edges if i % quant_block_size}))
+    blocks = (config.valid_seq_len + quant_block_size - 1) // quant_block_size
+    # All ranks need the same slots for split groups in the MAX reduction.
+    edges = range(config.local_seq_len, config.valid_seq_len, config.local_seq_len)
+    boundaries = tuple(sorted({i // quant_block_size for i in edges if i % quant_block_size}))
     return ParallelPlan(config, heads, blocks, pool_mapping, boundaries)
 
 

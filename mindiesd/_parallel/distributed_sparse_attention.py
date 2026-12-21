@@ -15,7 +15,7 @@ from math import sqrt
 
 import torch
 
-from .config import build_parallel_config
+from .config import QUANTIZATION_FORMATS, build_parallel_config
 from .pipeline import build_chain
 from .state import ParallelState
 
@@ -29,9 +29,9 @@ def distributed_sparse_attention(
     head_groups=None,
     *,
     state,
+    precision,
     world=None,
     rank=None,
-    precision="mix",
     inner_precise=None,
     sparse_type="rf_v3",
     sparsity=0.8,
@@ -49,9 +49,13 @@ def distributed_sparse_attention(
     used_len counts valid tokens across all ranks, excluding padding. RF spans refer to
     this global sequence. A single span must end at used_len.
 
-    For precision="mix", pass ParallelState(group=group, bsa_backend="eagle",
-    quantized_comm=True). Each rank computes H/U heads using INT8 Q/K, E4M3 V and RF-v3
-    masks. Pure USP (CP size 1) runs EQBSA once per head.
+    Explicitly select precision="mix" or precision="mxfp8" on every call.
+    Both require ParallelState(group=group, bsa_backend="eagle",
+    quantized_comm=True). Mix uses INT8 Q/K and E4M3 V. MXFP8 applies the same Hadamard
+    rotation to Q and K before encoding them in groups of 32 features. V stays unrotated
+    and uses groups of 32 tokens in global RF order, even across rank boundaries.
+    MXFP8 uses E4M3 payloads and E8M0 scales. Pass unrotated BF16 inputs for both modes:
+    RF-v3 pooling always uses the original Q/K. Pure USP runs EQBSA once per local head.
 
     For USP x Ring, also set cp_group and ring_degree=R on the state. The U and CP groups
     must cover WORLD as described by ParallelState. Each CP segment has U*S physical rows,
@@ -62,13 +66,9 @@ def distributed_sparse_attention(
     Both paths return BF16 O with zero padding. Set return_stats=True for (O, stats)
     including communication counts, cache usage, execution plan, strategy and mask type.
     Ring adds metadata_gathers and ring_hops to the per-layer tally.
-
-    Set precision="placeholder" for a communication-only round trip. Each U group exchanges
-    unquantized BF16 Q/K/V and returns Q + 2*K + V + global_head_id through reverse A2A.
-    For precision="placeholder_mix", use quantized_comm=True and a single U group.
-    The same formula uses the rounded INT8 Q/K and E4M3 V payloads with unit scales.
-    Both diagnostics skip RF masking, attention and CP communication.
     """
+    if not isinstance(precision, str) or precision not in QUANTIZATION_FORMATS:
+        raise ValueError(f"precision must be one of {tuple(QUANTIZATION_FORMATS)}, got {precision!r}")
     if not isinstance(state, ParallelState):
         raise TypeError("state must be a ParallelState")
     if not 0 <= sparsity <= 1:

@@ -41,12 +41,12 @@ class TestDataContracts(unittest.TestCase):
 
     def test_misordered_cell_sums_rejected_before_pack(self):
         cfg = pkg.config.ParallelConfig(1, 0, 1, 3, 1, 128, 1, (), 3, "mix", "rf_v3", 128)
-        plan = pkg.geometry.derive_plan(cfg)
         rows = (pkg.topology.RowShard(0, 0, 3, 3),)
         mapping = pkg.geometry.PoolMapping(rows, ((0, 1),), ((1, 2),))
         swapped = pkg.consumer.BlockPoolSummary(torch.zeros(2, 1, 128), (1, 0), (2, 1), rows, "sum")
+        plan = pkg.geometry.derive_plan(cfg, quant_block_size=64, pool_mapping=mapping)
         consumer = pkg.consumer.RainFusionConsumer(
-            replace(plan, pool_mapping=mapping),
+            plan,
             mask_builder=Mock(),
             attention_backend=Mock(),
             pool_capacity=4,
@@ -61,7 +61,7 @@ class TestDataContracts(unittest.TestCase):
         rows = (pkg.topology.RowShard(0, 0, 3, 4),)
         mapping = pkg.geometry.PoolMapping(rows, ((0,),), ((3,),))
         cfg = pkg.config.ParallelConfig(1, 0, 1, 4, 1, 128, 1, (), 3, "mix", "rf_v3", 128)
-        plan = pkg.geometry.derive_plan(cfg, pool_mapping=mapping)
+        plan = pkg.geometry.derive_plan(cfg, quant_block_size=64, pool_mapping=mapping)
         consumer = pkg.consumer.RainFusionConsumer(
             plan,
             mask_builder=builder,
@@ -83,20 +83,10 @@ class TestDataContracts(unittest.TestCase):
         self.assertIs(consumer.build_mask(sentinel.q_pool, full, sparsity=0.2, scale=0.5), sentinel.mask)
         builder.assert_called_once_with(sentinel.q_pool, full, sentinel.protected, 0.2, scale=0.5)
 
-    def test_payload_only_preserves_dtype_and_order(self):
-        fields = pkg.packet.PacketFields
-        wire = pkg.packet.PlaceholderWire()
-        x = torch.arange(12, dtype=torch.int32).view(3, 4).T
-        sends = wire.pack_for_a2a(q=fields(x), k=fields(x + 1), v=fields(x + 2))
-        for i, field in enumerate(wire.unpack_after_a2a(tuple(sends))):
-            torch.testing.assert_close(field.payload, x + i)
-            self.assertTrue(field.payload.is_contiguous())
-            self.assertIsNone(field.scale)
-            self.assertIsNone(field.pool_sum)
-
-    def test_scale_max_is_per_block_not_concatenation(self):
+    def test_mix_scale_max_is_per_block_not_concatenation(self):
         cfg = pkg.config.ParallelConfig(2, 0, 1, 64, 1, 4, 1, (), 128, "mix", "rf_v3", 128)
-        restorer = pkg.distributed_quant.MixScaleRestorer(pkg.geometry.derive_plan(cfg))
+        plan = pkg.geometry.derive_plan(cfg, quant_block_size=64, pool_mapping=pkg.geometry.build_pool_mapping(cfg))
+        restorer = pkg.distributed_quant.MixQuantizer(plan)
         received = pkg.distributed_quant.QKVScales(
             q=torch.tensor([[2.0, 0.0], [3.0, 4.0]]), k=torch.tensor([[6.0, 1.0], [0.0, 9.0]])
         )
@@ -104,22 +94,22 @@ class TestDataContracts(unittest.TestCase):
         torch.testing.assert_close(scales.q, torch.tensor([3.0, 4.0]))
         torch.testing.assert_close(scales.k, torch.tensor([6.0, 9.0]))
 
-    def test_mixed_packet_bytes(self):
+    def test_mix_packet_bytes(self):
         # Independent byte oracle: 12 payload bytes, 516 scale bytes, 508 pad
         # bytes, then one live and two unused FP32 pool rows (4 channels each).
-        layout = pkg.packet.PacketLayout(3, 4, 129, 3)
+        layout = pkg.packet.PacketLayout(3, 4, 129, 3, pkg.config.QUANTIZATION_FORMATS["mix"])
         cfg = pkg.config.ParallelConfig(1, 0, 1, 3, 1, 4, 1, (), 3, "mix", "rf_v3", 128)
-        plan = pkg.geometry.derive_plan(cfg)
         row = pkg.topology.RowShard(0, 0, 3, 3)
         mapping = pkg.geometry.PoolMapping((row,), ((7,),), ((3,),))
+        plan = pkg.geometry.derive_plan(cfg, quant_block_size=64, pool_mapping=mapping)
         consumer = pkg.consumer.RainFusionConsumer(
-            replace(plan, pool_mapping=mapping),
+            plan,
             mask_builder=Mock(),
             attention_backend=Mock(),
             pool_capacity=layout.pool_capacity,
             device="cpu",
         )
-        wire = pkg.packet.MixWire(layout)
+        wire = pkg.packet.QuantizedWire(layout)
         payload = torch.arange(-6, 6, dtype=torch.int8).reshape(1, 3, 4)
         scales = torch.arange(129, dtype=torch.float32).view(1, -1) + 0.5
         values = torch.tensor([3.0, -6.0, 9.0, 12.0]).view(1, 1, 4)
@@ -149,7 +139,7 @@ class TestDataContracts(unittest.TestCase):
         self.assertEqual(bytes(packets.v.flatten().tolist()), bytes(raw_v.tolist()))
         q, k, v = wire.unpack_after_a2a((*reference, raw_v.view(1, 3, 4)))
         received = pkg.distributed_quant.QKVScales(q=q.scale, k=k.scale)
-        restored = pkg.distributed_quant.MixScaleRestorer(plan).restore_quant_scales(received, local, 0)
+        restored = pkg.distributed_quant.MixQuantizer(plan).restore_quant_scales(received, local, 0)
         pools = consumer.reconstruct_pool_means(q.pool_sum, k.pool_sum)
         data = (q.payload, k.payload, v.payload)
         for index, sign, scale in ((0, 1, restored.q), (1, -1, restored.k)):

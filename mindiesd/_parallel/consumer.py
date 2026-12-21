@@ -44,7 +44,7 @@ class BlockPoolSummary:
 
 
 class Consumer(Protocol):
-    mask_type: str | None
+    mask_type: str
 
     @staticmethod
     def validate_layout(config): ...
@@ -121,7 +121,6 @@ class RainFusionConsumer:
             pool_capacity=pool_capacity,
             device=device,
             mask_builder=_rf_mask,
-            local_pool=_local_pool,
             attention_backend=attention_backend,
             protected_mask=_protected_blocks(plan.config, device),
         )
@@ -149,7 +148,7 @@ class RainFusionConsumer:
         device,
         mask_builder,
         attention_backend,
-        local_pool=None,
+        local_pool=_local_pool,
         protected_mask=None,
     ):
         self.plan = plan
@@ -169,8 +168,6 @@ class RainFusionConsumer:
         return self._attention_backend(q, window, mask, scale=scale, inner_precise=inner_precise)
 
     def compute_local_pool_sums(self, q, k):
-        if self._local_pool is None:
-            raise NotImplementedError("RF local pooling is not registered")
         cfg = self.plan.config
         if len(self.mapping.rows) != cfg.ulysses_size:
             raise ValueError("RF source count differs from the U group")
@@ -207,47 +204,3 @@ class RainFusionConsumer:
         if pool is None or pool.form != "mean" or not pool.covers(self.plan.config.valid_seq_len):
             raise ValueError("RF mask requires the full K domain and normalized summary")
         return self._mask_builder(q_summary, pool, self._protected_mask, sparsity, scale=scale)
-
-
-class PlaceholderConsumer:
-    mask_type = None
-    validate_layout = staticmethod(RainFusionConsumer.validate_layout)
-
-    def compute_local_pool_sums(self, q, k):
-        return None, None
-
-    def reconstruct_pool_means(self, q_sum, k_sum):
-        return None, None
-
-    def build_mask(self, q_summary, full_k_summary, *, sparsity, scale):
-        return None
-
-    def attention(self, q, window, mask, *, scale, inner_precise):
-        # The head ID makes an incorrect U destination visible after the return A2A.
-        return q.payload.bfloat16() + 2 * window.k.payload.bfloat16() + window.v.payload.bfloat16() + window.head_id
-
-
-class PlaceholderMixConsumer(RainFusionConsumer):
-    """Keep pool reconstruction and K coverage checks, but skip mask and attention kernels."""
-
-    mask_type = None
-
-    def __init__(self, plan, *, pool_capacity, device):
-        super().__init__(
-            plan,
-            pool_capacity=pool_capacity,
-            device=device,
-            local_pool=self._sum_cells,
-            mask_builder=lambda q, k, protected, sparsity, scale: None,
-            attention_backend=PlaceholderConsumer().attention,
-        )
-
-    @staticmethod
-    def _sum_cells(tensor, plan):
-        rank = plan.config.ulysses_rank
-        mapping = plan.pool_mapping
-        row = mapping.rows[rank]
-        counts = mapping.counts[rank]
-        valid = tensor[0, : row.stop - row.start].float()
-        sums = torch.stack([cell.sum(0) for cell in valid.split(counts)]) if counts else valid
-        return BlockPoolSummary(sums, mapping.cell_ids[rank], counts, (row,), "sum")

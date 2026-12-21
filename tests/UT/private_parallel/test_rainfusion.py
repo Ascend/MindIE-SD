@@ -12,6 +12,7 @@
 import sys
 import unittest
 from dataclasses import replace
+from functools import partial
 from importlib import import_module
 from math import ceil, prod
 from types import SimpleNamespace
@@ -27,9 +28,11 @@ layers = import_module(f"{pkg.__name__}._layers")
 
 def make_consumer(cfg):
     mapping = pkg.geometry.build_pool_mapping(cfg)
-    plan = pkg.geometry.derive_plan(cfg, pool_mapping=mapping)
+    fmt = pkg.config.QUANTIZATION_FORMATS[cfg.precision]
+    plan = pkg.geometry.derive_plan(cfg, quant_block_size=fmt.token_group_size, pool_mapping=mapping)
+    backend = partial(layers.eqbsa, fmt=fmt)
     return pkg.consumer.RainFusionConsumer.for_attention(
-        plan, pool_capacity=max(map(len, mapping.cell_ids)), device="cpu", attention_backend=layers.eqbsa
+        plan, pool_capacity=max(map(len, mapping.cell_ids)), device="cpu", attention_backend=backend
     )
 
 
@@ -105,7 +108,20 @@ class TestRainFusion(unittest.TestCase):
         torch.testing.assert_close(actual, expected[:, :, 4:, :])
         self.assertEqual(actual[0, 0, 0].nonzero().flatten().tolist(), [0, 2, 3])
 
-    def test_eqbsa_forwards_mixed_inputs_and_requests_lse(self):
+    def test_eqbsa_mxfp8_preserves_native_inputs(self):
+        cfg = pkg.config.ParallelConfig(1, 0, 1, 128, 1, 128, 1, ((0, (1, 8, 16)),), 128, "mxfp8", "rf_v3", 128)
+        payload = torch.ones(1, 1, 128, 128).to(torch.float8_e4m3fn)
+        operand = pkg.cp_strategy.AttentionTensor(payload, torch.ones(1, 1, 128, 2, 2, dtype=torch.uint8))
+        with patch.object(torch.ops.mindiesd, "eagle_quant_block_sparse_attention", create=True) as op:
+            make_consumer(cfg).attention(operand, (operand, operand), sentinel.mask, scale=0.125, inner_precise=4)
+        args = op.call_args.kwargs
+        for name in ("query", "key", "value"):
+            self.assertIs(args[name], payload)
+            self.assertIs(args[name + "_scale"], operand.scale)
+            self.assertNotIn(name + "_dtype", args)
+        self.assertEqual(args["softmax_lse_flag"], 1)
+
+    def test_eqbsa_mix_forwards_inputs_and_requests_lse(self):
         cfg = pkg.config.ParallelConfig(1, 0, 1, 256, 1, 128, 1, ((0, (2, 8, 16)),), 256, "mix", "rf_v3", 128)
         consumer = make_consumer(cfg)
         tensor = pkg.cp_strategy.AttentionTensor

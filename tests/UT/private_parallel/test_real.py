@@ -9,6 +9,7 @@
 # See the Mulan PSL v2 for more details.
 """Exercise pure USP on one CPU rank and both USP and Ring with four or eight Gloo ranks."""
 
+import functools
 import math
 import os
 import unittest
@@ -19,23 +20,11 @@ from unittest.mock import Mock, patch, sentinel
 import torch
 import torch.distributed as dist
 
-pkg = import_module("._support" if __package__ else "_support", __package__).pkg
+support = import_module("._support" if __package__ else "_support", __package__)
+pkg, eqbsa_reference = support.pkg, support.eqbsa_reference
 
 
-def eqbsa_reference(q, kv, mask, *, scale, inner_precise):
-    k, v = kv
-
-    def decode(op):
-        return op.payload.float() * op.scale.flatten().repeat_interleave(64)[: op.payload.size(2), None]
-
-    scores = decode(q) @ decode(k).transpose(-1, -2) * scale
-    selected = mask.repeat_interleave(128, -2).repeat_interleave(128, -1)
-    scores.masked_fill_(~selected[..., : scores.size(-2), : scores.size(-1)].bool(), -torch.inf)
-    v = v.payload.float() * v.scale
-    return (scores.softmax(-1).nan_to_num() @ v).bfloat16(), scores.logsumexp(-1, keepdim=True)
-
-
-class TestMixAdmission(unittest.TestCase):
+class TestQuantizedAdmission(unittest.TestCase):
     def check_rejection(self, message, error=NotImplementedError, **options):
         state = pkg.ParallelState(group=sentinel.ulysses, **options)
         x = torch.zeros(1, 64, 1, 128, dtype=torch.bfloat16)
@@ -46,19 +35,21 @@ class TestMixAdmission(unittest.TestCase):
             patch.object(dist, "all_reduce") as reduce,
             patch.object(dist, "all_to_all_single") as exchange,
         ):
-            with self.assertRaisesRegex(error, message):
-                pkg.distributed_sparse_attention(x, x, x, spans, state=state, used_len=64, pre_rearranged=True)
+            options = dict(state=state, used_len=64, pre_rearranged=True)
+            for precision in ("mix", "mxfp8"):
+                with self.subTest(precision=precision), self.assertRaisesRegex(error, message):
+                    pkg.distributed_sparse_attention(x, x, x, spans, precision=precision, **options)
             reduce.assert_not_called()
             exchange.assert_not_called()
         self.assertEqual(state.stats()["cached_chains"], 0)
 
-    def test_mix_requires_quantized_communication(self):
-        self.check_rejection("No strategy", bsa_backend="eagle", quantized_comm=False)
+    def test_quantization_requires_quantized_communication(self):
+        self.check_rejection("quantized_comm", bsa_backend="eagle", quantized_comm=False)
 
-    def test_mix_requires_eagle_backend(self):
-        self.check_rejection("No strategy", quantized_comm=True)
+    def test_quantization_requires_eagle_backend(self):
+        self.check_rejection("bsa_backend", quantized_comm=True)
 
-    def test_mix_does_not_use_pure_usp_for_multiple_cp_ranks(self):
+    def test_unregistered_gather_cannot_fall_back_to_usp(self):
         self.check_rejection("KV AllGather", bsa_backend="eagle", quantized_comm=True, cp_group=sentinel.cp)
 
     def test_ring_degree_must_match_cp_group(self):
@@ -113,7 +104,8 @@ class TestRingMetadata(unittest.TestCase):
         k = tensor(torch.full_like(q.payload, 2), torch.tensor([1.0, 1.0, 2.0]))
         v = tensor(torch.full((128, 1), 4.0).to(torch.float8_e4m3fn), torch.ones(1))
         summary = pkg.consumer.BlockPoolSummary(torch.tensor([[4.0]]), (1,), (1,), (ring.windows[1],), "mean")
-        head = pkg.cp_strategy.HeadInputs("mix", 0, 0, q, k, v, None, summary)
+        q_summary = pkg.consumer.BlockPoolSummary(torch.ones(1, 1), (1,), (1,), (ring.windows[1],), "mean")
+        head = pkg.cp_strategy.HeadInputs(q, k, v, q_summary, summary)
         ctx = ring.prepare_head_context(head, transport)
         self.assertEqual(ctx.full_k_summary.counts, (128, 1))
         torch.testing.assert_close(ctx.full_k_summary.values, torch.tensor([[1.0], [4.0]]))
@@ -121,14 +113,15 @@ class TestRingMetadata(unittest.TestCase):
         # The local logit is 4, each of the 128 remote logits is 1.
         weights = torch.tensor([1.0] * 128 + [4.0]).softmax(0)
         expected = weights[:-1].sum() + 4 * weights[-1]
+        consumer = SimpleNamespace(attention=functools.partial(eqbsa_reference, fmt=quantizer.fmt))
         for remote_visible, result in ((True, expected), (False, torch.tensor(4.0))):
             mask = torch.tensor([[remote_visible, True]])
             output = torch.full((1, 128, 1), torch.nan)
-            ring.compute_head(ctx, mask, SimpleNamespace(attention=eqbsa_reference), output, scale=1.0, inner_precise=0)
+            ring.compute_head(ctx, mask, consumer, output, scale=1.0, inner_precise=0)
             torch.testing.assert_close(output[0, 0, 0], result)
             self.assertTrue(output[0, 1:].eq(0).all())
 
-    def test_partial_last_window(self):
+    def test_mix_partial_last_window(self):
         # Each owner has room for two RF cells and four 64-row scales.
         means = torch.arange(3 * 128).reshape(3, 128).bfloat16()
         scales = torch.arange(1, 6, dtype=torch.float32)
@@ -167,6 +160,10 @@ class TestAttention(unittest.TestCase):
         rows = 704 // size
         for x in (q, k, v):
             x[:, used:] = 100
+        # Force a shared V group at the first shard boundary to use the next rank's peak.
+        if size > 1:
+            v[:, rows - rows % 32 : rows, :, 0] = 1
+            v[:, rows, :, 0] = 256
         spans = [{"start": 1, "latent_shape": [10, 8, 8]}]
         local = [x[:, rank * rows : (rank + 1) * rows] for x in (q, k, v)]
         state = pkg.ParallelState(group=dist.group.WORLD, bsa_backend="eagle", quantized_comm=True)
@@ -195,13 +192,14 @@ class TestAttention(unittest.TestCase):
         self.assertEqual(op.call_count, 2 * rounds)
         for index, invocation in enumerate(op.call_args_list):
             head = rank * rounds + index % rounds
-            self.check_backend_inputs(invocation.args, q, k, v, used, head)
+            self.check_mix_backend_inputs(invocation.args, q, k, v, used, head)
         self.assertEqual(out.shape, local[0].shape)
         self.assertEqual(out.dtype, torch.bfloat16)
         self.assertTrue(torch.equal(out, again))
-        self.check_reference(q, k, v, used, rows, rank, out)
+        mask = self.check_mix_reference(q, k, v, used, rows, rank, out)
+        self.check_mxfp8(state, (q, k, v), local, spans, used, mask)
 
-    def check_backend_inputs(self, args, q, k, v, used, head):
+    def check_mix_backend_inputs(self, args, q, k, v, used, head):
         # Recompute steps from the full valid head, including blocks split across ranks.
         query, (key, value), _ = args
         for tensor, source in ((query, q), (key, k)):
@@ -285,7 +283,7 @@ class TestAttention(unittest.TestCase):
         self.assertEqual(out.dtype, torch.bfloat16)
         self.assertEqual(out.shape, local[0].shape)
         self.assertTrue(torch.equal(out, again))
-        mask = self.check_reference(q, k, v, used, rows, rank, out)
+        mask = self.check_mix_reference(q, k, v, used, rows, rank, out)
         # Check the first pass. Each head visits local KV first, then remote KV with Q fixed.
         for index, invocation in enumerate(op.call_args_list[: 2 * rounds]):
             head = u_rank * rounds + index // 2
@@ -297,13 +295,42 @@ class TestAttention(unittest.TestCase):
             expected = mask[head, phase * 3 : phase * 3 + 3, owner * 3 : owner * 3 + 3]
             torch.testing.assert_close(part_mask, expected[None, None].to(torch.int8))
 
-    def check_reference(self, q, k, v, used, rows, rank, out):
+        self.check_mxfp8(state, (q, k, v), local, spans, used, mask)
+
+    def check_mxfp8(self, state, inputs, local, spans, used, mask):
+        # Both formats must select blocks from the original BF16 Q/K.
+        rows = local[0].size(1)
+        with support.cpu_mxfp8() as rotation, patch.object(pkg._layers, "eqbsa", side_effect=eqbsa_reference) as op:
+            options = dict(state=state, precision="mxfp8", used_len=used, pre_rearranged=True)
+            out = pkg.distributed_sparse_attention(*local, spans, **options)
+        self.assertEqual(state.stats()["cached_chains"], 2)
+        if state.ring_degree == 1 and dist.get_world_size() > 1:
+            value = op.call_args_list[0].args[1][1]
+            self.assertEqual(value.scale[0, 0, rows // 64, 0, rows // 32 % 2].item(), 127)
+            self.assertEqual(value.payload[0, 0, rows - 1, 0].float().item(), 1)
+        self.assertEqual(op.call_count, inputs[0].size(2) // dist.get_world_size(state.group) * state.ring_degree)
+        torch.testing.assert_close(rotation.float() @ rotation.float().T, torch.eye(128), atol=3e-4, rtol=0)
+
+        # Independent unsharded rounding across entire 32-element groups, including split V groups.
+        def round_mx(tensor, axis):
+            x = tensor[0, :used].transpose(0, 1)
+            data = (x @ rotation if axis == -1 else x).movedim(axis, -1).float()
+            blocks = torch.nn.functional.pad(data, (0, -data.size(-1) % 32)).unflatten(-1, (-1, 32))
+            step = (blocks.abs().amax(-1, keepdim=True).log2().floor() - 8).clamp_min(-127).exp2()
+            rounded = (blocks / step).clamp(-448, 448).to(torch.float8_e4m3fn).float() * step
+            return rounded.flatten(-2)[..., : data.size(-1)].movedim(-1, axis)
+
+        q, k, v = inputs
+        scores = round_mx(q, -1) @ round_mx(k, -1).transpose(-1, -2) * (128**-0.5)
+        self.check_output(scores, round_mx(v, 1), mask, out, rows, dist.get_rank())
+
+    def check_mix_reference(self, q, k, v, used, rows, rank, out):
         # Independent reference on unsharded inputs, protecting the first frame and dense tail.
         def blocks(x, n):
             return x[0, :used].float().split(n)
 
         def quant(x):
-            return torch.cat([self.quant_block(b) for b in blocks(x, 64)]).transpose(0, 1)
+            return torch.cat([self.quantize_mix_block(b) for b in blocks(x, 64)]).transpose(0, 1)
 
         qp, kp = (torch.stack([b.mean(0) for b in blocks(t, 128)]).bfloat16().transpose(0, 1) for t in (q, k))
         prob = ((qp @ kp.transpose(-1, -2)) * (128**-0.5)).softmax(-1)
@@ -311,19 +338,23 @@ class TestAttention(unittest.TestCase):
         mask[:, [0, -1], :] = True
         mask[:, :, [0, -1]] = True
         scores = quant(q) @ quant(k).transpose(-1, -2) * (128**-0.5)
-        scores.masked_fill_(~mask.repeat_interleave(128, 1).repeat_interleave(128, 2)[:, :used, :used], -torch.inf)
         vt = v[0, :used].float()
         divisor = vt.abs().amax(0) / 448
         decoded = (vt / divisor).clamp(-448, 448).to(torch.float8_e4m3fn).float() * divisor
-        ref = (scores.softmax(-1) @ decoded.transpose(0, 1)).transpose(0, 1)
+        self.check_output(scores, decoded.transpose(0, 1), mask, out, rows, rank)
+        return mask
+
+    def check_output(self, scores, decoded, mask, out, rows, rank):
+        used = scores.size(-1)
+        scores.masked_fill_(~mask.repeat_interleave(128, 1).repeat_interleave(128, 2)[:, :used, :used], -torch.inf)
+        ref = (scores.softmax(-1) @ decoded).transpose(0, 1)
         expected = ref[rank * rows : (rank + 1) * rows]
         valid = len(expected)
         self.assertTrue(out[:, valid:].eq(0).all())
         torch.testing.assert_close(out[0, :valid].float(), expected, atol=0.006, rtol=0.01)
-        return mask
 
     @staticmethod
-    def quant_block(block):
+    def quantize_mix_block(block):
         step = block.abs().amax((0, 2))[:, None] * (1 / 127)
         return (block / step).round() * step
 

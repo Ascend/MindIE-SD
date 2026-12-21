@@ -26,22 +26,19 @@ from .topology import get_cp_window
 class HeadInputs:
     """Single global head after unpacking, scale reconstruction and U-group pooling."""
 
-    format: str
-    round_id: int
-    head_id: int
     q: AttentionTensor
     k: AttentionTensor
     v: AttentionTensor
-    q_summary: BlockPoolSummary | None
-    k_summary: BlockPoolSummary | None
+    q_summary: BlockPoolSummary
+    k_summary: BlockPoolSummary
 
 
 @dataclass
 class HeadExecutionContext:
     """Summaries for mask selection and strategy-private attention data."""
 
-    q_summary: BlockPoolSummary | None
-    full_k_summary: BlockPoolSummary | None
+    q_summary: BlockPoolSummary
+    full_k_summary: BlockPoolSummary
     window_data: Any
 
 
@@ -54,21 +51,6 @@ class CPStrategy(Protocol):
     def prepare_head_context(self, head: HeadInputs, transport) -> HeadExecutionContext: ...
 
     def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise): ...
-
-
-class PlaceholderStrategy:
-    hops_per_head = 0
-    expected_max_reductions = 0
-
-    def align_quant_stats(self, stats, transport):
-        return stats
-
-    def prepare_head_context(self, head, transport):
-        return HeadExecutionContext(head.q_summary, head.k_summary, head)
-
-    def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise):
-        head = ctx.window_data
-        head_output_buffer.copy_(consumer.attention(head.q, head, mask, scale=scale, inner_precise=inner_precise))
 
 
 def _write_head_output(buffer, result, valid_rows):
@@ -169,6 +151,7 @@ class RingStrategy:
     def compute_head(self, ctx, mask, consumer, head_output_buffer, *, scale, inner_precise):
         data = ctx.window_data
         head = data.head
+        # Both formats rotate raw bytes. prepare_kv_inputs restores K/V dtypes for EQBSA.
         packet = torch.stack([t.payload.view(torch.uint8) for t in (head.k, head.v)])
         local = self.windows[self.phase]
         query = self.quantizer.prepare_query_input(head.q, local)

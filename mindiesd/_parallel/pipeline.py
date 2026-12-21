@@ -10,22 +10,26 @@
 """Assemble a cached chain and schedule forward, compute and reverse work per round."""
 
 from dataclasses import dataclass
+from functools import partial
 
 from . import _layers
 from .comm import CommunicationCounts, Transport
-from .consumer import Consumer, RainFusionConsumer, PlaceholderConsumer, PlaceholderMixConsumer
-from .cp_strategy import RingStrategy, NoCPStrategy, CPStrategy, HeadInputs, PlaceholderStrategy
+from .consumer import Consumer, RainFusionConsumer
+from .cp_strategy import CPStrategy, HeadInputs, NoCPStrategy, RingStrategy
 from .distributed_quant import (
     DistributedQuantizer,
     AttentionTensor,
     MixQuantizer,
-    PlaceholderMixQuantizer,
-    PlaceholderQuantizer,
+    Mxfp8Quantizer,
     QKVScales,
 )
 from .geometry import build_pool_mapping, derive_plan
-from .packet import MixWire, PacketFields, PacketWire, PlaceholderWire, derive_packet_layout
+from .packet import PacketFields, PacketWire, QuantizedWire, derive_packet_layout
 from .topology import validate_ring_topology, get_heads_for_round, restore_output_heads, select_heads_by_destination
+
+
+# DSA validates the registered format before binding groups. Both strategies use the same quantizers.
+_QUANTIZERS = {cls.precision: cls for cls in (MixQuantizer, Mxfp8Quantizer)}
 
 
 @dataclass(frozen=True)
@@ -40,60 +44,41 @@ def select_pipeline_components(config, state):
     """Choose classes before deriving geometry; do not construct a chain on rejection."""
     if config.sparse_type != "rf_v3":
         raise NotImplementedError(f"unsupported consumer: {config.sparse_type}")
-    if config.precision == "mix" and state.quantized_comm and state.bsa_backend == "eagle":
-        if state.ring_degree > 1:
-            validate_ring_topology(config, state.group, state.cp_group)
-            return MixQuantizer, MixWire, RingStrategy, RainFusionConsumer
-        if config.cp_size != 1:
-            raise NotImplementedError("KV AllGather is not registered")
-        return MixQuantizer, MixWire, NoCPStrategy, RainFusionConsumer
-    if config.precision == "placeholder":
-        if state.quantized_comm:
-            raise ValueError("placeholder mode exchanges BF16; set quantized_comm=False")
-        return PlaceholderQuantizer, PlaceholderWire, PlaceholderStrategy, PlaceholderConsumer
-    if config.precision == "placeholder_mix":
-        if not state.quantized_comm:
-            raise ValueError("placeholder_mix requires quantized_comm=True")
-        if config.cp_size != 1:
-            raise NotImplementedError("placeholder_mix does not exchange CP summaries")
-        return PlaceholderMixQuantizer, MixWire, PlaceholderStrategy, PlaceholderMixConsumer
-    raise NotImplementedError(
-        f"No strategy/quantizer/consumer is registered for {config.precision}, "
-        f"U={config.ulysses_size}, CP={config.cp_size}, backend={state.bsa_backend!r}"
-    )
+    if not state.quantized_comm or state.bsa_backend != "eagle":
+        raise NotImplementedError(f"{config.precision} requires quantized_comm=True and bsa_backend='eagle'")
+    quantizer = _QUANTIZERS[config.precision]
+    if state.ring_degree > 1:
+        validate_ring_topology(config, state.group, state.cp_group)
+        return quantizer, QuantizedWire, RingStrategy, RainFusionConsumer
+    if config.cp_size != 1:
+        raise NotImplementedError("KV AllGather is not registered")
+    return quantizer, QuantizedWire, NoCPStrategy, RainFusionConsumer
 
 
 def build_chain(config, state, *, device):
     quantizer_cls, wire_cls, strategy_cls, consumer_cls = select_pipeline_components(config, state)
-    # The communication-only path also uses the caller's RF-ordered input layout.
     consumer_cls.validate_layout(config)
     transport = Transport(state.group)
-    if config.precision != "placeholder":
-        mapping = build_pool_mapping(config)
-        plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size, pool_mapping=mapping)
-        layout = derive_packet_layout(
-            local_seq_len=config.local_seq_len,
-            dim=config.dim,
-            num_scale_values=plan.quant_blocks,
-            max_live_cells=max(map(len, mapping.cell_ids)),
-        )
-        quantizer = quantizer_cls(plan)
-        if config.precision == "placeholder_mix":
-            strategy = strategy_cls()
-            consumer = consumer_cls(plan, pool_capacity=layout.pool_capacity, device=device)
-        else:
-            strategy = (
-                strategy_cls(plan, quantizer, state, transport)
-                if strategy_cls is RingStrategy
-                else strategy_cls(plan, quantizer)
-            )
-            consumer = consumer_cls.for_attention(
-                plan, pool_capacity=layout.pool_capacity, device=device, attention_backend=_layers.eqbsa
-            )
-        components = PipelineComponents(quantizer, wire_cls(layout), strategy, consumer)
-    else:
-        plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size)
-        components = PipelineComponents(quantizer_cls(), wire_cls(), strategy_cls(), consumer_cls())
+    mapping = build_pool_mapping(config)
+    fmt = quantizer_cls.fmt
+    plan = derive_plan(config, quant_block_size=fmt.token_group_size, pool_mapping=mapping)
+    layout = derive_packet_layout(
+        local_seq_len=config.local_seq_len,
+        dim=config.dim,
+        num_token_groups=plan.quant_blocks,
+        max_live_cells=max(map(len, mapping.cell_ids)),
+        fmt=fmt,
+    )
+    quantizer = quantizer_cls(plan)
+    strategy = (
+        strategy_cls(plan, quantizer, state, transport)
+        if strategy_cls is RingStrategy
+        else strategy_cls(plan, quantizer)
+    )
+    consumer = consumer_cls.for_attention(
+        plan, pool_capacity=layout.pool_capacity, device=device, attention_backend=partial(_layers.eqbsa, fmt=fmt)
+    )
+    components = PipelineComponents(quantizer, wire_cls(layout), strategy, consumer)
     return Chain(plan, components, transport)
 
 
@@ -160,9 +145,6 @@ class Chain:
         scales = components.quantizer.restore_quant_scales(received_scales, quantized.retained_scales, head_id)
         q_summary, k_summary = components.consumer.reconstruct_pool_means(q.pool_sum, k.pool_sum)
         return HeadInputs(
-            format=quantized.format,
-            round_id=round_id,
-            head_id=head_id,
             q=AttentionTensor(q.payload, scales.q),
             k=AttentionTensor(k.payload, scales.k),
             v=AttentionTensor(v.payload, scales.v),
@@ -176,7 +158,7 @@ class Chain:
         local = components.quantizer.prepare_local_quantization(q, k, v)
         aligned_quant_stats = components.strategy.align_quant_stats(local.stats, self.transport)
         quantized = components.quantizer.finalize_quantization(local, aligned_quant_stats)
-        if quantized.format != self.plan.config.precision:
+        if quantized.precision != self.plan.config.precision:
             raise ValueError("quantizer format differs from the requested format")
         pool_sums = components.consumer.compute_local_pool_sums(q, k)
 

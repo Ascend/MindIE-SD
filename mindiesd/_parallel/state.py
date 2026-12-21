@@ -19,13 +19,14 @@ from .topology import get_group_size_and_rank
 class ParallelState:
     """Reuse chains on the same device and caller-owned process groups.
 
-    For Mix, pass bsa_backend="eagle", quantized_comm=True and a Ulysses group of size U.
+    For Mix and MXFP8, pass bsa_backend="eagle", quantized_comm=True and a Ulysses group
+    of size U. Set precision on the DSA call. Each precision uses a separate cached chain.
     Pure USP uses ring_degree=1 with cp_group unset. For Ring, pass a CP group of size
     R=ring_degree > 1. WORLD must contain exactly U*R ranks for the sequence-wide MAX.
     Rank p*U+i belongs to U group [p*U, ..., (p+1)*U-1] and CP group [i, i+U, ..., i+(R-1)*U].
     For U4R2, rank 0 uses [0,1,2,3] and [0,4]. Reuse this state across layers.
-    The diagnostic paths also exchange data only within group. Scheduling and layout
-    options distinguish cache entries but do not enable additional execution paths.
+    Scheduling and layout options distinguish cache entries but do not enable
+    additional execution paths.
     """
 
     def __init__(

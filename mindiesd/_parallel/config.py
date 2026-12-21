@@ -10,6 +10,35 @@
 """Static inputs for one cached chain. Algorithm rules live with their owners."""
 
 from dataclasses import dataclass
+from types import MappingProxyType
+
+import torch
+
+
+@dataclass(frozen=True)
+class QuantizationFormat:
+    """Storage dtypes and the group size used to locate split groups across ranks."""
+
+    qk_payload_dtype: torch.dtype
+    qk_scale_dtype: torch.dtype
+    v_payload_dtype: torch.dtype
+    v_scale_dtype: torch.dtype
+    token_group_size: int
+
+
+# Pool original BF16 Q/K. Mix groups Q/K by token and V per channel. MXFP8 groups
+# rotated Q/K by feature and V by token. token_group_size applies to the token axis only.
+# A2A sends Q/K payload | scale | FP32 sum and V payload only. Ring forwards KV as bytes.
+# EQBSA uses INT8 views with dtype tags for Mix, native E4M3 + E8M0 bytes for MXFP8.
+# Both return BF16 O and FP32 LSE. Reverse A2A carries BF16 O.
+MXFP8_FEATURE_GROUP_SIZE = 32
+QUANTIZATION_FORMATS = MappingProxyType(
+    {
+        #                      Q/K payload   Q/K scale      V payload            V scale        token group
+        "mix": QuantizationFormat(torch.int8, torch.float32, torch.float8_e4m3fn, torch.float32, 64),
+        "mxfp8": QuantizationFormat(torch.float8_e4m3fn, torch.uint8, torch.float8_e4m3fn, torch.uint8, 32),
+    }
+)
 
 
 @dataclass(frozen=True)
