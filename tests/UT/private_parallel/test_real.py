@@ -7,11 +7,13 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-"""Exercise pure USP on one CPU rank or with torchrun on four or eight Gloo ranks."""
+"""Exercise pure USP on one CPU rank and both USP and Ring with four or eight Gloo ranks."""
 
+import math
 import os
 import unittest
 from importlib import import_module
+from types import SimpleNamespace
 from unittest.mock import patch, sentinel
 
 import torch
@@ -34,7 +36,7 @@ def eqbsa_reference(q, kv, mask, *, scale, inner_precise):
 
 
 class TestMixAdmission(unittest.TestCase):
-    def check_rejection(self, message, **options):
+    def check_rejection(self, message, error=NotImplementedError, **options):
         state = pkg.ParallelState(group=sentinel.ulysses, **options)
         x = torch.zeros(1, 64, 1, 128, dtype=torch.bfloat16)
         spans = [{"start": 0, "latent_shape": [1, 8, 8]}]
@@ -44,7 +46,7 @@ class TestMixAdmission(unittest.TestCase):
             patch.object(dist, "all_reduce") as reduce,
             patch.object(dist, "all_to_all_single") as exchange,
         ):
-            with self.assertRaisesRegex(NotImplementedError, message):
+            with self.assertRaisesRegex(error, message):
                 pkg.distributed_sparse_attention(x, x, x, spans, state=state, used_len=64, pre_rearranged=True)
             reduce.assert_not_called()
             exchange.assert_not_called()
@@ -57,18 +59,64 @@ class TestMixAdmission(unittest.TestCase):
         self.check_rejection("No strategy", quantized_comm=True)
 
     def test_mix_does_not_use_pure_usp_for_multiple_cp_ranks(self):
-        self.check_rejection("CP requires", bsa_backend="eagle", quantized_comm=True, cp_group=sentinel.cp)
+        self.check_rejection("KV AllGather", bsa_backend="eagle", quantized_comm=True, cp_group=sentinel.cp)
+
+    def test_ring_degree_must_match_cp_group(self):
+        self.check_rejection("positive integer", ValueError, ring_degree=0)
+        self.check_rejection("CP group size", ValueError, ring_degree=2)
+        self.check_rejection("CP group size", ValueError, ring_degree=3, cp_group=sentinel.cp)
+
+    def test_invalid_ring_layout(self):
+        # Rank 0 of U2R2 should see U=[0,1], CP=[0,2] and two nonempty CP windows.
+        for rows, used, world, u, cp, reason in (
+            (65, 250, 4, [0, 1], [0, 2], "128-row"),
+            (64, 128, 4, [0, 1], [0, 2], "nonempty"),
+            (64, 250, 8, [0, 1], [0, 2], "WORLD"),
+            (64, 250, 4, [0, 2], [0, 1], "phase-major"),
+            (64, 250, 4, [0, 1], [0, 1], "orthogonal"),
+        ):
+            cfg = SimpleNamespace(
+                ulysses_size=2, ulysses_rank=0, cp_size=2, cp_rank=0, local_seq_len=rows, valid_seq_len=used
+            )
+            with (
+                self.subTest(reason=reason),
+                patch.object(dist, "get_world_size", return_value=world),
+                patch.object(dist, "get_process_group_ranks", side_effect={sentinel.ulysses: u, sentinel.cp: cp}.get),
+                self.assertRaisesRegex(ValueError, reason),
+            ):
+                pkg.topology.validate_ring_topology(cfg, sentinel.ulysses, sentinel.cp)
 
 
+class TestRingMetadata(unittest.TestCase):
+    def test_partial_last_window(self):
+        # Each owner has room for two RF cells and four 64-row scales.
+        means = torch.arange(3 * 128).reshape(3, 128).bfloat16()
+        scales = torch.arange(1, 6, dtype=torch.float32)
+        packets = []
+        for owner, start, stop in ((0, 0, 256), (1, 256, 257)):
+            window = pkg.topology.RowShard(owner, start, stop, start + 256)
+            steps = pkg.distributed_quant.MixQuantizer.select_key_scales_for_exchange(scales, window)
+            packet = pkg.packet.pack_key_metadata(means[2 * owner : 2 * owner + 2], steps, 2)
+            self.assertEqual(packet.numel(), (2 * 128 + 4) * 4)
+            packets.append(packet)
+        self.assertTrue(packets[1][128 * 4 : 256 * 4].eq(0).all())
+        pool, by_owner = pkg.packet.unpack_key_metadata(torch.stack(packets), means, scales[:4], 2, 3)
+        torch.testing.assert_close(pool, means)
+        torch.testing.assert_close(by_owner, torch.tensor([[1.0, 2.0, 3.0, 4.0], [5.0, 0.0, 0.0, 0.0]]))
+
+
+@unittest.skipUnless(int(os.environ.get("WORLD_SIZE", 1)) in (1, 4, 8), "requires one, four or eight workers")
 class TestAttention(unittest.TestCase):
-    @unittest.skipUnless(int(os.environ.get("WORLD_SIZE", 1)) in (1, 4, 8), "requires one, four or eight workers")
-    def test_real_collectives(self):
+    @classmethod
+    def setUpClass(cls):
         if int(os.environ.get("WORLD_SIZE", 1)) == 1:
             store = dist.TCPStore("127.0.0.1", 0, 1, True, use_libuv=False)
             dist.init_process_group("gloo", store=store, rank=0, world_size=1)
         else:
             dist.init_process_group("gloo")
-        self.addCleanup(dist.destroy_process_group)
+        cls.addClassCleanup(dist.destroy_process_group)
+
+    def test_real_collectives(self):
         size, rank = dist.get_world_size(), dist.get_rank()
 
         rng = torch.Generator().manual_seed(2026)
@@ -127,6 +175,88 @@ class TestAttention(unittest.TestCase):
         steps = v[0, :used, head].float().abs().amax(0) / 448
         torch.testing.assert_close(value.scale, steps.view(1, 1, -1))
 
+    def test_merge_partial_weights(self):
+        merge_partial = pkg.cp_strategy.merge_partial
+
+        # Equal logits within each segment. Segment lengths 1, 3, 4 determine their weights.
+        partial = torch.ones(1, 1, 1, 128, dtype=torch.bfloat16)
+        norm = torch.zeros(1, 1, 1, 1)
+        out, lse = merge_partial(partial, norm, 5 * partial, norm + math.log(3))
+        self.assertEqual(out.dtype, torch.float32)
+        torch.testing.assert_close(out, 4 * partial.float())
+        out, lse = merge_partial(out, lse, 8 * partial, norm + math.log(4))
+        torch.testing.assert_close(out, 6 * partial.float())
+        torch.testing.assert_close(lse, norm + math.log(8))
+
+    def test_empty_merge(self):
+        merge_partial = pkg.cp_strategy.merge_partial
+
+        value = torch.ones(1, 1, 2, 128)
+        empty = torch.full_like(value, torch.nan)
+        norm = torch.tensor([[[[0.0], [-torch.inf]]]])
+        result, lse = merge_partial(value, norm, empty, torch.full_like(norm, -torch.inf))
+        self.assertTrue(torch.equal(lse, norm))
+        self.assertTrue(result[0, 0, 0].eq(1).all())
+        self.assertTrue(result[0, 0, 1].eq(0).all())
+        other, other_lse = merge_partial(empty, torch.full_like(norm, -torch.inf), value, norm)
+        torch.testing.assert_close(other, result)
+        torch.testing.assert_close(other_lse, lse)
+
+    def test_large_lse_gap(self):
+        lse = torch.tensor([10000.0, -10000.0]).view(1, 1, 2, 1)
+        out, norm = pkg.cp_strategy.merge_partial(torch.ones_like(lse), lse, torch.zeros_like(lse), -lse)
+        torch.testing.assert_close(out, (lse > 0).float())
+        torch.testing.assert_close(norm, lse.abs())
+
+    @unittest.skipUnless(int(os.environ.get("WORLD_SIZE", 1)) in (4, 8), "requires four or eight workers")
+    def test_ring(self):
+        size, rank = dist.get_world_size(), dist.get_rank()
+        u = size // 2
+        phase, u_rank = divmod(rank, u)
+        # All ranks create the same groups in the same order before selecting their own.
+        u_groups = [dist.new_group(list(range(p * u, (p + 1) * u))) for p in range(2)]
+        cp_groups = [dist.new_group([i, i + u]) for i in range(u)]
+        ug, cp = u_groups[phase], cp_groups[u_rank]
+        state = pkg.ParallelState(group=ug, cp_group=cp, ring_degree=2, bsa_backend="eagle", quantized_comm=True)
+        rows = 384 // u
+        used = 721
+        rng = torch.Generator().manual_seed(2026)
+        q, k, v = (torch.randn(1, 768, 8, 128, generator=rng).bfloat16() for _ in range(3))
+        # Distinct peaks identify each CP segment after decoding.
+        markers = (8, -16)
+        for x in (q, k, v):
+            x[:, 0, :, 0], x[:, 384, :, 0] = markers
+            x[:, used:] = 100
+        spans = [{"start": 1, "latent_shape": [10, 8, 9]}]
+        local = [x[:, rank * rows : (rank + 1) * rows] for x in (q, k, v)]
+        options = dict(state=state, precision="mix", sparsity=0.8, used_len=used, pre_rearranged=True)
+        with patch.object(pkg.pipeline._layers, "eqbsa", side_effect=eqbsa_reference) as op:
+            out, stats = pkg.distributed_sparse_attention(*local, spans, **options, return_stats=True)
+            again = pkg.distributed_sparse_attention(*local, spans, **options)
+        rounds = 8 // u
+        self.assertEqual(stats["engine"], "RingStrategy")
+        self.assertEqual(
+            stats["tally"],
+            dict(
+                max_reductions=1, forward_a2a=3 * rounds, reverse_a2a=rounds, metadata_gathers=rounds, ring_hops=rounds
+            ),
+        )
+        self.assertEqual(op.call_count, 2 * rounds * 2)
+        self.assertEqual(out.dtype, torch.bfloat16)
+        self.assertEqual(out.shape, local[0].shape)
+        self.assertTrue(torch.equal(out, again))
+        mask = self.check_reference(q, k, v, used, rows, rank, out)
+        # Check the first pass. Each head visits local KV first, then remote KV with Q fixed.
+        for index, invocation in enumerate(op.call_args_list[: 2 * rounds]):
+            head = u_rank * rounds + index // 2
+            owner = (phase + index) % 2
+            query, (key, value), part_mask = invocation.args
+            for tensor, source in ((query, phase), (key, owner), (value, owner)):
+                marker = tensor.payload[0, 0, 0, 0].float() * tensor.scale[0, 0, 0]
+                self.assertAlmostEqual(marker.item(), markers[source], places=5)
+            expected = mask[head, phase * 3 : phase * 3 + 3, owner * 3 : owner * 3 + 3]
+            torch.testing.assert_close(part_mask, expected[None, None].to(torch.int8))
+
     def check_reference(self, q, k, v, used, rows, rank, out):
         # Independent reference on unsharded inputs, protecting the first frame and dense tail.
         def blocks(x, n):
@@ -150,6 +280,7 @@ class TestAttention(unittest.TestCase):
         valid = len(expected)
         self.assertTrue(out[:, valid:].eq(0).all())
         torch.testing.assert_close(out[0, :valid].float(), expected, atol=0.006, rtol=0.01)
+        return mask
 
     @staticmethod
     def quant_block(block):

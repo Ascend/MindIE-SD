@@ -207,6 +207,13 @@ class MixQuantizer(MixScaleRestorer):
         (_, query, qs), (_, key, ks) = provisional
         return QuantizedQKV("mix", LayerQKV(query, key, v8), QKVScales(qs.T, ks.T), QKVScales(v=vscale))
 
+    @staticmethod
+    def select_key_scales_for_exchange(scales, window):
+        """Send this CP segment only. Pad the last scale vector to equal collective lengths."""
+        first = window.start // 64
+        steps = scales[first : (window.stop + 63) // 64]
+        return torch.nn.functional.pad(steps, (0, (window.physical_stop - window.start) // 64 - steps.numel()))
+
     def prepare_query_input(self, query, window):
         first, stop = window.start // 64, (window.stop + 63) // 64
         return AttentionTensor(_valid_payload(query.payload, window), query.scale[first:stop].reshape(1, 1, -1))

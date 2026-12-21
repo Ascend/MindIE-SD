@@ -178,3 +178,20 @@ class MixWire:
             self.unpacker.unpack(k),
             PacketFields(v.view(torch.float8_e4m3fn)),
         )
+
+
+def pack_key_metadata(means, scales, capacity):
+    """Fixed-size CP message: padded FP32 K means followed by opaque scale bytes."""
+    offset = capacity * means.size(-1) * 4
+    raw = scales.contiguous().view(torch.uint8).flatten()
+    packet = raw.new_zeros(offset + raw.numel())
+    packet[: means.numel() * 4].view(torch.float32).copy_(means.flatten())
+    packet[offset:].copy_(raw)
+    return packet
+
+
+def unpack_key_metadata(table, means, scales, capacity, num_cells):
+    offset = capacity * means.size(-1) * 4
+    pool = table[:, :offset].view(torch.float32).reshape(-1, means.size(-1))[:num_cells]
+    steps = table[:, offset:].view(scales.dtype).reshape(table.size(0), *scales.shape)
+    return pool.to(means.dtype), steps

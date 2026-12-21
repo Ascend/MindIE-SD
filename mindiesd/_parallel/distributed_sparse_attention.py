@@ -50,10 +50,18 @@ def distributed_sparse_attention(
     this global sequence. A single span must end at used_len.
 
     For precision="mix", pass ParallelState(group=group, bsa_backend="eagle",
-    quantized_comm=True) with a single U group (CP size 1). Each rank computes H/U heads
-    using INT8 Q/K, E4M3 V, RF-v3 masks and one EQBSA call per head. Reverse A2A returns
-    BF16 O with zero padding. Set return_stats=True for (O, stats) including communication
-    counts, cache usage, execution plan, strategy and mask type.
+    quantized_comm=True). Each rank computes H/U heads using INT8 Q/K, E4M3 V and RF-v3
+    masks. Pure USP (CP size 1) runs EQBSA once per head.
+
+    For USP x Ring, also set cp_group and ring_degree=R on the state. The U and CP groups
+    must cover WORLD as described by ParallelState. Each CP segment has U*S physical rows,
+    a multiple of 128. The final segment must contain at least one valid row. Each head
+    selects blocks once over all K summaries, keeps Q local and runs EQBSA on R KV segments.
+    Merge partial outputs by their log-sum-exp weights before the reverse A2A.
+
+    Both paths return BF16 O with zero padding. Set return_stats=True for (O, stats)
+    including communication counts, cache usage, execution plan, strategy and mask type.
+    Ring adds metadata_gathers and ring_hops to the per-layer tally.
 
     Set precision="placeholder" for a communication-only round trip. Each U group exchanges
     unquantized BF16 Q/K/V and returns Q + 2*K + V + global_head_id through reverse A2A.
@@ -81,6 +89,7 @@ def distributed_sparse_attention(
         ulysses_size=ulysses_size,
         ulysses_rank=ulysses_rank,
         cp_size=cp_size,
+        cp_rank=state.cp_rank,
         chunking=chunking,
         head_groups=head_groups,
         precision=precision,
@@ -97,5 +106,9 @@ def distributed_sparse_attention(
         inner_precise = 4
     output, counts = chain.run(q, k, v, sparsity=sparsity, scale=scale, inner_precise=inner_precise)
     if return_stats:
-        return output, {"tally": asdict(counts), "state": state.stats(), **chain.diagnostics()}
+        tally = asdict(counts)
+        if not counts.ring_hops:
+            tally.pop("ring_hops")
+            tally.pop("metadata_gathers")
+        return output, {"tally": tally, "state": state.stats(), **chain.diagnostics()}
     return output

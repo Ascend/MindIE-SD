@@ -59,6 +59,7 @@ def build_parallel_config(
     block_size_kv,
     valid_seq_len,
     bs,
+    cp_rank=0,
 ):
     """Derive BSND dimensions, U rounds and a hashable layout from this call."""
     if q.ndim != 4 or any(t.shape != q.shape or t.dtype != q.dtype or t.device != q.device for t in (k, v)):
@@ -82,4 +83,5 @@ def build_parallel_config(
         precision,
         sparse_type,
         block_size_kv,
+        cp_rank,
     )

@@ -19,8 +19,11 @@ from .topology import get_group_size_and_rank
 class ParallelState:
     """Reuse chains on the same device and caller-owned process groups.
 
-    For pure USP with Mix, set group to the U process group, leave cp_group unset
-    and pass bsa_backend="eagle", quantized_comm=True. Reuse this state across layers.
+    For Mix, pass bsa_backend="eagle", quantized_comm=True and a Ulysses group of size U.
+    Pure USP uses ring_degree=1 with cp_group unset. For Ring, pass a CP group of size
+    R=ring_degree > 1. WORLD must contain exactly U*R ranks for the sequence-wide MAX.
+    Rank p*U+i belongs to U group [p*U, ..., (p+1)*U-1] and CP group [i, i+U, ..., i+(R-1)*U].
+    For U4R2, rank 0 uses [0,1,2,3] and [0,4]. Reuse this state across layers.
     The diagnostic paths also exchange data only within group. Scheduling and layout
     options distinguish cache entries but do not enable additional execution paths.
     """
@@ -30,6 +33,7 @@ class ParallelState:
         *,
         group=None,
         cp_group=None,
+        ring_degree=1,
         bsa_backend=None,
         overlap_comm=False,
         optimize_attention_pipeline=True,
@@ -39,6 +43,7 @@ class ParallelState:
     ):
         self.group = group
         self.cp_group = cp_group
+        self.ring_degree = ring_degree
         self.bsa_backend = bsa_backend
         self.overlap_comm = overlap_comm
         self.optimize_attention_pipeline = optimize_attention_pipeline
@@ -55,16 +60,25 @@ class ParallelState:
         cp_size = 1 if self.cp_group is None else dist.get_world_size(self.cp_group)
         if cp_size < 1:
             raise ValueError("caller is not a member of the CP group")
+        if isinstance(self.ring_degree, bool) or not isinstance(self.ring_degree, int) or self.ring_degree < 1:
+            raise ValueError("ring_degree must be a positive integer")
+        if self.ring_degree > 1 and self.ring_degree != cp_size:
+            raise ValueError("ring_degree must equal the caller-owned CP group size")
         binding = (self.group, self.cp_group, device, size, index, cp_size)
         if self._binding is not None and self._binding != binding:
             raise ValueError("create a new ParallelState for a different group or device")
         self._binding = binding
         return size, index, cp_size
 
+    @property
+    def cp_rank(self):
+        return dist.get_rank(self.cp_group) if self.ring_degree > 1 else 0
+
     def get_or_build_chain(self, config, build_chain):
         """Call the injected chain builder only on a cache miss. Evict the oldest insertion."""
         key = (
             config,
+            self.ring_degree,
             self.bsa_backend,
             self.overlap_comm,
             self.optimize_attention_pipeline,

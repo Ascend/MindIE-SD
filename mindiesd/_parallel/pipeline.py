@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from . import _layers
 from .comm import CommunicationCounts, Transport
 from .consumer import Consumer, RainFusionConsumer, PlaceholderConsumer, PlaceholderMixConsumer
-from .cp_strategy import NoCPStrategy, CPStrategy, HeadInputs, PlaceholderStrategy
+from .cp_strategy import RingStrategy, NoCPStrategy, CPStrategy, HeadInputs, PlaceholderStrategy
 from .distributed_quant import (
     DistributedQuantizer,
     AttentionTensor,
@@ -25,7 +25,7 @@ from .distributed_quant import (
 )
 from .geometry import build_pool_mapping, derive_plan
 from .packet import MixWire, PacketFields, PacketWire, PlaceholderWire, derive_packet_layout
-from .topology import get_heads_for_round, restore_output_heads, select_heads_by_destination
+from .topology import validate_ring_topology, get_heads_for_round, restore_output_heads, select_heads_by_destination
 
 
 @dataclass(frozen=True)
@@ -41,8 +41,11 @@ def select_pipeline_components(config, state):
     if config.sparse_type != "rf_v3":
         raise NotImplementedError(f"unsupported consumer: {config.sparse_type}")
     if config.precision == "mix" and state.quantized_comm and state.bsa_backend == "eagle":
+        if state.ring_degree > 1:
+            validate_ring_topology(config, state.group, state.cp_group)
+            return MixQuantizer, MixWire, RingStrategy, RainFusionConsumer
         if config.cp_size != 1:
-            raise NotImplementedError("CP requires an explicit parallel strategy")
+            raise NotImplementedError("KV AllGather is not registered")
         return MixQuantizer, MixWire, NoCPStrategy, RainFusionConsumer
     if config.precision == "placeholder":
         if state.quantized_comm:
@@ -64,6 +67,7 @@ def build_chain(config, state, *, device):
     quantizer_cls, wire_cls, strategy_cls, consumer_cls = select_pipeline_components(config, state)
     # The communication-only path also uses the caller's RF-ordered input layout.
     consumer_cls.validate_layout(config)
+    transport = Transport(state.group)
     if config.precision != "placeholder":
         mapping = build_pool_mapping(config)
         plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size, pool_mapping=mapping)
@@ -78,7 +82,11 @@ def build_chain(config, state, *, device):
             strategy = strategy_cls()
             consumer = consumer_cls(plan, pool_capacity=layout.pool_capacity, device=device)
         else:
-            strategy = strategy_cls(plan, quantizer)
+            strategy = (
+                strategy_cls(plan, quantizer, state, transport)
+                if strategy_cls is RingStrategy
+                else strategy_cls(plan, quantizer)
+            )
             consumer = consumer_cls.for_attention(
                 plan, pool_capacity=layout.pool_capacity, device=device, attention_backend=_layers.eqbsa
             )
@@ -86,7 +94,7 @@ def build_chain(config, state, *, device):
     else:
         plan = derive_plan(config, quant_block_size=quantizer_cls.quant_block_size)
         components = PipelineComponents(quantizer_cls(), wire_cls(), strategy_cls(), consumer_cls())
-    return Chain(plan, components, state.group)
+    return Chain(plan, components, transport)
 
 
 def run_head_pipeline(*, transport, plan, pack_forward_inputs, compute_head_into_output, output):
@@ -103,15 +111,17 @@ def run_head_pipeline(*, transport, plan, pack_forward_inputs, compute_head_into
 
 
 class Chain:
-    def __init__(self, plan, components, group):
+    def __init__(self, plan, components, transport):
         self.plan = plan
         self._components = components
-        self.transport = Transport(group)
+        self.transport = transport
         rounds = plan.config.num_rounds
         self.expected_counts = CommunicationCounts(
             components.strategy.expected_max_reductions,
             rounds * components.wire.packets_per_round,
             rounds,
+            rounds if components.strategy.hops_per_head else 0,
+            rounds * components.strategy.hops_per_head,
         )
 
     def diagnostics(self):

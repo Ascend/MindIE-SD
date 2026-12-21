@@ -81,3 +81,19 @@ def get_source_rows(cfg):
         start = base + rank * cfg.local_seq_len
         end = start + cfg.local_seq_len
         yield RowShard(rank, start, max(start, min(end, cfg.valid_seq_len)), end)
+
+
+def validate_ring_topology(cfg, group, cp_group):
+    """Check whole RF blocks per CP segment and phase-major groups before the WORLD MAX."""
+    capacity = cfg.ulysses_size * cfg.local_seq_len
+    last = cfg.valid_seq_len - (cfg.cp_size - 1) * capacity
+    if capacity % 128 or not 0 < last <= capacity:
+        raise ValueError("Ring requires whole 128-row CP blocks and a nonempty final segment")
+    base = cfg.cp_rank * cfg.ulysses_size
+    size = cfg.ulysses_size * cfg.cp_size
+    if (
+        dist.get_world_size() != size
+        or dist.get_process_group_ranks(group) != list(range(base, base + cfg.ulysses_size))
+        or dist.get_process_group_ranks(cp_group) != list(range(cfg.ulysses_rank, size, cfg.ulysses_size))
+    ):
+        raise ValueError("expected orthogonal phase-major U and CP groups spanning WORLD")
