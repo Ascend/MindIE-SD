@@ -40,7 +40,7 @@ This solution dynamically adjusts expert weights on Ranks based on load informat
    | max_move | — | Maximum number of experts to move in EX mode |
    | redundant | — | Number of redundant experts |
    | mode | Required | A2A / AG / EX |
-   | auth_key | Auto-generated random key | Uses `--auth_key`, then `EPLB_AUTH_KEY`, and generates a random key if neither is provided |
+   | auth_key | Auto-generated random key | Uses `--auth_key`, then `EPLB_AUTH_KEY`, and generates a random key if neither is provided. |
 
    Set the same non-empty secret on the scheduler and every worker host. For example, generate a key with `python -c "import secrets; print(secrets.token_hex(16))"` and set `EPLB_AUTH_KEY` to that value on all hosts. Empty or whitespace-only keys are rejected. An automatically generated scheduler key is not logged or shared with workers; configure a shared key to allow workers to connect.
 

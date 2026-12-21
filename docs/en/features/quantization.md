@@ -161,7 +161,7 @@ On the model side, call `TimestepManager.set_timestep_idx(i)` before each denois
 
 #### Quantized Weight File Naming
 
-Quantized weights and descriptor files are exported by the msmodelslim tool with the following naming convention:
+Quantized weights and descriptor files are exported by the msModelSlim tool with the following naming convention:
 
 - Weight file: `quant_model_weight_{quant_algo.lower()}_{rank}.safetensors`
 - Descriptor file: `quant_model_description_{quant_algo.lower()}_{rank}.json`
@@ -294,4 +294,4 @@ FA has no offline weight constraint, so any algorithm can be selected at differe
 - Hardware requirement: The `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, and `MXFP4_DYNAMIC` FA quantization algorithms (`fp8`, `mxfp8`, and `mxfp4` precisions, respectively) are supported only on 950PR&950DT products; Atlas 800I A2/A3 do not support these algorithms.
 - Q/K/V input layout supports both `BNSD` and `BSND`.
 - K/V may have fewer heads than Q (GQA, Grouped Query Attention). `FP8RotateQuantFA` passes `num_key_value_heads` from the K head count.
-- Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msmodelslim model compression tool; see the msmodelslim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.
+- Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msModelSlim model compression tool; see the msModelSlim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.

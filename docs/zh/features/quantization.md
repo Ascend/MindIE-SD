@@ -161,7 +161,7 @@ for i, timestep in enumerate(timesteps):
 
 #### 量化权重文件命名
 
-量化权重和描述符文件由 msmodelslim 工具导出，命名规则如下：
+量化权重和描述符文件由 msModelSlim 工具导出，命名规则如下：
 
 - 权重文件：`quant_model_weight_{quant_algo.lower()}_{rank}.safetensors`
 - 描述符文件：`quant_model_description_{quant_algo.lower()}_{rank}.json`
@@ -294,4 +294,4 @@ FA 没有离线权重约束，因此可以在不同时间步选择任意算法�
 - 硬件要求：`FP8_DYNAMIC`、`MXFP8_DYNAMIC` 和 `MXFP4_DYNAMIC` 三种 FA 量化算法（分别对应 `fp8`、`mxfp8`、`mxfp4` 精度）仅 Ascend 950PR&950DT系列产品支持；Atlas 800I A2/A3 不支持上述算法。
 - Q/K/V 输入布局支持 `BNSD` 和 `BSND`。
 - K/V 头数可以少于 Q（GQA，Grouped Query Attention，分组查询注意力）。`FP8RotateQuantFA` 按 K 的头数向 FIA 传入 `num_key_value_heads`。
-- 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msmodelslim 预先导出，详情请参见msmodelslim工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。
+- 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msModelSlim 预先导出，详情请参见 msModelSlim 工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。

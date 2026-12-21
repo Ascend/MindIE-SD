@@ -2,7 +2,7 @@
 
 本表记录 MindIE SD 核心库按功能启用的网络连接，以及仓库内服务化样例与算子性能基准工具涉及的监听端口和进程间通信连接。表中的“源设备”是建立连接的一方；消息或数据的实际流向可能与建立连接方向相反。源端口由操作系统分配，不承诺固定的临时端口范围。
 
-MindIE SD 默认单进程本地调用不监听网络端口；以下端口仅在显式启用对应特性、运行服务化样例、多卡分布式推理或算子基准工具时开启。
+MindIE SD 默认单进程本地调用不监听网络端口；以下端口仅在显式启用对应特性、运行服务化样例、多卡分布式推理或算子性能基准工具时开启。
 
 >[!NOTE] 说明
 >datadist、HCCL、LCCL 和 ATB 相关通信矩阵请参考 [CANN 通信矩阵](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/maintenref/refdoc/refer001.html)。

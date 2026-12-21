@@ -23,7 +23,7 @@
 | Qwen Image Edit Plus 2509 | 图像编辑 | A2/A3/950 | ✅️ | ✖️ | ✅️ |
 | Qwen Image Edit | 图像编辑 | A2/A3/950 | ✅️ | ✖️ | ✅️ |
 | Qwen-Image | 图像生成 | A2/A3/950 | ✅️ | ✖️ | ✅️ |
-| HunyuanImage 3.0 | 图像生成/编辑/COT | A2/A3/950 | ✅️ | ✖️ | ✖️ |
+| HunyuanImage 3.0 | 图像生成/编辑/CoT | A2/A3/950 | ✅️ | ✖️ | ✖️ |
 | FLUX.1-dev | 图像生成 | A2/A3/950 | ✅️ | ✖️ | ✅️ |
 | Qwen3-Omni | 全模态 | A2/A3/950 | ✅️ | ✖️ | ✖️ |
 | Qwen3-Omni-Thinking | 全模态 | A2/A3/950 | ✖️ | ✅️ | ✖️ |
@@ -87,7 +87,7 @@
 
 ## 魔乐社区的特性叠加&模型性能
 
-| 模型 | 硬件 | 并行-Text Encoder | 并行-DiT | 并行-Vae | FA优化-量化 | FA优化-稀疏 | 线性层量化 | Cache | 融合算子 | Compile |
+| 模型 | 硬件 | 并行-Text Encoder | 并行-DiT | 并行-VAE | FA优化-量化 | FA优化-稀疏 | 线性层量化 | Cache | 融合算子 | Compile |
 | :--------- | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :-----: |
 | [FLUX.1-dev](https://modelers.cn/models/MindIE/FLUX.1-dev) | A2/A3 | ✖️ | USP | ✖️ | ✖️ | ✖️ | int8 | ✅️ | ✅️ | ✖️ |
 | [FLUX.1-dev](https://modelers.cn/models/MindIE/FLUX.1-dev) | 950 | ✖️ | USP | ✖️ | fp8 | ✖️ | mxfp8 | ✅️ | ✅️ | ✖️ |

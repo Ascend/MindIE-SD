@@ -73,7 +73,7 @@ forward hook 触发链**：
 
 ```text
 命中缓存时:
-  若 func 需要原生处理（backward hooks / always_call / tracing）:
+  若 func 需要原生处理(backward hooks / always_call / tracing):
     result = func(*args, **kwargs)            # 完整原生调用，不缓存
   否则若 func 使用自定义调用链:
     result = func(*args, **kwargs)            # 完整原生调用，不缓存

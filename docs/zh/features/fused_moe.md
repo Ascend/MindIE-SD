@@ -1,6 +1,6 @@
 # Fused MoE
 
-本文档介绍 `fused_moe` 这个 MoE 对外入口，用于在 NPU 上完成 MoE 前向推理中的专家选择、Token 分发、专家计算和结果合并，适用于需要将 MoE 推理接入开源框架的开发者。
+本文档介绍 MindIE SD 的 MoE 对外入口 `fused_moe`，说明其函数签名、参数与返回值、非融合算子路径的执行流程与 Dispatcher 策略，并给出单卡、TP、EP 与量化场景的调用示例，适用于需要将 MoE 推理接入开源框架的开发者。
 
 ## 功能概述
 
@@ -139,10 +139,15 @@ fused_moe(
 未传入 `quant_config`，或 `quant_config.quant_algo` 为 `None` / `NO_QUANT` 时，按非量化方式执行 MoE 前向流程。当前支持以下量化配置：
 
 <!-- npu="A3,910b" id4 -->
+
 - `QuantConfig(quant_algo=QuantAlgorithm.W8A8_DYNAMIC)`：W8A8 dynamic quantization，支持 Atlas 800I A2推理服务器 / Atlas 800I A3超节点服务器。
+
 <!-- end id4 -->
+
 <!-- npu="950" id5 -->
+
 - `QuantConfig(quant_algo=QuantAlgorithm.W8A8_MXFP8)`：W8A8 MXFP8 quantization，支持 Ascend 950PR&950DT系列产品。
+
 <!-- end id5 -->
 
 ### 路由选择
@@ -238,6 +243,7 @@ out = fused_moe(
 ```
 
 <!-- npu="A3,910b" id6 -->
+
 #### W8A8 dynamic quant MoE（Atlas 800I A2推理服务器 / Atlas 800I A3超节点服务器）
 
 W8A8 dynamic quant 路径要求 `w13_weight` 和 `w2_weight` 为 `torch.int8`，并传入对应的
@@ -295,6 +301,7 @@ out = fused_moe(
 <!-- end id6 -->
 
 <!-- npu="950" id7 -->
+
 #### MXFP8 dynamic quant MoE（Ascend 950PR&950DT系列产品）
 
 MXFP8 路径使用 `QuantAlgorithm.W8A8_MXFP8` 量化配置，`w13_weight` 和 `w2_weight` 使用

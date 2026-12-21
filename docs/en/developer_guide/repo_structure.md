@@ -46,22 +46,22 @@ Test entry points are documented in [test.md](test.md).
 
 | Path | Description |
 | ------ | ------ |
-|docs/zh/| Chinese documentation |
-|docs/en/| English documentation |
-|docs/en/developer_guide/| Developer guide (this document's directory) |
-|docs/en/features/| Acceleration feature descriptions |
-|contributing\.md| Contribution workflow and governance rules |
+|[docs/zh/](../../../docs/zh/)| Chinese documentation |
+|[docs/en/](../../../docs/en/)| English documentation |
+|[docs/en/developer_guide/](../../../docs/en/developer_guide/)| Developer guide (this document's directory) |
+|[docs/en/features/](../../../docs/en/features/)| Acceleration feature descriptions |
+|[contributing.md](../../../contributing.md)| Contribution workflow and governance rules |
 
 ## Key Configuration Files
 
 | File | Description |
 | ------ | ------ |
-| setup\.py / pyproject.toml | Python package build and distribution |
-|version\.py| Version number definition |
-|requirements.txt| Core dependencies |
-|requirements-test.txt| Test dependencies |
-|requirements-lint.txt| Lint dependencies |
-|.pre-commit-config.yaml| Pre-commit hook configuration |
-|.clang-format| C++ code formatting |
-|.coveragerc| Coverage configuration |
-|.readthedocs.yaml| Read the Docs build |
+| [setup.py](../../../setup.py) / [pyproject.toml](../../../pyproject.toml) | Python package build and distribution |
+|[version.py](../../../version.py)| Version number definition |
+|[requirements.txt](../../../requirements.txt)| Core dependencies |
+|[requirements-test.txt](../../../requirements-test.txt)| Test dependencies |
+|[requirements-lint.txt](../../../requirements-lint.txt)| Lint dependencies |
+|[.pre-commit-config.yaml](../../../.pre-commit-config.yaml)| Pre-commit hook configuration |
+|[.clang-format](../../../.clang-format)| C++ code formatting |
+|[.coveragerc](../../../.coveragerc)| Coverage configuration |
+|[.readthedocs.yaml](../../../.readthedocs.yaml)| Read the Docs build |

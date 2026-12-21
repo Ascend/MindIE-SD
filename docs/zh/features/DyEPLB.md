@@ -40,7 +40,7 @@
    | max_move | — | EX 模式下最大移动专家数量 |
    | redundant | — | 冗余专家数 |
    | mode | 必填 | A2A / AG / EX |
-   | auth_key | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥 |
+   | auth_key | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥。 |
 
    调度器和所有 worker 主机必须配置相同的非空密钥。例如，使用 `python -c "import secrets; print(secrets.token_hex(16))"` 生成密钥，并在所有主机上将 `EPLB_AUTH_KEY` 设置为该值。空字符串或仅含空白的密钥会被拒绝。调度器自动生成的密钥不会写入日志或分发给 worker。需要 worker 连接时请配置共享密钥。
 
@@ -141,7 +141,7 @@ from mindiesd.eplb.task_manager import construct_expert_info_transfer_pool
 |------|------|------|--------|------|
 |module| `Module` | 是 | - | 初始化后的 model |
 |rank_in_group| `int` | 是 | - | EP 通信组内编号 |
-|device| `int` | 是 | - | rank 对应的 device 编号 |
-|ip| `str` | 是 | - | 与服务端 ip 一致 |
+|device| `int` | 是 | - | Rank 对应的 device 编号 |
+|ip| `str` | 是 | - | 与服务端 IP 一致 |
 |port| `int` | 是 | - | 与服务端 port 一致 |
 |auth_key| `str` | 是 | - | 显式传入与调度器相同的非空密钥；worker 接口不会自动读取环境变量 |
