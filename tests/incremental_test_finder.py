@@ -353,6 +353,7 @@ class TestMapper:
                 "tests/layers/test_activation.py",
             ],
             "mindiesd/layers/_custom_ops.py": [
+                "tests/ops/la_preprocess/test_la_preprocess.py",
                 "tests/layers/test_custom_ops.py",
                 "tests/layers/test_apply_rotary_pos_emb.py",
             ],
@@ -362,14 +363,14 @@ class TestMapper:
             # CSRC 算子实现源码映射到 Layers 测试（因为 layers 调用这些算子）
             "csrc/ops/laser_attention/op_kernel/laser_attention.cpp": [
                 "tests/plugin/test_la.py",
-                "tests/plugin/test_la_preprocess.py",
+                "tests/ops/la_preprocess/test_la_preprocess.py",
                 "tests/layers/flash_attn/test_attn_forward.py",
                 "tests/layers/flash_attn/test_attention_func.py",
                 "tests/layers/test_custom_ops.py",
             ],
             "csrc/ops/la_preprocess/op_kernel/la_preprocess.cpp": [
                 "tests/plugin/test_la.py",
-                "tests/plugin/test_la_preprocess.py",
+                "tests/ops/la_preprocess/test_la_preprocess.py",
                 "tests/layers/flash_attn/test_attn_forward.py",
                 "tests/layers/test_custom_ops.py",
             ],
@@ -383,7 +384,7 @@ class TestMapper:
             ],
             "csrc/plugin/la.cpp": [
                 "tests/plugin/test_la.py",
-                "tests/plugin/test_la_preprocess.py",
+                "tests/ops/la_preprocess/test_la_preprocess.py",
                 "tests/layers/flash_attn/test_attn_forward.py",
                 "tests/layers/flash_attn/test_attention_func.py",
                 "tests/layers/test_custom_ops.py",
@@ -423,6 +424,10 @@ class TestMapper:
         },
         # 模式匹配（通配符）
         "pattern": {
+            "mindiesd/layers/flash_attn/ascend_laser_preprocess.py": "tests/ops/la_preprocess/test_la_preprocess.py",
+            "csrc/ops/la_preprocess/*": "tests/ops/la_preprocess/test_la_preprocess.py",
+            "csrc/plugin/la_preprocess.*": "tests/ops/la_preprocess/test_la_preprocess.py",
+            "tests/ops/la_preprocess/*": "tests/ops/la_preprocess/test_la_preprocess.py",
             "csrc/ops/ada_block_sparse_attention/*": "tests/ops/plugin/test_ada_block_sparse_attention.py",
             "csrc/plugin/ada_block_sparse_attention.*": "tests/ops/plugin/test_ada_block_sparse_attention.py",
             "mindiesd/layers/flash_attn/*.py": "tests/layers/flash_attn/test_*.py",
@@ -590,7 +595,7 @@ class TestMapper:
 
         # 常见的插件测试映射
         plugin_test_mapping = {
-            "la": ["test_la.py", "test_la_preprocess.py"],
+            "la": ["test_la.py"],
             "sparse_block_estimate": ["test_sparseblockestimate.py"],
             "adalayernorm": ["test_adalayernorm.py"],
             "layernorm": ["test_layernorm.py"],

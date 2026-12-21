@@ -33,7 +33,14 @@ class AscendLaserPreprocess(AttentionOperateBase):
 
     @classmethod
     def forward_preprocess(
-        cls, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int = 256
+        cls,
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        align_len: int = 256,
+        q_dtype: torch.dtype | None = None,
+        k_dtype: torch.dtype | None = None,
+        v_dtype: torch.dtype | None = None,
     ) -> (torch.Tensor, torch.Tensor, torch.Tensor):
         if is_a5_device():
             raise ParametersInvalid(_A5_LA_PREPROCESS_UNSUPPORTED_MSG)
@@ -50,9 +57,20 @@ class AscendLaserPreprocess(AttentionOperateBase):
             )
         batch_size, seq_len, head_num, head_dim = query.shape
 
-        out_query, out_key, out_value = ops.laser_attention_preprocess(query, key, value, align_len)
+        dtypes = {"q_dtype": q_dtype, "k_dtype": k_dtype, "v_dtype": v_dtype}
+        out_query, out_key, out_value = ops.laser_attention_preprocess(
+            query, key, value, align_len, **{name: dtype for name, dtype in dtypes.items() if dtype is not None}
+        )
         return out_query.contiguous(), out_key.contiguous(), out_value.contiguous()
 
 
-def la_preprocess(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int = 256):
-    return AscendLaserPreprocess.forward_preprocess(query, key, value, align_len)
+def la_preprocess(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    align_len: int = 256,
+    q_dtype: torch.dtype | None = None,
+    k_dtype: torch.dtype | None = None,
+    v_dtype: torch.dtype | None = None,
+):
+    return AscendLaserPreprocess.forward_preprocess(query, key, value, align_len, q_dtype, k_dtype, v_dtype)

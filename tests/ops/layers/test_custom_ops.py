@@ -26,7 +26,6 @@ from mindiesd.layers._custom_ops import (
     frequency_regulator,
     frequency_regulator_fake,
     laser_attention,
-    laser_attention_preprocess,
 )
 from mindiesd.utils import ParametersInvalid
 from mindiesd.utils.get_platform import is_a5_device
@@ -36,7 +35,7 @@ from tests.ops.device_support import native_test
 @unittest.skipIf(
     os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
 )
-@native_test("la_preprocess")
+@native_test("laser_attention")
 class TestCustomOps(unittest.TestCase):
     def test_laser_attention_fake_shape(self):
         class LaserAttentionModel(torch.nn.Module):
@@ -128,28 +127,3 @@ class TestCustomOps(unittest.TestCase):
         )
 
         self.assertEqual(output_original.shape, output_compiled.shape)
-
-    def test_laser_attention_preprocess_fake_shape(self):
-        class LaserAttentionPreprocessModel(torch.nn.Module):
-            def forward(self, query, key, value, align_len):
-                return laser_attention_preprocess(query, key, value, align_len)
-
-        batch_size = 2
-        seq_len = 64
-        head_num = 8
-        head_dim = 16
-        align_len = 32
-
-        query = torch.randn(batch_size, seq_len, head_num, head_dim, dtype=torch.float16, device="npu")
-        key = torch.randn(batch_size, seq_len, head_num, head_dim, dtype=torch.float16, device="npu")
-        value = torch.randn(batch_size, seq_len, head_num, head_dim, dtype=torch.float16, device="npu")
-
-        model = LaserAttentionPreprocessModel()
-        compiled_model = torch.compile(model, backend=MindieSDBackend())
-
-        output_original = model(query, key, value, align_len)
-        output_compiled = compiled_model(query, key, value, align_len)
-
-        self.assertEqual(len(output_original), len(output_compiled))
-        for orig, comp in zip(output_original, output_compiled):
-            self.assertEqual(orig.shape, comp.shape)

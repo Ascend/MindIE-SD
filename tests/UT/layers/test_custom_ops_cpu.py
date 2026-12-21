@@ -276,7 +276,77 @@ def test_four_over_six_rejects_impl_mode_argument():
     native.assert_not_called()
 
 
-@pytest.mark.parametrize("shape,expected", [((1, 3, 2, 8), (1, 2, 4, 8)), ((2, 3, 2, 8), (2, 2, 4, 8))])
+@pytest.mark.parametrize("length,padded", [(3, 4), (4, 4), (5, 8)])
+def test_laser_preprocess_padding_boundaries(length, padded):
+    q = torch.ones(2, length, 3, 128, dtype=torch.float16)
+    outputs = ops.attention_preprocess_fake(q, q, q, 4)
+    assert all(tensor.shape == (2, 3, padded, 128) for tensor in outputs)
+
+
+@pytest.mark.parametrize("head_dim", [128, 256])
+@pytest.mark.parametrize(
+    "input_dtype,kwargs,expected_dtypes",
+    [
+        (torch.float16, {}, (torch.float16,) * 3),
+        (torch.bfloat16, {}, (torch.float16,) * 3),
+        (
+            torch.bfloat16,
+            dict(q_dtype=torch.float16, k_dtype=torch.float16, v_dtype=torch.float16),
+            (torch.float16,) * 3,
+        ),
+        (
+            torch.bfloat16,
+            dict(q_dtype=torch.bfloat16, k_dtype=torch.bfloat16),
+            (torch.bfloat16, torch.bfloat16, torch.float16),
+        ),
+    ],
+)
+def test_laser_preprocess_fake_output_dtypes(head_dim, input_dtype, kwargs, expected_dtypes):
+    inputs = [torch.empty(2, length, 3, head_dim, dtype=input_dtype, device="meta") for length in (9, 5, 4)]
+    outputs = ops.attention_preprocess_fake(*inputs, 4, **kwargs)
+    assert [t.shape for t in outputs] == [(2, 3, length, head_dim) for length in (12, 8, 4)]
+    assert tuple(t.dtype for t in outputs) == expected_dtypes
+    assert all(t.device.type == "meta" and t.is_contiguous() for t in outputs)
+
+
+@pytest.mark.parametrize(
+    "input_dtype,output_dtypes",
+    [
+        (torch.bfloat16, (torch.bfloat16, None, None)),
+        (torch.bfloat16, (None, torch.bfloat16, None)),
+        (torch.bfloat16, (torch.bfloat16, torch.bfloat16, torch.bfloat16)),
+        (torch.bfloat16, (torch.float32, torch.float32, None)),
+        (torch.float16, (torch.bfloat16, torch.bfloat16, None)),
+        (torch.float32, (None, None, None)),
+    ],
+)
+def test_laser_preprocess_fake_rejects_invalid_dtypes(input_dtype, output_dtypes):
+    q = torch.empty(2, 9, 3, 256, dtype=input_dtype, device="meta")
+    with pytest.raises(ParametersInvalid):
+        ops.attention_preprocess_fake(q, q, q, 4, *output_dtypes)
+
+
+def test_laser_preprocess_fake_rejects_mixed_inputs():
+    q = torch.empty(2, 9, 3, 256, dtype=torch.bfloat16, device="meta")
+    with pytest.raises(ParametersInvalid):
+        ops.attention_preprocess_fake(q, q.half(), q, 4)
+
+
+@pytest.mark.parametrize("batches", [(2, 1, 1), (1, 2, 1), (1, 1, 2)])
+def test_laser_preprocess_fake_rejects_mismatched_batches(batches):
+    inputs = [torch.empty(batch, 9, 3, 256, dtype=torch.float16, device="meta") for batch in batches]
+    with pytest.raises(ValueError, match="batch_size of query/key/value must match"):
+        ops.attention_preprocess_fake(*inputs)
+
+
+@pytest.mark.parametrize("head_dim", [8, 16, 192])
+def test_laser_preprocess_fake_rejects_unsupported_head_dim(head_dim):
+    q = torch.empty(1, 1, 2, head_dim, dtype=torch.bfloat16, device="meta")
+    with pytest.raises(ValueError, match="head_dim must be 128 or 256"):
+        ops.attention_preprocess_fake(q, q, q, 256)
+
+
+@pytest.mark.parametrize("shape,expected", [((1, 3, 2, 128), (1, 2, 4, 128)), ((2, 3, 2, 256), (2, 2, 4, 256))])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_laser_preprocess_padding_contract(shape, expected, dtype):
     q = torch.ones(shape, dtype=dtype)
@@ -302,9 +372,9 @@ def test_laser_preprocess_wrapper_forwards_alignment(args, expected):
 
 
 def test_laser_preprocess_defaults_to_schema_alignment():
-    q = torch.ones(1, 3, 2, 8)
+    q = torch.ones(1, 3, 2, 128, dtype=torch.float16)
     outputs = ops.attention_preprocess_fake(q, q, q)
-    assert all(tensor.shape == (1, 2, 256, 8) for tensor in outputs)
+    assert all(tensor.shape == (1, 2, 256, 128) for tensor in outputs)
 
 
 @pytest.mark.parametrize(

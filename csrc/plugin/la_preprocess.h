@@ -18,10 +18,9 @@
 #include <string>
 #include <tuple>
 
-std::tuple<at::Tensor, at::Tensor, at::Tensor>la_preprocess_mindie_sd_impl_npu(
-    const at::Tensor &query,
-    const at::Tensor &key,
-    const at::Tensor &value,
-    int64_t align_len = 256);
+std::tuple<at::Tensor, at::Tensor, at::Tensor> la_preprocess_mindie_sd_impl_npu(const at::Tensor &query,
+    const at::Tensor &key, const at::Tensor &value, int64_t align_len = 256,
+    c10::optional<at::ScalarType> q_dtype = c10::nullopt, c10::optional<at::ScalarType> k_dtype = c10::nullopt,
+    c10::optional<at::ScalarType> v_dtype = c10::nullopt);
 
 #endif // LA_PREPROCESS_MINDIE_SD_IMPL_H

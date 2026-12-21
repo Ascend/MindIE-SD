@@ -494,35 +494,60 @@ def attention_fake(
 
 
 def laser_attention_preprocess(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int = 256
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    align_len: int = 256,
+    q_dtype: torch.dtype | None = None,
+    k_dtype: torch.dtype | None = None,
+    v_dtype: torch.dtype | None = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    return getattr(torch.ops.mindiesd, "la_preprocess")(query, key, value, align_len)
+    native = getattr(torch.ops.mindiesd, "la_preprocess")
+    if q_dtype is None and k_dtype is None and v_dtype is None:
+        return native(query, key, value, align_len)
+    return native(query, key, value, align_len, q_dtype, k_dtype, v_dtype)
 
 
 @register_ops.register_mindie_fake_op("la_preprocess")
 def attention_preprocess_fake(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, align_len: int = 256
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    align_len: int = 256,
+    q_dtype: torch.dtype | None = None,
+    k_dtype: torch.dtype | None = None,
+    v_dtype: torch.dtype | None = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    # Match csrc/plugin/la_preprocess.cpp: 4D BSND -> padded BNSD, always FP16.
     # Meta dispatch omits arguments equal to the schema default, so align_len keeps that default.
     if align_len <= 0:
         raise ValueError("align_len must be positive")
     if any(t.dim() != 4 for t in (query, key, value)):
         raise ValueError("la_preprocess requires 4D BSND inputs")
+    if key.shape[0] != query.shape[0] or value.shape[0] != query.shape[0]:
+        raise ValueError("batch_size of query/key/value must match")
     if key.shape[2] != query.shape[2] or value.shape[2] != query.shape[2]:
         raise ValueError("head_num of query/key/value must match")
     if key.shape[3] != query.shape[3] or value.shape[3] != query.shape[3]:
         raise ValueError("head_dim of query/key/value must match")
+    if query.shape[3] not in (128, 256):
+        raise ValueError("la_preprocess head_dim must be 128 or 256")
+    if query.dtype not in (torch.float16, torch.bfloat16) or key.dtype != query.dtype or value.dtype != query.dtype:
+        raise ParametersInvalid("la_preprocess requires matching FP16 or BF16 inputs")
 
-    def output_for(tensor):
-        padded = (tensor.shape[1] + align_len - 1) // align_len * align_len
-        return torch.empty(
-            (query.shape[0], tensor.shape[2], padded, tensor.shape[3]),
-            device=tensor.device,
-            dtype=torch.float16,
-        )
+    qk_dtype = q_dtype or torch.float16
+    if (
+        qk_dtype != (k_dtype or torch.float16)
+        or (v_dtype or torch.float16) != torch.float16
+        or qk_dtype not in (torch.float16, query.dtype)
+    ):
+        raise ParametersInvalid("la_preprocess only supports FP16 outputs or retaining both Q and K dtypes")
 
-    return output_for(query), output_for(key), output_for(value)
+    def padded(tensor, dtype):
+        batch, length, heads, dim = tensor.shape
+        padded_length = (length + align_len - 1) // align_len * align_len
+        return tensor.new_empty((batch, heads, padded_length, dim), dtype=dtype)
+
+    return padded(query, qk_dtype), padded(key, qk_dtype), padded(value, torch.float16)
 
 
 def rain_fusion_attention(

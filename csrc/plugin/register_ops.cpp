@@ -60,7 +60,8 @@ TORCH_LIBRARY(mindiesd, m) {
         -> (Tensor, Tensor, Tensor)");
     m.def("indexed_adaln(Tensor x, Tensor scale_table, Tensor shift_table, Tensor mod_index, \
         float? epsilon=1e-6) -> Tensor");
-    m.def("la_preprocess(Tensor query, Tensor key, Tensor value, int align_len=256) \
+    m.def("la_preprocess(Tensor query, Tensor key, Tensor value, int align_len=256, \
+        ScalarType? q_dtype=None, ScalarType? k_dtype=None, ScalarType? v_dtype=None) \
         -> (Tensor, Tensor, Tensor)");
     m.def("rainfusionattention(Tensor query, Tensor key, Tensor value, Tensor select_idx, \
         Tensor select_num_idx, int[] blockshape, Tensor? attn_mask=None, int[]? actual_seq_qlen=None, \

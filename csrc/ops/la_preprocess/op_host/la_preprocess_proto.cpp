@@ -23,11 +23,9 @@ constexpr int INPUT_HEAD_NUM_DIM = 2;
 constexpr int INPUT_HEAD_DIM_DIM = 3;
 }
 
-
 namespace ops {
 
-static ge::graphStatus LaPreprocessInferShape(gert::InferShapeContext *context)
-{
+static ge::graphStatus LaPreprocessInferShape(gert::InferShapeContext *context) {
     if (context == nullptr) {
         return ge::GRAPH_FAILED;
     }
@@ -39,8 +37,8 @@ static ge::graphStatus LaPreprocessInferShape(gert::InferShapeContext *context)
     gert::Shape *outKShape = context->GetOutputShape(1);
     gert::Shape *outVShape = context->GetOutputShape(2);
 
-    if (qShape == nullptr || kShape == nullptr || vShape == nullptr ||
-        outQShape == nullptr || outKShape == nullptr || outVShape == nullptr) {
+    if (qShape == nullptr || kShape == nullptr || vShape == nullptr || outQShape == nullptr || outKShape == nullptr ||
+        outVShape == nullptr) {
         return ge::GRAPH_FAILED;
     }
 
@@ -52,11 +50,11 @@ static ge::graphStatus LaPreprocessInferShape(gert::InferShapeContext *context)
 
     // 输出形状: [batch, head_num, padded_seq_len, head_dim]
     outQShape->SetDimNum(qShape->GetDimNum());
-    outQShape->SetDim(0, qShape->GetDim(0));  // batch
-    outQShape->SetDim(1, qShape->GetDim(2));  // head_num (从第2维移到第1维)
-    int32_t qPadDim = (qShape->GetDim(1) + alignLen - 1) / alignLen * alignLen;  // padded seq_len
+    outQShape->SetDim(0, qShape->GetDim(0)); // batch
+    outQShape->SetDim(1, qShape->GetDim(2)); // head_num (从第2维移到第1维)
+    int32_t qPadDim = (qShape->GetDim(1) + alignLen - 1) / alignLen * alignLen; // padded seq_len
     outQShape->SetDim(SEQ_LEN_DIM, qPadDim);
-    outQShape->SetDim(HEAD_DIM_DIM, qShape->GetDim(INPUT_HEAD_DIM_DIM));  // head_dim
+    outQShape->SetDim(HEAD_DIM_DIM, qShape->GetDim(INPUT_HEAD_DIM_DIM)); // head_dim
 
     outKShape->SetDimNum(kShape->GetDimNum());
     outKShape->SetDim(0, kShape->GetDim(0));
@@ -75,19 +73,21 @@ static ge::graphStatus LaPreprocessInferShape(gert::InferShapeContext *context)
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus LaPreprocessInferDtype(gert::InferDataTypeContext *context)
-{
-    if (context == nullptr) {
+static ge::graphStatus LaPreprocessInferDtype(gert::InferDataTypeContext *context) {
+    if (context == nullptr || context->GetAttrs() == nullptr) {
         return ge::GRAPH_FAILED;
     }
-    context->SetOutputDataType(OUTPUTINDEX0, ge::DT_FLOAT16);
-    context->SetOutputDataType(OUTPUTINDEX1, ge::DT_FLOAT16);
+    const auto *keepQkDtype = context->GetAttrs()->GetBool(1);
+    if (keepQkDtype == nullptr || (*keepQkDtype && context->GetInputDataType(0) != ge::DT_BF16)) {
+        return ge::GRAPH_FAILED;
+    }
+    const auto qkType = *keepQkDtype ? ge::DT_BF16 : ge::DT_FLOAT16;
+    context->SetOutputDataType(OUTPUTINDEX0, qkType);
+    context->SetOutputDataType(OUTPUTINDEX1, qkType);
     context->SetOutputDataType(OUTPUTINDEX2, ge::DT_FLOAT16);
     return ge::GRAPH_SUCCESS;
 }
 
-IMPL_OP_INFERSHAPE(LaPreprocess)
-    .InferShape(LaPreprocessInferShape)
-    .InferDataType(LaPreprocessInferDtype);
+IMPL_OP_INFERSHAPE(LaPreprocess).InferShape(LaPreprocessInferShape).InferDataType(LaPreprocessInferDtype);
 
 } // namespace ops

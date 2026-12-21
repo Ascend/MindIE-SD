@@ -13,30 +13,61 @@
 # pylint: disable=duplicate-code
 
 import os
-import sys
 import unittest
-import torch
-import torch_npu
 
+import pytest
+import torch
+
+from tests.ops.device_support import init_test_device, native_test
+from tests.ops.la_preprocess.cases import DEFAULT_SEED, PATHS
+from tests.ops.la_preprocess.workload import Case, check_accuracy, log_inputs, make_inputs, run_operator
+
+if os.getenv("MINDIE_TEST_MODE") == "CPU":
+    pytest.skip("Requires a real NPU", allow_module_level=True)
+
+DEVICE = init_test_device()
+
+from mindiesd.compilation import MindieSDBackend
 from mindiesd.layers.flash_attn.ascend_laser_preprocess import la_preprocess
 from mindiesd.utils.exception import ParametersInvalid
-from tests.ops.device_support import native_test
-
-# 加载自定义库
-if os.environ.get("MINDIE_TEST_MODE", "ALL") != "CPU":
-    from mindiesd.layers.register_ops import _load_mindie_ops_library  # pylint: disable=ungrouped-imports
-
-    _load_mindie_ops_library()
 
 
-@unittest.skipIf(
-    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
-)
+def small_cases():
+    for dim in (128, 256):
+        for dtype, qk_dtype in PATHS:
+            # Padding-only cores read the zero buffer before any input copy.
+            case = Case(1, 1, 1, 1, 2, dim, 256, dtype, qk_dtype, "normal")
+            yield pytest.param(case, id=case.name)
+
+            # At this head count a single token fits in the available UB.
+            heads = (188160 - dim * 2) // (dim * (6 if dtype == "bf16" else 2))
+            for lengths, align, n, distribution in (
+                ((1, 1, 1), 1, 3, "normal"),
+                ((9, 5, 4), 4, 3, "uniform"),
+                ((513, 257, 255), 256, 3, "normal"),
+                ((1, 2, 1), 2, heads, "uniform"),
+            ):
+                case = Case(2, *lengths, n, dim, align, dtype, qk_dtype, distribution)
+                yield pytest.param(case, id=case.name)
+
+
+@pytest.mark.parametrize("case", list(small_cases()))
+@native_test("la_preprocess")
+def test_preprocess_accuracy(case, record_property):
+    inputs = make_inputs(case)
+    resident = tuple(x.to(DEVICE) for x in inputs)
+    log_inputs(case, resident)
+    actual = run_operator(case, resident)
+    results = {}
+    record_property("metrics", results)
+    check_accuracy(case, inputs, actual, small=True, device=DEVICE, results=results)
+
+
 @native_test("la_preprocess")
 class TestLaPreprocessMindieSd(unittest.TestCase):
     def setUp(self):
-        self.device = torch.device("npu:0")
-        torch.npu.set_device(self.device)
+        self.device = DEVICE
+        torch.npu.manual_seed(DEFAULT_SEED)
 
         self.batch = 1
         self.head_num = 2
@@ -70,6 +101,81 @@ class TestLaPreprocessMindieSd(unittest.TestCase):
         self.assertEqual(out_query.shape, expected_query_shape)
         self.assertEqual(out_key.shape, expected_kv_shape)
         self.assertEqual(out_value.shape, expected_kv_shape)
+
+    def test_head_dim_against_reference(self):
+        align_len = 256
+        generator = torch.Generator().manual_seed(42)
+        for head_dim in (128, 256):
+            for dtype, qk_dtype in ((torch.bfloat16, None), (torch.float16, None), (torch.bfloat16, torch.bfloat16)):
+                with self.subTest(head_dim=head_dim, dtype=dtype, qk_dtype=qk_dtype):
+                    lengths = (513, 257, 255 if qk_dtype == torch.bfloat16 else 256)
+                    inputs = [torch.randn(2, length, 3, head_dim, generator=generator).to(dtype) for length in lengths]
+                    if qk_dtype == torch.bfloat16:
+                        for tensor in inputs[:2]:
+                            tensor[0, 0, 0, :2] = torch.tensor([131072.0, -131072.0])
+                            # Negative zero, a subnormal and a NaN with a nonzero payload.
+                            tensor.view(torch.int16)[0, 0, 0, 2:5] = torch.tensor([-32768, 1, 0x7FC1])
+                    query, key, value = (tensor.to(self.device) for tensor in inputs)
+                    outputs = torch.ops.mindiesd.la_preprocess(
+                        query, key, value, align_len, q_dtype=qk_dtype, k_dtype=qk_dtype
+                    )
+                    expected_dtypes = (qk_dtype or torch.float16, qk_dtype or torch.float16, torch.float16)
+                    for source, actual, out_dtype in zip(inputs, outputs, expected_dtypes):
+                        length = source.size(1)
+                        padded_length = self._get_padded_length(length, align_len)
+                        expected = torch.zeros(2, 3, padded_length, head_dim, dtype=out_dtype)
+                        expected[:, :, :length] = source.transpose(1, 2)
+                        self.assertEqual(actual.dtype, expected.dtype)
+                        self.assertTrue(torch.equal(actual.cpu().view(torch.int16), expected.view(torch.int16)))
+
+    def test_invalid_dtypes_raise(self):
+        bf16, fp16 = torch.bfloat16, torch.float16
+        x = self.key
+        y = x.half()
+        for args in (
+            (x, x, x, 256, bf16),
+            (x, x, x, 256, None, bf16),
+            (x, x, x, 256, bf16, bf16, bf16),
+            (x, x, x, 256, torch.float32, torch.float32),
+            (y, y, y, 256, bf16, bf16),
+            (x, y, x, 256, fp16, fp16, fp16),
+        ):
+            with self.assertRaises(RuntimeError):
+                torch.ops.mindiesd.la_preprocess(*args)
+
+    def test_unsupported_head_dim_raises(self):
+        tensor = torch.zeros(1, 1, 2, 192, dtype=self.dtype, device=self.device)
+        with self.assertRaises(RuntimeError):
+            torch.ops.mindiesd.la_preprocess(tensor, tensor, tensor, self.align_len)
+
+    def test_meta_rejects_unsupported_head_dim(self):
+        tensor = torch.empty(1, 1, 2, 192, dtype=torch.bfloat16, device="meta")
+        with self.assertRaisesRegex(ValueError, "head_dim must be 128 or 256"):
+            torch.ops.mindiesd.la_preprocess(tensor, tensor, tensor, 256)
+
+    def test_token_exceeding_ub_raises(self):
+        tensor = torch.zeros(1, 1, 1024, 256, dtype=torch.bfloat16, device=self.device)
+        for qk_dtype in (None, torch.bfloat16):
+            with self.assertRaises(RuntimeError):
+                torch.ops.mindiesd.la_preprocess(tensor, tensor, tensor, 1, qk_dtype, qk_dtype)
+
+    def test_single_token_ub_boundary(self):
+        # With 188160 usable bytes, D=256 needs 512 bytes for padding and 1536 (BF16) or 512 (FP16) per head.
+        for dtype, qk_dtype, max_heads in (
+            (torch.bfloat16, None, 122),
+            (torch.bfloat16, torch.bfloat16, 122),
+            (torch.float16, None, 366),
+        ):
+            with self.subTest(dtype=dtype, qk_dtype=qk_dtype):
+                x = torch.ones(1, 1, max_heads, 256, dtype=dtype, device=self.device)
+                outputs = torch.ops.mindiesd.la_preprocess(x, x, x, 1, q_dtype=qk_dtype, k_dtype=qk_dtype)
+                for output in outputs:
+                    self.assertEqual(output.shape, (1, max_heads, 1, 256))
+                    self.assertTrue(torch.equal(output.cpu(), torch.ones_like(output, device="cpu")))
+
+                large = torch.ones(1, 1, max_heads + 1, 256, dtype=dtype, device=self.device)
+                with self.assertRaises(RuntimeError):
+                    torch.ops.mindiesd.la_preprocess(large, large, large, 1, q_dtype=qk_dtype, k_dtype=qk_dtype)
 
     def test_la_preprocess_consistency(self):
         out_query1, out_key1, out_value1 = torch.ops.mindiesd.la_preprocess(
@@ -131,6 +237,18 @@ class TestLaPreprocessMindieSd(unittest.TestCase):
 
         expected_shape = (self.batch, self.head_num, self.qseqlen, self.head_dim)
         self.assertEqual(attention_out.shape, expected_shape)
+
+    def test_mixed_output_with_la(self):
+        q, k, v = torch.ops.mindiesd.la_preprocess(
+            torch.zeros_like(self.query),
+            torch.zeros_like(self.key),
+            torch.ones_like(self.value),
+            q_dtype=torch.bfloat16,
+            k_dtype=torch.bfloat16,
+        )
+        _, output = torch.ops.mindiesd.la(q, k, v, head_num=self.head_num, pre_tokens=k.size(2) - self.kvseqlen)
+        self.assertEqual(output.dtype, torch.bfloat16)
+        self.assertTrue(torch.equal(output, torch.ones_like(output)))
 
     def test_dtype_conversion(self):
         """测试数据类型转换 - 算子会将bfloat16转换为float16"""
@@ -303,6 +421,48 @@ class TestLaPreprocessMindieSd(unittest.TestCase):
             la_preprocess(self.query, self.key, value_bad, self.align_len)
         self.assertIn("value head dimensions mismatch", str(ctx.exception).lower())
 
+    def test_laser_attention_preprocess_fake_shape(self):
+        class LaserAttentionPreprocessModel(torch.nn.Module):
+            def forward(self, query, key, value, align_len):
+                return torch.ops.mindiesd.la_preprocess(query, key, value, align_len)
 
-if __name__ == "__main__":
-    unittest.main(argv=[""], exit=False)
+        batch_size = 2
+        seq_len = 64
+        head_num = 8
+        head_dim = 128
+        align_len = 32
+
+        query = torch.randn(batch_size, seq_len, head_num, head_dim, dtype=torch.float16, device=self.device)
+        key = torch.randn(batch_size, seq_len, head_num, head_dim, dtype=torch.float16, device=self.device)
+        value = torch.randn(batch_size, seq_len, head_num, head_dim, dtype=torch.float16, device=self.device)
+
+        model = LaserAttentionPreprocessModel()
+        compiled_model = torch.compile(model, backend=MindieSDBackend())
+
+        output_original = model(query, key, value, align_len)
+        output_compiled = compiled_model(query, key, value, align_len)
+
+        self.assertEqual(len(output_original), len(output_compiled))
+        for orig, comp in zip(output_original, output_compiled):
+            self.assertEqual(orig.shape, comp.shape)
+
+    def test_laser_attention_preprocess_extended_outputs(self):
+        class LaserAttentionPreprocessModel(torch.nn.Module):
+            def forward(self, query, key, value, qk_dtype):
+                return torch.ops.mindiesd.la_preprocess(query, key, value, 256, q_dtype=qk_dtype, k_dtype=qk_dtype)
+
+        model = LaserAttentionPreprocessModel()
+        compiled_model = torch.compile(model, backend=MindieSDBackend())
+        for head_dim in (128, 256):
+            for dtype, qk_dtype in ((torch.bfloat16, None), (torch.float16, None), (torch.bfloat16, torch.bfloat16)):
+                with self.subTest(head_dim=head_dim, dtype=dtype, qk_dtype=qk_dtype):
+                    inputs = [torch.randn(2, s, 3, head_dim, dtype=dtype, device=self.device) for s in (513, 257, 256)]
+                    original = model(*inputs, qk_dtype)
+                    compiled = compiled_model(*inputs, qk_dtype)
+                    meta_inputs = [torch.empty_like(t, device="meta") for t in inputs]
+                    fake = model(*meta_inputs, qk_dtype)
+                    self.assertEqual(len(compiled), len(original))
+                    self.assertEqual(len(fake), len(original))
+                    for orig, comp, meta in zip(original, compiled, fake):
+                        self.assertEqual((meta.shape, meta.dtype), (orig.shape, orig.dtype))
+                        self.assertEqual((comp.shape, comp.dtype), (orig.shape, orig.dtype))

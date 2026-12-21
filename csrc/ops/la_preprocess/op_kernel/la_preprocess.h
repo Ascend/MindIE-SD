@@ -14,22 +14,17 @@
 
 #include <kernel_operator.h>
 
-
 namespace mmdit_ops {
 
 namespace kernels {
 
-template <typename T, typename DST, int32_t HEAD_DIM = 128, int32_t QUEUE_DEPTH = 1>
+template <typename T, typename DST, int32_t HEAD_DIM = 128, int32_t QUEUE_DEPTH = 1, typename QK_DST = DST>
 class LaPreprocess {
-public:
-    __aicore__ inline LaPreprocess()
-        : blockIdx_(AscendC::GetBlockIdx()), blockDim_(AscendC::GetBlockNum()) {}
+  public:
+    __aicore__ inline LaPreprocess() : blockIdx_(AscendC::GetBlockIdx()), blockDim_(AscendC::GetBlockNum()) {}
 
-    __aicore__ inline void Init(
-        GM_ADDR query, GM_ADDR key, GM_ADDR value,
-        GM_ADDR outQuery, GM_ADDR outKey, GM_ADDR outValue,
-        const LaPreprocessTilingData *tiling, AscendC::TPipe *pipe)
-    {
+    __aicore__ inline void Init(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR outQuery, GM_ADDR outKey,
+        GM_ADDR outValue, const LaPreprocessTilingData *tiling, AscendC::TPipe *pipe) {
         batchSize_ = tiling->batchSize;
         headNum_ = tiling->headNum;
 
@@ -42,37 +37,38 @@ public:
 
         if constexpr (std::is_same_v<T, bfloat16_t>) {
             blockSeqLen_ =
-                (ubSize_ - HEAD_DIM * sizeof(T)) /
-                (QUEUE_DEPTH * headNum_ * HEAD_DIM) / (sizeof(float) + sizeof(T));
+                (ubSize_ - HEAD_DIM * sizeof(T)) / (QUEUE_DEPTH * headNum_ * HEAD_DIM) / (sizeof(float) + sizeof(T));
         } else {
-            blockSeqLen_ =
-                (ubSize_ - HEAD_DIM * sizeof(T)) /
-                (QUEUE_DEPTH * headNum_ * HEAD_DIM) / sizeof(T);
+            blockSeqLen_ = (ubSize_ - HEAD_DIM * sizeof(T)) / (QUEUE_DEPTH * headNum_ * HEAD_DIM) / sizeof(T);
         }
 
         pipe_ = pipe;
 
-        InitBuffers();
+        InitBuffers<QK_DST>();
         InitGlobal(query, key, value, outQuery, outKey, outValue);
     }
 
-    __aicore__ inline void Process()
-    {
+    __aicore__ inline void Process() {
         SplitTask(qSeqLen_);
         CopyData(outQueryGm_, queryGm_);
 
         SplitTask(kSeqLen_);
         CopyData(outKeyGm_, keyGm_);
 
+        if constexpr (!std::is_same_v<QK_DST, DST>) {
+            // Finish Q/K writes before reusing the bound queue's UB for V's cast buffers.
+            AscendC::PipeBarrier<PIPE_ALL>();
+            pipe_->Reset();
+            InitBuffers<DST>();
+        }
         SplitTask(vSeqLen_);
         CopyData(outValueGm_, valueGm_);
     }
 
-private:
-    __aicore__ inline void InitBuffers()
-    {
+  private:
+    template <typename OUT> __aicore__ inline void InitBuffers() {
         bufLen_ = blockSeqLen_ * headNum_ * HEAD_DIM;
-        if constexpr (std::is_same_v<T, bfloat16_t>) {
+        if constexpr (!std::is_same_v<T, OUT>) {
             pipe_->InitBuffer(inQue_, QUEUE_DEPTH, bufLen_ * sizeof(float));
             pipe_->InitBuffer(outQue_, QUEUE_DEPTH, bufLen_ * sizeof(T));
         } else {
@@ -80,24 +76,25 @@ private:
         }
         pipe_->InitBuffer(zeroBuf_, HEAD_DIM * sizeof(DST));
 
-        zeroTensor_ = zeroBuf_.Get<DST>();
-        AscendC::Duplicate<DST>(zeroTensor_, static_cast<DST>(0.0), HEAD_DIM);
+        auto zeroTensor = zeroBuf_.Get<DST>();
+        AscendC::Duplicate<DST>(zeroTensor, static_cast<DST>(0.0), HEAD_DIM);
+        // PadOut reads zeroBuf_ directly, without a queue to synchronize the vector write with MTE3.
+        const auto zeroReady = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE3));
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(zeroReady);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(zeroReady);
     }
 
     __aicore__ inline void InitGlobal(
-        GM_ADDR query, GM_ADDR key, GM_ADDR value,
-        GM_ADDR outQuery, GM_ADDR outKey, GM_ADDR outValue)
-    {
+        GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR outQuery, GM_ADDR outKey, GM_ADDR outValue) {
         queryGm_.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(query));
         keyGm_.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(key));
         valueGm_.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(value));
-        outQueryGm_.SetGlobalBuffer(reinterpret_cast<__gm__ DST *>(outQuery));
-        outKeyGm_.SetGlobalBuffer(reinterpret_cast<__gm__ DST *>(outKey));
+        outQueryGm_.SetGlobalBuffer(reinterpret_cast<__gm__ QK_DST *>(outQuery));
+        outKeyGm_.SetGlobalBuffer(reinterpret_cast<__gm__ QK_DST *>(outKey));
         outValueGm_.SetGlobalBuffer(reinterpret_cast<__gm__ DST *>(outValue));
     }
 
-    __aicore__ inline void SplitTask(uint32_t seqLen)
-    {
+    __aicore__ inline void SplitTask(uint32_t seqLen) {
         uint32_t tailLen = 0;
 
         curSeqLen_ = seqLen;
@@ -128,9 +125,8 @@ private:
         }
     }
 
-    __aicore__ inline void CopyIn(const AscendC::GlobalTensor<T>& src, uint32_t seqLen)
-    {
-        if constexpr (std::is_same_v<T, bfloat16_t>) {
+    template <typename OUT> __aicore__ inline void CopyIn(const AscendC::GlobalTensor<T> &src, uint32_t seqLen) {
+        if constexpr (!std::is_same_v<T, OUT>) {
             AscendC::LocalTensor<T> srcLocal = inQue_.template AllocTensor<T>();
 
             AscendC::DataCopyExtParams inCopyParams{
@@ -142,13 +138,11 @@ private:
             AscendC::LocalTensor<T> castLocal = inQue_.template DeQue<T>();
             AscendC::LocalTensor<DST> dstLocal = outQue_.template AllocTensor<DST>();
 
-            AscendC::Cast<float, T>(
-                castLocal.template ReinterpretCast<float>(), castLocal[bufLen_],
+            AscendC::Cast<float, T>(castLocal.template ReinterpretCast<float>(), castLocal[bufLen_],
                 AscendC::RoundMode::CAST_NONE, bufLen_);
             AscendC::PipeBarrier<PIPE_V>();
             AscendC::Cast<DST, float>(
-                dstLocal, castLocal.template ReinterpretCast<float>(),
-                AscendC::RoundMode::CAST_RINT, bufLen_);
+                dstLocal, castLocal.template ReinterpretCast<float>(), AscendC::RoundMode::CAST_RINT, bufLen_);
 
             outQue_.EnQue(dstLocal);
             inQue_.FreeTensor(castLocal);
@@ -164,9 +158,8 @@ private:
         }
     }
 
-    __aicore__ inline void CopyOut(const AscendC::GlobalTensor<DST>& dst, uint32_t seqLen)
-    {
-        if constexpr (std::is_same_v<T, bfloat16_t>) {
+    template <typename OUT> __aicore__ inline void CopyOut(const AscendC::GlobalTensor<OUT> &dst, uint32_t seqLen) {
+        if constexpr (!std::is_same_v<T, OUT>) {
             AscendC::LocalTensor<DST> dstLocal = outQue_.template DeQue<DST>();
 
             uint32_t dstStride = (curSeqAlignLen_ - 1) * HEAD_DIM * sizeof(DST);
@@ -174,55 +167,56 @@ private:
             for (uint32_t i = 0; i < seqLen; ++i) {
                 AscendC::DataCopyExtParams outCopyParams{
                     static_cast<uint16_t>(headNum_), HEAD_DIM * sizeof(T), 0, dstStride, 0};
-                AscendC::DataCopyPad(dst[i * HEAD_DIM], dstLocal[i * headNum_ * HEAD_DIM], outCopyParams);
+                AscendC::DataCopyPad(
+                    dst[static_cast<uint64_t>(i) * HEAD_DIM], dstLocal[i * headNum_ * HEAD_DIM], outCopyParams);
             }
 
             outQue_.FreeTensor(dstLocal);
         } else {
-            AscendC::LocalTensor<DST> dstLocal = movQueBind_.template DeQue<DST>();
+            AscendC::LocalTensor<OUT> dstLocal = movQueBind_.template DeQue<OUT>();
 
-            uint32_t dstStride = (curSeqAlignLen_ - 1) * HEAD_DIM * sizeof(DST);
+            uint32_t dstStride = (curSeqAlignLen_ - 1) * HEAD_DIM * sizeof(OUT);
 
             for (uint32_t i = 0; i < seqLen; ++i) {
                 AscendC::DataCopyExtParams outCopyParams{
-                    static_cast<uint16_t>(headNum_), HEAD_DIM * sizeof(DST), 0, dstStride, 0};
-                AscendC::DataCopyPad(dst[i * HEAD_DIM], dstLocal[i * headNum_ * HEAD_DIM], outCopyParams);
+                    static_cast<uint16_t>(headNum_), HEAD_DIM * sizeof(OUT), 0, dstStride, 0};
+                AscendC::DataCopyPad(
+                    dst[static_cast<uint64_t>(i) * HEAD_DIM], dstLocal[i * headNum_ * HEAD_DIM], outCopyParams);
             }
 
             movQueBind_.FreeTensor(dstLocal);
         }
     }
 
-    __aicore__ inline void PadOut(const AscendC::GlobalTensor<DST>& dst, uint32_t seqLen)
-    {
+    template <typename OUT> __aicore__ inline void PadOut(const AscendC::GlobalTensor<OUT> &dst, uint32_t seqLen) {
+        // Positive zero has the same bits in FP16 and BF16.
+        auto zeroTensor = zeroBuf_.Get<OUT>();
         for (uint32_t i = 0; i < headNum_; ++i) {
+            const uint64_t headOffset = static_cast<uint64_t>(i) * curSeqAlignLen_ * HEAD_DIM;
             for (uint32_t j = 0; j < seqLen; ++j) {
-                AscendC::DataCopyExtParams outCopyParams{
-                    1, HEAD_DIM * sizeof(DST), 0, 0, 0};
-                AscendC::DataCopyPad(
-                    dst[j * HEAD_DIM + i * curSeqAlignLen_ * HEAD_DIM], zeroTensor_, outCopyParams);
+                AscendC::DataCopyExtParams outCopyParams{1, HEAD_DIM * sizeof(OUT), 0, 0, 0};
+                AscendC::DataCopyPad(dst[headOffset + static_cast<uint64_t>(j) * HEAD_DIM], zeroTensor, outCopyParams);
             }
         }
     }
 
-    __aicore__ inline void CopyData(const AscendC::GlobalTensor<DST>& dst, const AscendC::GlobalTensor<T>& src)
-    {
+    template <typename OUT>
+    __aicore__ inline void CopyData(const AscendC::GlobalTensor<OUT> &dst, const AscendC::GlobalTensor<T> &src) {
         for (uint32_t i = 0; i < batchSize_; ++i) {
-            uint32_t inBatchOffset = i * curSeqLen_ * headNum_ * HEAD_DIM;
-            uint32_t outBatchOffset = i * curSeqAlignLen_ * headNum_ * HEAD_DIM;
+            const uint64_t inBatchOffset = static_cast<uint64_t>(i) * curSeqLen_ * headNum_ * HEAD_DIM;
+            const uint64_t outBatchOffset = static_cast<uint64_t>(i) * curSeqAlignLen_ * headNum_ * HEAD_DIM;
 
             if (singlePadSeqLen_ > 0) {
-                PadOut(dst[outBatchOffset + curPadSeq_ * HEAD_DIM], singlePadSeqLen_);
+                PadOut(dst[outBatchOffset + static_cast<uint64_t>(curPadSeq_) * HEAD_DIM], singlePadSeqLen_);
             }
 
             for (uint32_t j = curSeq_; j < curSeq_ + singleSeqLen_; j += blockSeqLen_) {
                 uint32_t seqLen =
-                    j + blockSeqLen_ > curSeq_ + singleSeqLen_ ?
-                    curSeq_ + singleSeqLen_ - j : blockSeqLen_;
+                    j + blockSeqLen_ > curSeq_ + singleSeqLen_ ? curSeq_ + singleSeqLen_ - j : blockSeqLen_;
 
-                CopyIn(src[inBatchOffset + j * headNum_ * HEAD_DIM], seqLen);
-
-                CopyOut(dst[outBatchOffset + j * HEAD_DIM], seqLen);
+                const uint64_t tokenOffset = static_cast<uint64_t>(j) * HEAD_DIM;
+                CopyIn<OUT>(src[inBatchOffset + tokenOffset * headNum_], seqLen);
+                CopyOut(dst[outBatchOffset + tokenOffset], seqLen);
             }
         }
     }
@@ -257,13 +251,11 @@ private:
     AscendC::TQueBind<AscendC::TPosition::VECIN, AscendC::TPosition::VECOUT, QUEUE_DEPTH> movQueBind_;
     AscendC::TBuf<AscendC::TPosition::VECCALC> zeroBuf_;
 
-    AscendC::LocalTensor<DST> zeroTensor_;
-
     AscendC::GlobalTensor<T> queryGm_;
     AscendC::GlobalTensor<T> keyGm_;
     AscendC::GlobalTensor<T> valueGm_;
-    AscendC::GlobalTensor<DST> outQueryGm_;
-    AscendC::GlobalTensor<DST> outKeyGm_;
+    AscendC::GlobalTensor<QK_DST> outQueryGm_;
+    AscendC::GlobalTensor<QK_DST> outKeyGm_;
     AscendC::GlobalTensor<DST> outValueGm_;
 
     AscendC::TPipe *pipe_ = nullptr;

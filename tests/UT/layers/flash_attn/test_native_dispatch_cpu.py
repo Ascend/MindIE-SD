@@ -78,6 +78,15 @@ def test_laser_preprocess_returns_contiguous_cpu_outputs(monkeypatch):
         torch.testing.assert_close(output, expected)
 
 
+def test_laser_preprocess_forwards_output_dtypes(monkeypatch):
+    monkeypatch.setattr(pre, 'is_a5_device', lambda: False)
+    query = torch.empty(1, 4, 2, 256, dtype=torch.bfloat16)
+    native = MagicMock(return_value=(query, query, query.half()))
+    monkeypatch.setattr(torch.ops.mindiesd, 'la_preprocess', native, raising=False)
+    pre.la_preprocess(query, query, query, q_dtype=torch.bfloat16, k_dtype=torch.bfloat16, v_dtype=torch.float16)
+    native.assert_called_once_with(query, query, query, 256, torch.bfloat16, torch.bfloat16, torch.float16)
+
+
 @pytest.mark.parametrize('kind', ['a5', 'query_rank', 'key_rank', 'value_rank', 'key_heads', 'value_heads'])
 def test_laser_preprocess_rejects_invalid_contract_before_kernel(monkeypatch, kind):
     monkeypatch.setattr(pre, 'is_a5_device', lambda: kind == 'a5')
