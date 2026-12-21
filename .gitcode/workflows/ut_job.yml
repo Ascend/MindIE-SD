@@ -31,7 +31,6 @@ jobs:
       - name: Execute_shell
         run: |-
           WORKSPACE=${{atomgit.workspace}}
-          arch=`uname -m`
           python_3rdparty_path=/opt/buildtools/python-3.11.4/lib/python3.11/site-packages
           source /usr/local/Ascend/ascend-toolkit/set_env.sh
           export PYTHONPATH=${python_3rdparty_path}:$PYTHONPATH
@@ -39,7 +38,7 @@ jobs:
           cd ${WORKSPACE}/build
           sh build.sh
 
-          if [ ${arch} == aarch64 -a -f ${WORKSPACE}/tests/run_UT_test.sh ]; then
+          if [ -f "${WORKSPACE}/tests/run_UT_test.sh" ]; then
               pip list| grep torch
               TRITON_ASCEND_VER=$(grep -oP 'triton-ascend\s*==\s*\K[0-9][^\s;]*' "${WORKSPACE}/requirements.txt")
               if [ -z "${TRITON_ASCEND_VER}" ]; then
@@ -65,13 +64,7 @@ jobs:
               export LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/$(uname -i)-linux/devlib:$LD_LIBRARY_PATH
               export LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/$(uname -i)-linux/lib64:$LD_LIBRARY_PATH
 
-              cd ${WORKSPACE}/tests
-              sed -i '$d' run_UT_test.sh
-              bash run_UT_test.sh 2>&1 |tee build.log
-              if  cat build.log|grep OK ; then
-                  echo dt success
-              else
-                  echo dt failed
-                  exit 1
-              fi
+              set -eo pipefail
+              cd "${WORKSPACE}/tests"
+              bash run_UT_test.sh 2>&1 | tee build.log
           fi

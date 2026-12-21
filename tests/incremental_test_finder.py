@@ -280,180 +280,197 @@ class SourceDependencyAnalyzer:
 class TestMapper:
     """源码与测试用例映射器"""
 
-    # 源码路径到测试路径的映射规则
+    # 测试路径相对于各套件根目录，同名 CPU 和 NPU 用例均需选中。
+    SUITE_ROOTS = ("tests/UT", "tests/ops")
+    LA_PREPROCESS = "la_preprocess/test_la_preprocess.py"
+    LA_FUSED = "layers/flash_attn/laser_attention/test_laser_fused_preprocess.py"
+    LA_TESTS = ("plugin/test_la.py", LA_PREPROCESS, LA_FUSED)
     MAPPING_RULES = {
         # 精确匹配
         "exact": {
+            "examples/minimax-h3/merge_flashgen_lora.py": ["examples/test_minimax_h3_merge.py"],
+            "mindiesd/layers/flash_attn/ascend_laser_attention.py": [LA_FUSED],
             "mindiesd/layers/flash_attn/attention_forward.py": [
-                "tests/layers/flash_attn/test_attn_forward.py",
-                "tests/layers/flash_attn/test_attention_func.py",
+                LA_FUSED,
+                "layers/flash_attn/test_attn_forward.py",
+                "layers/flash_attn/test_attention_func.py",
             ],
             "mindiesd/layers/flash_attn/attention_forward_varlen.py": [
-                "tests/layers/flash_attn/test_attention_forward_varlen.py",
+                "layers/flash_attn/test_attention_forward_varlen.py",
             ],
             "mindiesd/layers/flash_attn/sparse_flash_attn.py": [
-                "tests/layers/flash_attn/test_sparse_attention.py",
+                "layers/flash_attn/test_sparse_attention.py",
             ],
             "mindiesd/cache_agent/cache_agent.py": [
-                "tests/UT/cache/test_cache_agent.py",
-                "tests/UT/cache/test_cache_hook_semantics.py",
+                "cache/test_cache_agent.py",
+                "cache/test_cache_hook_semantics.py",
             ],
             "mindiesd/cache_agent/attention_cache.py": [
-                "tests/UT/cache/test_attention_cache.py",
-                "tests/UT/cache/test_cache_hook_semantics.py",
+                "cache/test_attention_cache.py",
+                "cache/test_cache_hook_semantics.py",
             ],
             "mindiesd/cache_agent/dit_block_cache.py": [
-                "tests/UT/cache/test_dit_block_cache.py",
-                "tests/UT/cache/test_cache_hook_semantics.py",
+                "cache/test_dit_block_cache.py",
+                "cache/test_cache_hook_semantics.py",
             ],
             "mindiesd/cache_agent/cache.py": [
-                "tests/UT/cache/test_cache_agent.py",
-                "tests/UT/cache/test_cache_hook_semantics.py",
+                "cache/test_cache_agent.py",
+                "cache/test_cache_hook_semantics.py",
             ],
             "mindiesd/quantization/quantize.py": [
-                "tests/quantization/test_quantize.py",
+                "quantization/test_quantize.py",
             ],
             "mindiesd/quantization/config.py": [
-                "tests/quantization/test_config.py",
+                "quantization/test_config.py",
             ],
             "mindiesd/quantization/layer.py": [
-                "tests/quantization/test_layer.py",
+                "quantization/test_layer.py",
             ],
             "mindiesd/quantization/mode.py": [
-                "tests/quantization/test_mode.py",
+                "quantization/test_mode.py",
             ],
             "mindiesd/quantization/utils.py": [
-                "tests/quantization/test_quant_utils.py",
+                "quantization/test_quant_utils.py",
             ],
             "mindiesd/compilation/mindie_sd_backend.py": [
-                "tests/compilation/test_backend.py",
-                "tests/compilation/test_aclgraph_backend.py",
-                "tests/UT/compilation/test_aclgraph_config.py",
+                "compilation/test_backend_contract_cpu.py",
+                "compilation/test_backend_coverage_cpu.py",
+                "compilation/test_backend_mode.py",
+                "compilation/test_aclgraph_backend.py",
+                "compilation/test_aclgraph_config.py",
             ],
             "mindiesd/compilation/aclgraph_backend.py": [
-                "tests/compilation/test_aclgraph_backend.py",
-                "tests/UT/compilation/test_aclgraph_config.py",
+                "compilation/test_aclgraph_backend.py",
+                "compilation/test_aclgraph_config.py",
             ],
             "mindiesd/compilation/compiliation_config.py": [
-                "tests/compilation/test_aclgraph_backend.py",
-                "tests/UT/compilation/test_aclgraph_config.py",
+                "compilation/test_aclgraph_backend.py",
+                "compilation/test_aclgraph_config.py",
             ],
             "mindiesd/layers/norm.py": [
-                "tests/layers/test_norm.py",
-                "tests/layers/test_rmsnorm.py",
-                "tests/layers/test_layernorm.py",
+                "layers/test_norm.py",
+                "layers/test_rmsnorm.py",
+                "layers/test_layernorm.py",
             ],
             "mindiesd/layers/adalayernorm.py": [
-                "tests/layers/test_adalayernorm.py",
+                "layers/test_adalayernorm.py",
             ],
             "mindiesd/layers/rope.py": [
-                "tests/layers/test_rope.py",
+                "layers/test_rope.py",
             ],
             "mindiesd/layers/activation.py": [
-                "tests/layers/test_activation.py",
+                "layers/test_activation.py",
             ],
             "mindiesd/layers/_custom_ops.py": [
-                "tests/ops/la_preprocess/test_la_preprocess.py",
-                "tests/layers/test_custom_ops.py",
-                "tests/layers/test_apply_rotary_pos_emb.py",
+                LA_PREPROCESS,
+                "layers/test_custom_ops.py",
+                "layers/test_apply_rotary_pos_emb.py",
             ],
             "mindiesd/layers/register_ops.py": [
-                "tests/layers/test_register_ops.py",
+                "layers/test_register_ops.py",
             ],
             # CSRC 算子实现源码映射到 Layers 测试（因为 layers 调用这些算子）
             "csrc/ops/laser_attention/op_kernel/laser_attention.cpp": [
-                "tests/plugin/test_la.py",
-                "tests/ops/la_preprocess/test_la_preprocess.py",
-                "tests/layers/flash_attn/test_attn_forward.py",
-                "tests/layers/flash_attn/test_attention_func.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/flash_attn/test_attn_forward.py",
+                "layers/flash_attn/test_attention_func.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/ops/la_preprocess/op_kernel/la_preprocess.cpp": [
-                "tests/plugin/test_la.py",
-                "tests/ops/la_preprocess/test_la_preprocess.py",
-                "tests/layers/flash_attn/test_attn_forward.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/flash_attn/test_attn_forward.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/ops/ada_block_sparse_attention/op_kernel/ada_block_sparse_attention.cpp": [
-                "tests/layers/flash_attn/test_sparse_attention.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/flash_attn/test_sparse_attention.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/ops/sparse_block_estimate/op_kernel/sparse_block_estimate.cpp": [
-                "tests/plugin/test_sparseblockestimate.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/plugin/la.cpp": [
-                "tests/plugin/test_la.py",
-                "tests/ops/la_preprocess/test_la_preprocess.py",
-                "tests/layers/flash_attn/test_attn_forward.py",
-                "tests/layers/flash_attn/test_attention_func.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/flash_attn/test_attn_forward.py",
+                "layers/flash_attn/test_attention_func.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/plugin/ada_block_sparse_attention.cpp": [
-                "tests/layers/flash_attn/test_sparse_attention.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/flash_attn/test_sparse_attention.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/plugin/rope.cpp": [
-                "tests/plugin/test_rope.py",
-                "tests/layers/test_rope.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/test_rope.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/plugin/adalayernorm.cpp": [
-                "tests/plugin/test_adalayernorm.py",
-                "tests/layers/test_adalayernorm.py",
+                "layers/test_adalayernorm.py",
             ],
             "csrc/plugin/layernorm.cpp": [
-                "tests/plugin/test_layernorm.py",
-                "tests/layers/test_norm.py",
-                "tests/layers/test_layernorm.py",
+                "layers/test_norm.py",
+                "layers/test_layernorm.py",
             ],
             "csrc/plugin/frequency_regulator.cpp": [
-                "tests/layers/test_custom_ops.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/plugin/frequency_regulator_register.cpp": [
-                "tests/layers/test_custom_ops.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/plugin/frequency_regulator.h": [
-                "tests/layers/test_custom_ops.py",
+                "layers/test_custom_ops.py",
             ],
             "csrc/plugin/rainfusionattention.cpp": [
-                "tests/plugin/test_rainfusionattention.py",
-                "tests/layers/flash_attn/test_attn_forward.py",
-                "tests/layers/test_custom_ops.py",
+                "layers/flash_attn/test_attn_forward.py",
+                "layers/test_custom_ops.py",
             ],
         },
-        # 模式匹配（通配符）
+        # 按顺序取首个匹配，专用规则放在目录通配符之前。
         "pattern": {
-            "mindiesd/layers/flash_attn/ascend_laser_preprocess.py": "tests/ops/la_preprocess/test_la_preprocess.py",
-            "csrc/ops/la_preprocess/*": "tests/ops/la_preprocess/test_la_preprocess.py",
-            "csrc/plugin/la_preprocess.*": "tests/ops/la_preprocess/test_la_preprocess.py",
-            "tests/ops/la_preprocess/*": "tests/ops/la_preprocess/test_la_preprocess.py",
-            "csrc/ops/ada_block_sparse_attention/*": "tests/ops/plugin/test_ada_block_sparse_attention.py",
-            "csrc/plugin/ada_block_sparse_attention.*": "tests/ops/plugin/test_ada_block_sparse_attention.py",
-            "mindiesd/layers/flash_attn/*.py": "tests/layers/flash_attn/test_*.py",
-            "mindiesd/compilation/patterns/*.py": "tests/compilation/patterns/test_*.py",
-            "mindiesd/eplb/*.py": "tests/eplb/test_*.py",
-            "mindiesd/utils/*.py": "tests/utils/test_*.py",
-            "mindiesd/utils/logs/*.py": "tests/utils/logs/test_*.py",
+            "csrc/plugin/quant_flash_attn*": [
+                "layers/flash_attn/test_quant_flash_attn.py",
+                "quant_flash_attn/test_qfa_accuracy.py",
+            ],
+            "csrc/plugin/eagle_indexed_gate_norm_modulate.*": [
+                "layers/index_modulation/test_indexed_gate_public_cpu.py",
+                "eagle_indexed_gate_norm_modulate/test_eagle_indexed_gate_norm_modulate_accuracy.py",
+            ],
+            "csrc/plugin/la.*": LA_TESTS,
+            "csrc/plugin/la_preprocess.*": LA_TESTS,
+            "csrc/ops/laser_attention/op_*/*": LA_TESTS,
+            "csrc/ops/la_preprocess/*": LA_TESTS,
+            "tests/ops/la_preprocess/*": [LA_PREPROCESS],
+            "csrc/plugin/sparse_block_estimate.*": ["plugin/test_sparseblockestimate.py"],
+            "csrc/ops/sparse_block_estimate/op_*/*": ["plugin/test_sparseblockestimate.py"],
+            "csrc/plugin/adalayernorm.*": ["plugin/test_adalayernorm.py"],
+            "csrc/plugin/layernorm.*": ["plugin/test_layernorm.py"],
+            "csrc/plugin/rainfusionattention.*": ["plugin/test_rainfusionattention.py"],
+            "csrc/plugin/*rope*": ["layers/test_rope.py"],
+            "csrc/ops/ada_block_sparse_attention/*": ["plugin/test_ada_block_sparse_attention.py"],
+            "csrc/plugin/ada_block_sparse_attention.*": ["plugin/test_ada_block_sparse_attention.py"],
+            "mindiesd/layers/flash_attn/ascend_laser_preprocess.py": [
+                LA_PREPROCESS,
+                "layers/flash_attn/test_a5_compatibility.py",
+                "layers/flash_attn/test_native_dispatch_cpu.py",
+                "layers/flash_attn/test_laser_*.py",
+            ],
+            "mindiesd/layers/flash_attn/vsa_tile_attention.py": [
+                "layers/flash_attn/test_vsa_attention.py",
+                "experiments/test_vsa_shared_backend.py",
+            ],
+            "mindiesd/layers/flash_attn/vsa*.py": [
+                "layers/flash_attn/test_vsa_attention.py",
+                "experiments/test_vsa*.py",
+            ],
+            "mindiesd/layers/flash_attn/*.py": ["layers/flash_attn/test_*.py"],
+            "mindiesd/compilation/patterns/*.py": ["compilation/patterns/test_*.py"],
+            "mindiesd/eplb/*.py": ["eplb/test_*.py"],
+            "mindiesd/utils/logs/*.py": ["utils/logs/test_*.py", "utils/test_*.py"],
+            "mindiesd/utils/*.py": ["utils/test_*.py"],
         },
         # 目录匹配
         "directory": {
-            "mindiesd/layers/": "tests/layers/",
-            "mindiesd/cache_agent/": "tests/UT/cache/",
-            "mindiesd/quantization/": "tests/quantization/",
-            "mindiesd/compilation/": "tests/compilation/",
-            "mindiesd/eplb/": "tests/eplb/",
-            "mindiesd/utils/": "tests/utils/",
-        },
-        # C++插件映射
-        "plugin": {
-            "csrc/plugin/": "tests/plugin/",
-            "csrc/ops/laser_attention/op_kernel/": "tests/plugin/",
-            "csrc/ops/laser_attention/op_host/": "tests/plugin/",
-            "csrc/ops/la_preprocess/op_kernel/": "tests/plugin/",
-            "csrc/ops/la_preprocess/op_host/": "tests/plugin/",
-            "csrc/ops/sparse_block_estimate/op_kernel/": "tests/plugin/",
-            "csrc/ops/sparse_block_estimate/op_host/": "tests/plugin/",
+            "mindiesd/layers/": "layers/",
+            "mindiesd/cache_agent/": "cache/",
+            "mindiesd/quantization/": "quantization/",
+            "mindiesd/compilation/": "compilation/",
+            "mindiesd/eplb/": "eplb/",
+            "mindiesd/utils/": "utils/",
         },
     }
 
@@ -541,82 +558,26 @@ class TestMapper:
 
     def _map_to_tests(self, source_path: str) -> list[str]:
         """将源码路径映射到测试路径"""
-        tests = []
-
-        # 1. 精确匹配
-        if source_path in self.MAPPING_RULES["exact"]:
-            tests.extend(self.MAPPING_RULES["exact"][source_path])
-
-        # 2. 模式匹配
-        for pattern, test_pattern in self.MAPPING_RULES["pattern"].items():
+        targets = set(self.MAPPING_RULES["exact"].get(source_path, ()))
+        for pattern, paths in self.MAPPING_RULES["pattern"].items():
             if fnmatch(source_path, pattern):
-                # 将通配符转换为具体文件
-                matched_tests = self._expand_test_pattern(test_pattern)
-                tests.extend(matched_tests)
+                targets.update(paths)
+                break
 
-        # 3. 目录匹配
         for src_dir, test_dir in self.MAPPING_RULES["directory"].items():
             if source_path.startswith(src_dir):
-                # 根据源文件推断测试文件名
-                relative_path = source_path[len(src_dir) :]
-                test_file = self._infer_test_file(relative_path, test_dir)
-                if test_file:
-                    tests.append(test_file)
+                name = os.path.splitext(os.path.basename(source_path))[0]
+                targets.add(os.path.join(test_dir, f"test_{name}.py"))
 
-        # 4. 插件匹配
-        for plugin_dir, test_dir in self.MAPPING_RULES["plugin"].items():
-            if source_path.startswith(plugin_dir):
-                tests.extend(self._find_plugin_tests(source_path, test_dir))
-
-        # 去重并过滤存在的测试文件
-        unique_tests = list(set(tests))
-        return [t for t in unique_tests if self._test_file_exists(t)]
-
-    def _expand_test_pattern(self, pattern: str) -> list[str]:
-        """展开测试文件通配符模式"""
-        full_pattern = os.path.join(self.repo_root, pattern)
-        files = glob.glob(full_pattern)
-        return [os.path.relpath(f, self.repo_root) for f in files]
-
-    def _infer_test_file(self, relative_path: str, test_dir: str) -> str | None:
-        """根据源文件推断测试文件名"""
-        # 去掉.py后缀，加上test_前缀
-        base_name = os.path.basename(relative_path)
-        name_without_ext = os.path.splitext(base_name)[0]
-        test_name = f"test_{name_without_ext}.py"
-        return os.path.join(test_dir, test_name)
-
-    def _find_plugin_tests(self, source_path: str, test_dir: str) -> list[str]:
-        """查找插件相关的测试"""
-        tests = []
-        # 从源文件名推断测试名
-        base_name = os.path.basename(source_path)
-        name_without_ext = os.path.splitext(base_name)[0]
-
-        # 常见的插件测试映射
-        plugin_test_mapping = {
-            "la": ["test_la.py"],
-            "sparse_block_estimate": ["test_sparseblockestimate.py"],
-            "adalayernorm": ["test_adalayernorm.py"],
-            "layernorm": ["test_layernorm.py"],
-            "rope": ["test_rope.py"],
-            "rainfusionattention": ["test_rainfusionattention.py"],
-        }
-
-        name_lower = name_without_ext.lower()
-        for key, test_files in plugin_test_mapping.items():
-            if key in name_lower:
-                for tf in test_files:
-                    test_path = os.path.join(test_dir, tf)
-                    if test_path not in tests:
-                        tests.append(test_path)
-
-        return tests
-
-    def _test_file_exists(self, test_path: str) -> bool:
-        """检查测试文件是否存在"""
-        full_path = os.path.join(self.repo_root, test_path)
-        return os.path.isfile(full_path)
+        selected = set()
+        for suite in self.SUITE_ROOTS:
+            for target in targets:
+                path = os.path.join(suite, target)
+                if glob.has_magic(path):
+                    selected.update(glob.glob(path, root_dir=self.repo_root))
+                elif os.path.isfile(os.path.join(self.repo_root, path)):
+                    selected.add(path)
+        return sorted(selected)
 
 
 class IncrementalTestFinder:

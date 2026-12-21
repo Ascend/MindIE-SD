@@ -16,8 +16,6 @@ else
     python_command=python
 fi
 
-# CI removes the final line of this script before running it. Keep the "OK"
-# marker on the line above the final line so the CI grep still matches.
 "$python_command" "$current_directory/scripts/run_suites.py" --cpu_only "$current_directory/UT" "$@"
 echo "UT OK"
-# CI deletes this last line (sed -i '$d'); do not move it.
+# Older target-branch workflows delete this last line before checking for "UT OK".

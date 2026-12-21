@@ -15,15 +15,19 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file, load_file
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / 'examples/minimax-h3/merge_flashgen_lora.py'
 spec = importlib.util.spec_from_file_location('h3merge', SCRIPT)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-torch.set_num_threads(2)
 
 
 class MergeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.addClassCleanup(torch.set_num_threads, torch.get_num_threads())
+        torch.set_num_threads(2)
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)

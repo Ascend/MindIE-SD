@@ -12,6 +12,7 @@
 
 # pylint: disable=no-member,no-name-in-module
 
+import importlib
 import sys
 import types
 
@@ -68,9 +69,9 @@ def producer(monkeypatch):
         return (query.float() + key.float() * 0.5 + value.view(torch.float8_e4m3fn).float()).to(torch.bfloat16)
 
     layers.get_multi_span_blockwise_mask = mask
-    stock_layer = types.ModuleType("mindiesd.layers.flash_attn.sparse_flash_attn_rf_v2")
-    stock_layer.get_multi_span_blockwise_mask = mask
-    monkeypatch.setitem(sys.modules, stock_layer.__name__, stock_layer)
+    # A single-file run can initialize mindiesd here. Keep the other RF exports available.
+    stock_layer = importlib.import_module("mindiesd.layers.flash_attn.sparse_flash_attn_rf_v2")
+    monkeypatch.setattr(stock_layer, "get_multi_span_blockwise_mask", mask)
     layers.bf16_block_sparse_attention = bf16_attention
     layers.rain_fusion_attention = rf_v2_attention
     layers.eagle_quant_block_sparse_attention = quant_attention

@@ -52,6 +52,13 @@ def main(argv=None):
     if args.incremental and args.test_files:
         parser.error("--incremental cannot be combined with explicit test selection")
     modes = ["CPU"] if args.cpu_only else ["NPU"] if args.npu_only else ["CPU", "NPU"]
+    # Validate before selection so a misplaced test cannot turn a full UT run into a partial one.
+    expected_cpu = {path for path in TESTS.rglob("test_*.py") if not path.is_relative_to(TESTS / "ops")}
+    if "CPU" in modes:
+        misplaced = sorted(path for path in expected_cpu if not path.is_relative_to(TESTS / "UT"))
+        if misplaced:
+            names = ", ".join(str(path.relative_to(TESTS.parent)) for path in misplaced)
+            parser.error(f"Test files must be under tests/UT/ (CPU) or tests/ops/ (NPU): {names}")
     selected = []
     if args.test_files:
         for name in args.test_files:
@@ -72,7 +79,6 @@ def main(argv=None):
     selected = sorted({file for path in selected for file in (path.rglob("test_*.py") if path.is_dir() else [path])})
     if args.test_files and not selected:
         parser.error("No tests found in the selected paths")
-    expected_cpu = {path for path in TESTS.rglob("test_*.py") if not path.is_relative_to(TESTS / "ops")}
     full_cpu_selection = not selected or expected_cpu.issubset(set(selected))
     output_base = Path(
         os.environ.get("MINDIE_TEST_RESULTS", str(Path(tempfile.gettempdir()) / "mindiesd-test-results"))

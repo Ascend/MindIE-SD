@@ -14,7 +14,7 @@ import os
 import unittest
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import patch, sentinel
+from unittest.mock import Mock, patch, sentinel
 
 import torch
 import torch.distributed as dist
@@ -88,6 +88,46 @@ class TestMixAdmission(unittest.TestCase):
 
 
 class TestRingMetadata(unittest.TestCase):
+    def test_ring_partial_owner_on_one_cpu(self):
+        # Owner 1 has one valid row. Owner 0 has a full block and arrives only after wait().
+        cfg = SimpleNamespace(
+            cp_rank=1, cp_size=2, block_size_kv=128, ulysses_size=1, local_seq_len=128, valid_seq_len=129
+        )
+        plan = SimpleNamespace(config=cfg)
+        quantizer = pkg.distributed_quant.MixQuantizer(plan)
+        transport = Mock()
+        ring = pkg.cp_strategy.RingStrategy(plan, quantizer, SimpleNamespace(cp_group=sentinel.cp), transport)
+        remote_meta = pkg.packet.pack_key_metadata(torch.ones(1, 1), torch.ones(2), 1)
+        transport.all_gather_metadata.side_effect = lambda packet, group: torch.stack((remote_meta, packet))
+
+        def rotate(packet, incoming, group):
+            self.assertIs(group, sentinel.cp)
+            remote = torch.stack(
+                (torch.ones_like(packet[0]), torch.ones(128, 1).to(torch.float8_e4m3fn).view(torch.uint8))
+            )
+            return [Mock(wait=lambda: incoming.copy_(remote))]
+
+        transport.rotate_kv.side_effect = rotate
+        tensor = pkg.distributed_quant.AttentionTensor
+        q = tensor(torch.ones(128, 1, dtype=torch.int8), torch.ones(3))
+        k = tensor(torch.full_like(q.payload, 2), torch.tensor([1.0, 1.0, 2.0]))
+        v = tensor(torch.full((128, 1), 4.0).to(torch.float8_e4m3fn), torch.ones(1))
+        summary = pkg.consumer.BlockPoolSummary(torch.tensor([[4.0]]), (1,), (1,), (ring.windows[1],), "mean")
+        head = pkg.cp_strategy.HeadInputs("mix", 0, 0, q, k, v, None, summary)
+        ctx = ring.prepare_head_context(head, transport)
+        self.assertEqual(ctx.full_k_summary.counts, (128, 1))
+        torch.testing.assert_close(ctx.full_k_summary.values, torch.tensor([[1.0], [4.0]]))
+
+        # The local logit is 4, each of the 128 remote logits is 1.
+        weights = torch.tensor([1.0] * 128 + [4.0]).softmax(0)
+        expected = weights[:-1].sum() + 4 * weights[-1]
+        for remote_visible, result in ((True, expected), (False, torch.tensor(4.0))):
+            mask = torch.tensor([[remote_visible, True]])
+            output = torch.full((1, 128, 1), torch.nan)
+            ring.compute_head(ctx, mask, SimpleNamespace(attention=eqbsa_reference), output, scale=1.0, inner_precise=0)
+            torch.testing.assert_close(output[0, 0, 0], result)
+            self.assertTrue(output[0, 1:].eq(0).all())
+
     def test_partial_last_window(self):
         # Each owner has room for two RF cells and four 64-row scales.
         means = torch.arange(3 * 128).reshape(3, 128).bfloat16()
