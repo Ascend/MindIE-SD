@@ -4,11 +4,78 @@
 
 import importlib
 import inspect
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from UT.kernel_unit.triton_cpu import Ascend, BlockPointer, Pointer, install
+
+
+def _npu_input(x):
+    # Only the input checks see NPU metadata. Packing and arithmetic run on CPU.
+    return SimpleNamespace(
+        device=SimpleNamespace(type="npu"),
+        dtype=x.dtype,
+        shape=x.shape,
+        ndim=x.ndim,
+        requires_grad=x.requires_grad,
+        contiguous=x.contiguous,
+        index_select=x.index_select,
+    )
+
+
+@pytest.fixture
+def vsa2_cpu(monkeypatch):
+    import torch_npu
+    from mindiesd.layers.flash_attn.vsa2 import kernels
+
+    install(monkeypatch, kernels)
+
+    def attention(query, key, value, *, input_layout, scale, **_):
+        if input_layout == "BSH":
+            # Echo the packed query to make misplaced tokens visible after restoration.
+            return query, None
+        scores = query.float() @ key.float().transpose(-1, -2) * scale
+        return (scores.softmax(-1) @ value.float()).to(query.dtype), scores.logsumexp(-1)
+
+    monkeypatch.setattr(torch_npu, "npu_fused_infer_attention_score", attention)
+
+
+@pytest.mark.usefixtures("vsa2_cpu")
+def test_vsa2_wan_tail_compensation(monkeypatch):
+    from mindiesd.layers.flash_attn.vsa2 import wan
+
+    q = torch.ones(1, 1, 10120, 4, dtype=torch.bfloat16)
+    monkeypatch.setattr(wan, "WAN", replace(wan.WAN, shape=q.shape))
+    k, v = torch.zeros_like(q), torch.zeros_like(q)
+    k[..., :128, :] = 0.5
+    k[..., -8:, :] = 1
+    v[..., -8:, :] = 64
+    out, mask = wan.chain(*map(_npu_input, (q, k, v)), return_mask=True)
+    # For block-constant keys and values the corrected coarse result equals dense attention.
+    coarse = torch.nn.functional.scaled_dot_product_attention(q[..., :1, :].float(), k.float(), v.float())
+    torch.testing.assert_close(out, ((q.float() + coarse) / 2).bfloat16())
+    assert mask[..., [0, -1]].all() and (mask.sum(-1) == 2).all()
+
+
+@pytest.mark.usefixtures("vsa2_cpu")
+def test_vsa2_qwen_restores_text_and_compensates_only_image(monkeypatch):
+    from mindiesd.layers.flash_attn.vsa2 import paged, qwen
+
+    monkeypatch.setattr(qwen, "QWEN", replace(qwen.QWEN, heads=1, head_dim=4))
+    monkeypatch.setattr(qwen, "qwen_metadata", lambda _, *args: paged.qwen_metadata("cpu", *args))
+    text = 37
+    q = (torch.arange(text + 2304) % 13 + 1).bfloat16().view(1, 1, -1, 1).expand(-1, -1, -1, 4)
+    k, v = torch.zeros_like(q), torch.zeros_like(q)
+    k[..., [text, -1], :] = 16
+    v[..., :text, :] = 1024
+    v[..., text : text + 1152, :] = 4
+    out, mask = qwen.chain(*map(_npu_input, (q, k, v)), text_length=text, return_mask=True)
+    assert torch.equal(out[..., :text, :], q[..., :text, :])
+    torch.testing.assert_close(out[..., text:, :], (0.95 * q[..., text:, :].float() + 0.05 * 2).bfloat16())
+    assert mask[..., [0, -1]].all() and (mask.sum(-1) == 2).all()
 
 
 @pytest.fixture

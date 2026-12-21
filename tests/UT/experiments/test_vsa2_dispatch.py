@@ -23,6 +23,18 @@ SPEC.loader.exec_module(MODULE)
 
 
 class DispatchTests(unittest.TestCase):
+    def test_invalid_inputs_fail_before_dense_fallback(self):
+        x = torch.ones(1, 2, 3, 4)
+        for q, k, v, reason in (
+            (x[0], x, x, 'four dimensions'),
+            (x, x.half(), x, 'identical device and dtype'),
+            (x.int(), x.int(), x.int(), 'floating-point'),
+            (x, x, x[:, :1], 'incompatible'),
+            (x[:, :, :0], x, x, 'sequence'),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                MODULE.dispatch(q, k, v, model='wan', step_index=0)
+
     def test_disabled_and_unsupported_match_dense(self):
         q = torch.randn(2, 3, 7, 8).transpose(-1, -2)
         for enabled in (False, True):

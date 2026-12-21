@@ -94,6 +94,23 @@ def test_eqbsa_mx_fake_outputs(layout, dim, value_dtype, output_dtype):
     assert lse.shape == (*out.shape[:-1], 1) and lse.dtype == torch.float32
 
 
+def test_eqbsa_effective_rows_must_cover_both_axes():
+    args = _eqbsa_mx_inputs("BNSD")
+    # Three queries span two blocks, but all 65 keys fit in one.
+    args.update(block_shape=[2, 128], block_sparse_mask=torch.ones(2, 4, 2, 1, dtype=torch.int8))
+    rows = torch.ones(2, 4, 2, 2, dtype=torch.int32)
+    with patch.object(
+        torch.ops.mindiesd,
+        "eagle_quant_block_sparse_attention",
+        ops.eagle_quant_block_sparse_attention_fake,
+        create=True,
+    ):
+        out, _ = ops.eagle_quant_block_sparse_attention(**args, block_eff_rows=rows)
+        assert out.shape == args["query"].shape
+        with pytest.raises(RuntimeError, match="covering both axes"):
+            ops.eagle_quant_block_sparse_attention(**args, block_eff_rows=rows[:, :, :1])
+
+
 @pytest.mark.parametrize(
     "field,replacement,error",
     [
@@ -156,6 +173,23 @@ def test_split_norm_rope_shape_contract(rank, output_bnsd, cache_rank, affine):
             else ((2, 3, heads, 128) if rank == 4 else (3, heads, 128))
         )
         assert result.shape == expected and result.dtype == q.dtype
+
+
+def test_split_norm_rope_partitions_each_head_group():
+    qkv = torch.empty(3, 12, 128, dtype=torch.bfloat16)
+    cache = torch.empty(3, 64, dtype=qkv.dtype)
+    args = (qkv, None, None, cache, cache)
+    options = dict(norm_type=2, rope_type=0, output_bnsd=False, num_head_partitions=2)
+    with (
+        patch("mindiesd.utils.get_platform.is_a5_device", return_value=True),
+        patch.object(
+            torch.ops.mindiesd, "eagle_split_norm_rope_concat", ops.eagle_split_norm_rope_concat_fake, create=True
+        ),
+    ):
+        outputs = ops.eagle_split_norm_rope_concat(*args, [6, 4, 2], **options)
+        assert [t.shape for t in outputs] == [(2, 3, 3, 128), (2, 3, 2, 128), (2, 3, 1, 128)]
+        with pytest.raises(RuntimeError, match="divisible"):
+            ops.eagle_split_norm_rope_concat(*args, [6, 3, 3], **options)
 
 
 @pytest.mark.parametrize("eps", [0.0, -1.0, float("nan"), float("inf"), 1e100, 1e-100])

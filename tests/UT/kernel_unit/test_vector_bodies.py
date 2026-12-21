@@ -1,11 +1,25 @@
 """Numerical CPU execution of Triton vector kernel bodies."""
 
 import importlib
+from contextlib import nullcontext
 
 import pytest
 import torch
 
 from UT.kernel_unit.triton_cpu import install
+
+
+@pytest.mark.parametrize("width,act", [(128, 0), (129, 1), (63, 2)])
+def test_channel_rms_fused_activation(monkeypatch, width, act):
+    from mindiesd import channel_rms_norm_act
+    from mindiesd.layers import _channel_rms_norm_triton as kernel
+
+    language = install(monkeypatch, kernel)
+    language.cdiv = kernel.triton.cdiv
+    monkeypatch.setattr(torch.npu, "device", nullcontext)
+    x = torch.linspace(-2, 3, 2 * 64 * width).reshape(2, 64, 1, 1, width).bfloat16()
+    expected = channel_rms_norm_act(x, 1e-6, (None, "silu", "relu")[act], fused=False)
+    torch.testing.assert_close(kernel.launch_channel_rms(x, 1e-6, act), expected, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("size,cores", [(7, 1), (1031, 2), (4099, 2)])
