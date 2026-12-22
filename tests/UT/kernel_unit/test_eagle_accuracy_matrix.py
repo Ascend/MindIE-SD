@@ -89,6 +89,27 @@ def test_actual_pytest_matrix_uses_representative_rows():
     assert count == 28
 
 
+def test_mx_branch_isolation_covers_effective_inputs():
+    module = importlib.import_module("tests.ops.eagle_split_norm_rope_concat.test_eagle_split_norm_rope_concat")
+    marks = module.test_mx_branch_isolation.pytestmark
+    (cases,) = (mark.args[1] for mark in marks if mark.name == "parametrize")
+    covered = set()
+    # Inspect the actual cache widths and operator attributes, not just the pytest IDs.
+    with torch.random.fork_rng(devices=[]):
+        for case in cases:
+            family, fmt, *_ = case.values
+            inputs, attrs = module._mx_small_inputs(*case.values)
+            rotary = attrs["rotary_dim"]
+            width = inputs[3].shape[-1]
+            assert width == inputs[4].shape[-1] and width in (rotary, rotary // 2)
+            covered.add((family, fmt, attrs["output_bnsd"], width == rotary, attrs["norm_out_fp32"]))
+    flags = (False, True)
+    expected = set(product(range(5), ("mxfp4", "mxfp8"), flags, flags, flags))
+    assert covered == expected
+    assert len(cases) == len(expected)
+    assert set(module._MX_SWITCHES) == set(product(flags, repeat=3))
+
+
 def test_split_retains_unique_regression_matrix():
     folder = Path(__file__).parents[2] / "ops/eagle_split_norm_rope_concat"
     assert [path.name for path in folder.glob("test*.py")] == ["test_eagle_split_norm_rope_concat.py"]
@@ -100,7 +121,7 @@ def test_split_retains_unique_regression_matrix():
         name: prod(len(mark.args[1]) for mark in marks if mark.name == "parametrize")
         for name, marks in functions.items()
     }
-    legacy = {name for name in counts if not name.startswith(("test_950_", "test_910b_"))}
+    legacy = {name for name in counts if not name.startswith(("test_950_", "test_910b_", "test_mx_"))}
     assert counts["test_head64_token_groups"] == 4
     assert sum(counts[name] for name in legacy) == 100 + 4 + 8
     native = {
@@ -118,7 +139,22 @@ def test_split_retains_unique_regression_matrix():
     assert counts["test_950_partitioned_production_shapes"] == 2
     assert counts["test_950_partitioned_shape"] == 2
     assert counts["test_950_partitioned_contract"] == 12
-    assert sum(counts.values()) == 100 + 4 + 24 + 32 + 16 + 3 + 40 + 1 + 8 + 8 + 2 + 2 + 12
+    mx_count = sum(count for name, count in counts.items() if name.startswith("test_mx_"))
+    assert sum(counts.values()) - mx_count == 100 + 4 + 24 + 32 + 16 + 3 + 40 + 1 + 8 + 8 + 2 + 2 + 12
+    assert counts["test_mx_branch_isolation"] == 80
+    assert mx_count == 100 + 80 + 48 + 2
+    assert counts["test_mx_single_token_many_value_heads"] == 2
+    tile_axes = {
+        mark.args[0]: set(mark.args[1]) for mark in functions["test_mx_value_tile_layout"] if mark.name == "parametrize"
+    }
+    assert counts["test_mx_value_tile_layout"] == 48
+    assert tile_axes == {
+        "layout": {"SND", "BSND", "BNSD"},
+        "fmt": {"mxfp4", "mxfp8"},
+        "dim": {64, 128},
+        "v_heads": {1, 4},
+        "seq": {8, 129},
+    }
     paired_axes = {
         mark.args[0]: mark.args[1]
         for mark in functions["test_910b_paired_output_rotation"]

@@ -14,7 +14,7 @@
 #include "eagle_split_norm_rope_concat_shape.h"
 
 namespace ops {
-static ge::graphStatus InferEagleSplitNormRopeConcat(gert::InferShapeContext *ctx) {
+template <bool quantOp> static ge::graphStatus InferEagleSplitNormRopeConcat(gert::InferShapeContext *ctx) {
     if (ctx == nullptr || ctx->GetAttrs() == nullptr) {
         return ge::GRAPH_FAILED;
     }
@@ -32,7 +32,8 @@ static ge::graphStatus InferEagleSplitNormRopeConcat(gert::InferShapeContext *ct
     const auto *rotary = attrs->GetInt(2);
     const auto *eps = attrs->GetFloat(3);
     const auto *bnsd = attrs->GetBool(4);
-    const auto *partitionsAttr = attrs->GetInt(6);
+    // Attribute 6 is is_q_quant on the MX entry, num_head_partitions on the original entry.
+    const auto *partitionsAttr = quantOp ? nullptr : attrs->GetInt(6);
     const int64_t partitions = partitionsAttr == nullptr ? 1 : *partitionsAttr;
     const auto *heads = ctx->GetInputTensor(1);
     if (norm == nullptr || rotary == nullptr || rope == nullptr || eps == nullptr || bnsd == nullptr ||
@@ -72,11 +73,35 @@ static ge::graphStatus InferEagleSplitNormRopeConcat(gert::InferShapeContext *ct
         } else {
             *out = {info.batch, info.seq, info.heads[i], info.dim};
         }
+        if constexpr (quantOp) {
+            const auto *enabled = attrs->GetBool(6 + i);
+            const auto *bits = attrs->GetInt(9);
+            auto *scale = ctx->GetOutputShape(i + 3);
+            if (!enabled || !bits || (*bits != 4 && *bits != 8) || !scale) {
+                return ge::GRAPH_FAILED;
+            }
+            // ACLNN transports byte views; PyTorch exposes the logical dtype.
+            const auto last = out->GetDimNum() - 1;
+            out->SetDim(last, info.dim * (*enabled ? *bits : 16) / 8);
+            if (*enabled) {
+                *scale = *out;
+                if (i == 2) {
+                    scale->SetDim(last - (*bnsd ? 1 : 2), (info.seq + 63) / 64);
+                    scale->SetDim(last, info.dim);
+                } else {
+                    scale->SetDim(last, info.dim / 64);
+                }
+                scale->SetDimNum(last + 2);
+                scale->SetDim(last + 1, 2);
+            } else {
+                *scale = {1};
+            }
+        }
     }
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus InferEagleSplitNormRopeConcatType(gert::InferDataTypeContext *ctx) {
+template <bool quantOp> static ge::graphStatus InferEagleSplitNormRopeConcatType(gert::InferDataTypeContext *ctx) {
     if (ctx == nullptr) {
         return ge::GRAPH_FAILED;
     }
@@ -93,14 +118,21 @@ static ge::graphStatus InferEagleSplitNormRopeConcatType(gert::InferDataTypeCont
             return ge::GRAPH_FAILED;
         }
     }
-    for (size_t i = 0; i < 3; ++i) {
-        ctx->SetOutputDataType(i, dtype);
+    if (quantOp && dtype != ge::DT_BF16) {
+        return ge::GRAPH_FAILED;
+    }
+    for (size_t i = 0; i < (quantOp ? 6 : 3); ++i) {
+        ctx->SetOutputDataType(i, quantOp ? ge::DT_UINT8 : dtype);
     }
     return ge::GRAPH_SUCCESS;
 }
 
 IMPL_OP_INFERSHAPE(EagleSplitNormRopeConcat)
-    .InferShape(InferEagleSplitNormRopeConcat)
-    .InferDataType(InferEagleSplitNormRopeConcatType)
+    .InferShape(InferEagleSplitNormRopeConcat<false>)
+    .InferDataType(InferEagleSplitNormRopeConcatType<false>)
+    .InputsDataDependency({1});
+IMPL_OP_INFERSHAPE(EagleSplitNormRopeConcatMxQuant)
+    .InferShape(InferEagleSplitNormRopeConcat<true>)
+    .InferDataType(InferEagleSplitNormRopeConcatType<true>)
     .InputsDataDependency({1});
 } // namespace ops

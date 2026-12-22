@@ -592,6 +592,13 @@ foreach (op_dir ${OP_DIR_LIST})
             DESTINATION ${IMPL_INSTALL_DIR}/ascendc/${_op_name}
             OPTIONAL
     )
+    if (_op_name STREQUAL "eagle_split_norm_rope_concat" AND "eagle_split_norm_rope_concat_mx_quant" IN_LIST OP_LIST)
+        # The generated MX adapter looks up the source and sibling headers by operator name.
+        install(DIRECTORY ${op_dir}/op_kernel/
+                DESTINATION ${IMPL_INSTALL_DIR}/ascendc/eagle_split_norm_rope_concat_mx_quant
+                FILES_MATCHING PATTERN "eagle_split_norm_rope_concat_mx_quant.cpp" PATTERN "*.h"
+        )
+    endif ()
 endforeach ()
 
 # ------------------------------------------------ generate compile cmd ------------------------------------------------

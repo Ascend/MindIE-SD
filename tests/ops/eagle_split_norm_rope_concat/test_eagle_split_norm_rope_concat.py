@@ -13,6 +13,8 @@
 # Keep all operator cases in the single pytest entry required by this suite.
 # pylint: disable=too-many-lines
 
+import itertools
+import math
 import os
 import sys
 
@@ -27,6 +29,7 @@ from tests.ops.eagle_split_norm_rope_concat.eagle_split_norm_rope_concat_accurac
     compare,
     golden,
     inputs_to_cpu,
+    log_inputs,
     make_inputs,
 )
 
@@ -1202,3 +1205,712 @@ def test_950_partitioned_contract(device_950, registered_op, backend, parts, bat
     cache = qkv.new_empty((17, 128))
     with pytest.raises(RuntimeError, match=message):
         registered_op(qkv, None, None, cache, cache, heads, 2, 1, output_bnsd=bnsd, num_head_partitions=parts)
+
+
+_MX_SWITCHES = tuple(itertools.product((False, True), repeat=3))
+
+
+def _mx_reference(x, dst_type, axis=-1):
+    """Group along the requested axis, then restore data order before packing D."""
+    axis %= x.ndim
+    length = x.size(axis)
+    rows = x.double().movedim(axis, -1)
+    padded = torch.nn.functional.pad(rows, (0, -length % 64))
+    groups = padded.reshape(-1, 32)
+    fp4 = dst_type == "mxfp4"
+    peak = groups.abs().amax(-1)
+    _, exponent = torch.frexp(peak)
+    biased = (exponent - 1 + 127 - (2 if fp4 else 8)).clamp_min(0)
+    biased[peak == 0] = 0
+    biased[~peak.isfinite()] = 255
+    # CANN uses a zero multiplier for E8M0 code 0, preserving the sign of zero.
+    multiplier = torch.ldexp(torch.ones_like(peak), 127 - biased)
+    multiplier[biased == 0] = 0
+    scaled = (groups * multiplier[:, None]).reshape(padded.shape)
+    scaled = scaled[..., :length].movedim(-1, axis).contiguous().float()
+    scales = biased.byte().reshape(*rows.shape[:-1], -1, 2).movedim(-2, axis).contiguous()
+    if not fp4:
+        return scaled.clamp(-448, 448).to(torch.float8_e4m3fn), scales
+    # E2M1 midpoints. A tie goes to the code with an even low bit.
+    mid = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
+    mag = scaled.abs()
+    code = torch.bucketize(mag, mid)
+    code += (code & 1) * (mag == mid[code.clamp_max(6)])
+    code = code.byte() | (scaled.signbit().byte() << 3)
+    return code[..., ::2] | (code[..., 1::2] << 4), scales
+
+
+@pytest.mark.parametrize("fmt,exponent", [("mxfp4", -124), ("mxfp8", -118)])
+@pytest.mark.parametrize("axis", [-1, 0])
+def test_mx_zero_scale_boundary(fmt, exponent, axis):
+    """Check both sides of the first nonzero E8M0 code, including signed zero."""
+    threshold = 2.0**exponent
+    below = threshold * (255.0 / 256.0)  # Adjacent BF16 value below the power of two.
+    x = torch.full((64, 1, 64), below, dtype=torch.bfloat16)
+    x.narrow(axis, 32, 32).fill_(threshold)
+    x[..., 1::2].neg_()
+    data, scale = _mx_reference(x, fmt, axis)
+    assert (scale[..., 0] == 0).all() and (scale[..., 1] == 1).all()
+    codes = data.view(torch.uint8)
+    if fmt == "mxfp4":
+        assert (codes[0, 0, :16] == 0x80).all()
+        assert (codes[-1, 0, 16:] == 0xE6).all()
+    else:
+        assert codes[0, 0, :2].tolist() == [0x00, 0x80]
+        assert codes[-1, 0, -2:].tolist() == [0x78, 0xF8]
+    # One value at the threshold enables its whole group, including smaller values.
+    x[0, 0, 0] = threshold
+    data, scale = _mx_reference(x, fmt, axis)
+    assert scale.flatten()[0].item() == 1
+    codes = data.view(torch.uint8)
+    if fmt == "mxfp4":
+        # For V, the high nibble is the adjacent channel with its own S-axis scale.
+        expected = [0x86, 0x86] if axis == 0 else [0xE6, 0x80]
+    else:
+        expected = [0x78, 0x78] if axis == 0 else [0x78, 0]
+    assert codes[:2, 0, 0].tolist() == expected
+
+
+def _check_mx_dynamic(args, attrs, fmt, flags):
+    import torch_npu
+
+    plain = call_dut(args, **attrs)
+    out = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *args,
+        **attrs,
+        is_q_quant=flags[0] == "1",
+        is_k_quant=flags[1] == "1",
+        is_v_quant=flags[2] == "1",
+        dst_type=fmt,
+    )
+    dtype = torch_npu.float4_e2m1fn_x2 if fmt == "mxfp4" else torch.float8_e4m3fn
+    seq_axis = -2 if attrs["output_bnsd"] else -3
+    for i, name in enumerate("QKV"):
+        if flags[i] == "0":
+            assert out[i + 3] is None
+            _mx_bytes(name, out[i].cpu(), plain[i].cpu())
+            continue
+        axis = seq_axis if i == 2 else -1
+        data, scale = torch_npu.npu_dynamic_mx_quant(plain[i], axis=axis, dst_type=dtype, scale_alg=0)
+        _mx_bytes(name, out[i].view(torch.uint8).cpu(), data.view(torch.uint8).cpu())
+        _mx_bytes(name + "_scale", out[i + 3].cpu(), scale.view(torch.uint8).cpu())
+
+
+@pytest.mark.parametrize("fmt,exponent", [("mxfp4", -124), ("mxfp8", -118)])
+def test_mx_staged_zero_scale(device_950, fmt, exponent):
+    """Q/K group along D, V along S. Check tiny, mixed, normal and tail groups."""
+    # Ones with eps=3 normalize to 0.5. The weights restore the desired Q/K values.
+    threshold = 2.0**exponent
+    below = threshold * (255.0 / 256.0)
+    row = torch.full((128,), below, dtype=torch.bfloat16)
+    row[32] = threshold
+    row[64:96] = threshold
+    row[96:] = 2.0**-126
+    row[1::2].neg_()
+    x = torch.ones((65, 3, 128), dtype=row.dtype)
+    x[:, 2] = row
+    x[32, 2, :32] = threshold
+    cos = torch.ones((65, 96), dtype=row.dtype)
+    args = _to_device((x, 2 * row, -2 * row, cos, torch.zeros_like(cos), [1, 1, 1]), device_950)
+    attrs = dict(norm_type=3, rope_type=1, rotary_dim=96, eps=3.0, output_bnsd=False, norm_out_fp32=True)
+    _check_mx_dynamic(args, attrs, fmt, "111")
+
+
+@pytest.mark.parametrize("fmt", ["mxfp4", "mxfp8"])
+def test_mx_reference_bytes(device_950, fmt):
+    x = torch.zeros((2, 3, 64), dtype=torch.bfloat16)
+    x[1, 2, :10] = 7
+    row = x[0, 2]
+    row[:10] = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5, -6, -0.0, 7])
+    cos = torch.ones((2, 24), dtype=x.dtype)
+    args = _to_device((x, None, None, cos, cos * 0, [1, 1, 1]), device_950)
+    result = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *args, 2, 1, 48, output_bnsd=False, is_v_quant=True, dst_type=fmt
+    )
+    data = result[2].view(torch.uint8).cpu()[0, 0]
+    expected = torch.zeros((1, 1, 64, 2), dtype=torch.uint8)
+    expected[0, 0, :10, 0] = 127 if fmt == "mxfp4" else 121
+    _mx_bytes("v_scale", result[5].cpu(), expected)
+    if fmt == "mxfp4":
+        assert data[:5].tolist() == [0x20, 0x42, 0x64, 0xF6, 0x78]
+    else:
+        assert data[7:10].tolist() == [0xFC, 0x80, 0x7E]
+
+
+@pytest.mark.parametrize(
+    "dim,rotary,mode,bnsd,fp32,dst_type,distribution,seed",
+    [
+        (64, 48, 0, True, False, "mxfp4", "uniform", 104200),
+        (64, 48, 0, True, False, "mxfp8", "normal", 104201),
+        (128, 32, 1, False, True, "mxfp4", "normal", 104202),
+        (128, 32, 1, False, True, "mxfp8", "uniform", 104203),
+        (128, 64, 0, True, True, "mxfp4", "uniform", 104204),
+        (128, 64, 0, True, True, "mxfp8", "normal", 104205),
+        (128, 96, 1, True, False, "mxfp4", "normal", 104206),
+        (128, 96, 1, True, False, "mxfp8", "uniform", 104207),
+        (128, 128, 1, False, True, "mxfp4", "uniform", 104208),
+        (128, 128, 1, False, True, "mxfp8", "normal", 104209),
+    ],
+)
+def test_mx_quant(device_950, dst_type, dim, rotary, mode, bnsd, fp32, distribution, seed):
+    from mindiesd.fused_ops import eagle_split_norm_rope_concat_mx_quant
+
+    q, k, v = _MX_SWITCHES[(seed - 104200) % 8]
+    heads = (5, 3, 7) if rotary != 128 else (32, 4, 4)
+    shape = (2, 97, sum(heads), dim) if bnsd else (137, sum(heads), dim)
+    norm = 2 if mode == 0 else 3
+    inputs = make_inputs(
+        shape,
+        heads,
+        rotary,
+        torch.bfloat16,
+        "cpu",
+        distribution,
+        seed=seed,
+        rope_rank=3 if bnsd else 2,
+        compact=True,
+        with_weights=norm == 3,
+    )
+    args = _to_device(inputs, device_950)
+    attrs = dict(rotary_dim=rotary, output_bnsd=bnsd, norm_out_fp32=fp32)
+    original = tuple(t.cpu() for t in call_dut(args, norm_type=norm, rope_type=mode, **attrs))
+    reference = golden(inputs, norm_type=norm, rope_type=mode, **attrs)
+    compare(original, reference)
+    print(f"Q/K/V quantization={(q, k, v)} dst_type={dst_type}")
+    actual = eagle_split_norm_rope_concat_mx_quant(
+        *args, norm, mode, is_q_quant=q, is_k_quant=k, is_v_quant=v, dst_type=dst_type, **attrs
+    )
+    assert len(actual) == 6
+    for i, enabled in enumerate((q, k, v)):
+        # Q/K use the validated BF16 stage to isolate quantization from RMS
+        # reduction order. V comes directly from the independent input split.
+        source = reference[2] if i == 2 else original[i]
+        axis = (-2 if bnsd else -3) if i == 2 else -1
+        expected, scale = _mx_reference(source, dst_type, axis) if enabled else (source, None)
+        out = actual[i]
+        assert out.is_contiguous() and out.dtype == expected.dtype and out.shape == expected.shape
+        assert torch.equal(out.view(torch.uint8).cpu(), expected.contiguous().view(torch.uint8))
+        if enabled:
+            assert actual[i + 3].is_contiguous() and actual[i + 3].dtype == torch.uint8
+            assert torch.equal(actual[i + 3].cpu(), scale)
+        else:
+            assert actual[i + 3] is None
+
+
+@pytest.mark.parametrize("rotary,distribution", [(96, "normal"), (128, "uniform")])
+def test_mx_staged_half(device_950, rotary, distribution):
+    """Check all four Q/K scale groups, including the unrotated last group at R=96."""
+    inputs = make_inputs(
+        (65, 40, 128), (32, 4, 4), rotary, torch.bfloat16, "cpu", distribution, seed=230440, compact=True
+    )
+    attrs = dict(norm_type=3, rope_type=1, rotary_dim=rotary, eps=1e-6, output_bnsd=False, norm_out_fp32=True)
+    args = _to_device(inputs, device_950)
+    plain = inputs_to_cpu(call_dut(args, **attrs))
+    compare(plain, golden(inputs, **attrs))
+    outputs = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *args, **attrs, is_q_quant=True, is_k_quant=True, is_v_quant=True, dst_type="mxfp4"
+    )
+    for i, name in enumerate("QKV"):
+        data, scale = _mx_reference(plain[i], "mxfp4", 0 if i == 2 else -1)
+        _mx_bytes(name, outputs[i].cpu(), data)
+        _mx_bytes(name + "_scale", outputs[i + 3].cpu(), scale)
+
+
+@pytest.mark.parametrize("fmt", ["mxfp4", "mxfp8"])
+@pytest.mark.parametrize(
+    "shape,heads,rotary,mode,bnsd,fp32,flags",
+    [
+        ((129, 40, 128), (32, 4, 4), 96, 1, False, True, "111"),
+        ((65, 40, 128), (32, 4, 4), 96, 1, False, True, "110"),
+        ((2, 33, 9, 64), (5, 3, 1), 48, 0, True, False, "101"),
+        ((65, 9, 128), (1, 5, 3), 96, 1, True, True, "011"),
+        ((3, 15, 64), (5, 3, 7), 48, 1, False, False, "001"),
+        ((113, 175, 128), (86, 87, 2), 128, 0, True, True, "111"),
+    ],
+)
+def test_mx_staged_dynamic(device_950, fmt, shape, heads, rotary, mode, bnsd, fp32, flags):
+    """Compare packed data and paired E8M0 bytes with CANN, including a tiny V group."""
+    inputs = make_inputs(shape, heads, rotary, torch.bfloat16, "cpu", "normal", seed=9620, compact=False)
+    inputs[0][..., -heads[2] :, 0] = 2.0**-126
+    args = _to_device(inputs, device_950)
+    attrs = dict(norm_type=3, rope_type=mode, rotary_dim=rotary, eps=1e-6, output_bnsd=bnsd, norm_out_fp32=fp32)
+    _check_mx_dynamic(args, attrs, fmt, flags)
+
+
+@pytest.mark.parametrize("dst_type", ["mxfp4", "mxfp8"])
+@pytest.mark.parametrize("q,k,v", _MX_SWITCHES)
+def test_mx_quant_meta(device_950, dst_type, q, k, v):
+    op = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant.default
+    x = torch.empty((7, 40, 128), device="meta", dtype=torch.bfloat16)
+    cache = x.new_empty((7, 64))
+    result = op(
+        x, None, None, cache, cache, [32, 4, 4], 2, 1, is_q_quant=q, is_k_quant=k, is_v_quant=v, dst_type=dst_type
+    )
+    for i, (heads, enabled) in enumerate(((32, q), (4, k), (4, v))):
+        assert result[i].shape == (1, heads, 7, 64 if enabled and dst_type == "mxfp4" else 128)
+        if enabled:
+            assert result[i].dtype == (torch.uint8 if dst_type == "mxfp4" else torch.float8_e4m3fn)
+            assert result[i + 3].shape == ((1, heads, 1, 128, 2) if i == 2 else (1, heads, 7, 2, 2))
+            assert result[i + 3].dtype == torch.uint8
+        else:
+            assert result[i].dtype == torch.bfloat16
+            assert result[i + 3] is None
+    with pytest.raises(RuntimeError, match="dst_type"):
+        op(x, None, None, cache, cache, [32, 4, 4], 2, 1, dst_type="fp16")
+
+
+def _mx_math_reference(inputs, attrs):
+    """Compute the unrounded CPU FP64 result by indexing pairs, independently of golden()."""
+    x, qw, kw, cos, sin, heads = inputs
+    rotary = attrs["rotary_dim"]
+    col = torch.arange(rotary)
+    if attrs["rope_type"]:
+        partner = (col + rotary // 2) % rotary
+        negative = col < rotary // 2
+        index = col % (rotary // 2)
+    else:
+        partner = col ^ 1
+        negative = col % 2 == 0
+        index = col // 2
+    if cos.shape[-1] == rotary:
+        index = col
+    shape = (-1, x.shape[-3], 1, cos.shape[-1])
+    c = cos.double().reshape(shape)[..., index]
+    s = sin.double().reshape(shape)[..., index] * torch.where(negative, -1, 1)
+    result = []
+    for start, size, weight in ((0, heads[0], qw), (heads[0], heads[1], kw)):
+        row = x.narrow(-2, start, size).double().reshape(-1, x.shape[-3], size, x.shape[-1])
+        norm = row / (row.square().mean(-1, keepdim=True) + attrs.get("eps", 1e-5)).sqrt()
+        if attrs["norm_type"] == 3:
+            norm *= weight.double()
+        rotated = norm[..., col] * c + norm[..., partner] * s
+        y = torch.cat((rotated, norm[..., rotary:]), dim=-1)
+        if attrs["output_bnsd"]:
+            y = y.transpose(1, 2)
+        elif x.ndim == 3:
+            y = y[0]
+        result.append(y)
+    return result
+
+
+def _mx_expand_scale(scale, axis, length):
+    axis %= scale.ndim - 1
+    codes = scale.movedim(-1, axis + 1).flatten(axis, axis + 1)
+    return codes.repeat_interleave(32, dim=axis).narrow(axis, 0, length)
+
+
+def _mx_decode(data, scale, axis):
+    if data.dtype == torch.uint8:
+        codes = torch.stack((data & 15, data >> 4), -1).flatten(-2)
+        levels = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=torch.float64)
+        values = levels[(codes & 7).long()] * torch.where(codes >= 8, -1, 1)
+    else:
+        values = data.double()
+    return torch.ldexp(values, _mx_expand_scale(scale, axis, values.size(axis)).int() - 127)
+
+
+def _mx_error(name, value, ref):
+    a, b = value.double().flatten(), ref.double().flatten()
+    delta = a - b
+    assert delta.isfinite().all(), name
+    an, bn = a.norm().item(), b.norm().item()
+    cosine = a.dot(b).item() / (an * bn) if an and bn else float(an == bn)
+    ratio = an / bn if bn else (1.0 if not an else float("inf"))
+    print(
+        f"{name} max_abs={delta.abs().max():.9g} rmse={delta.square().mean().sqrt():.9g} "
+        f"cosine={cosine:.9g} norm_ratio={ratio:.9g}"
+    )
+    return cosine, ratio
+
+
+def _mx_bytes(name, out, ref):
+    assert out.shape == ref.shape and out.dtype == ref.dtype and out.is_contiguous(), name
+    a, b = out.view(torch.uint8), ref.contiguous().view(torch.uint8)
+    if not torch.equal(a, b):
+        changed = a != b
+        idx = tuple(int(i) for i in torch.unravel_index(changed.byte().argmax(), changed.shape))
+        pytest.fail(
+            f"{name} byte={idx} got={a[idx].item():02x} expected={b[idx].item():02x} "
+            f"mismatches={changed.sum().item()}/{a.numel()}"
+        )
+
+
+def _mx_check_branch(name, data, scale, source, stage, fmt, axis):
+    expected, exponent = _mx_reference(source, fmt, axis)
+    _mx_bytes(name + "_scale", scale, exponent)
+    _mx_bytes(name, data, expected)
+    decoded = _mx_decode(data, scale, axis)
+    _mx_error(name + " quantization loss", decoded, source)
+    ref_data, ref_scale = _mx_reference(stage, fmt, axis)
+    ref = _mx_decode(ref_data, ref_scale, axis)
+    cosine, ratio = _mx_error(name + " vs quantized stage", decoded, ref)
+    assert cosine >= 0.99 and 0.9 <= ratio <= 1.1, name
+    tol = 0.5 if fmt == "mxfp4" else 0.125
+    diff = (decoded - ref).abs().flatten()
+    assert (diff <= tol * (1 + ref.abs().flatten())).double().mean() >= 0.99, name
+    worst = int(diff.argmax())
+    codes = _mx_expand_scale(ref_scale, axis, ref.size(axis))
+    unit = 2.0 ** (int(codes.flatten()[worst]) - 127)
+    magnitude = abs(float(ref.flatten()[worst])) / unit
+    min_normal = 1.0 if fmt == "mxfp4" else 2.0**-6
+    ulp = unit * tol * 2 ** math.floor(math.log2(max(min_normal, magnitude)))
+    assert float(diff[worst]) <= max(1.0, 32 * ulp), (name, worst, ulp)
+
+
+# Each shape and format covers both layouts, cache widths and Norm precisions.
+_MX_SMALL = (
+    ((1, 3, 128), (1, 1, 1), 32),
+    ((2, 5, 6, 128), (1, 2, 3), 64),
+    ((2, 7, 15, 128), (5, 3, 7), 96),
+    ((13, 40, 128), (32, 4, 4), 128),
+    ((2, 9, 15, 64), (5, 3, 7), 48),
+)
+
+
+def _mx_small_inputs(family, fmt, bnsd, compact, fp32, distribution, seed):
+    shape, heads, rotary = _MX_SMALL[family]
+    batched = len(shape) == 4
+    fp8 = fmt == "mxfp8"
+    norm = 2 + (family + fp8) % 2
+    mode = int(bnsd if rotary == 96 else not bnsd)
+    rope_rank = 2 if not batched else (4 if not bnsd or rotary == 96 else 3)
+    inputs = make_inputs(
+        shape,
+        heads,
+        rotary,
+        torch.bfloat16,
+        "cpu",
+        distribution,
+        seed=seed,
+        rope_rank=rope_rank,
+        compact=compact,
+        shared_rope=bnsd,
+        with_weights=norm == 3,
+    )
+    attrs = dict(norm_type=norm, rope_type=mode, rotary_dim=rotary, output_bnsd=bnsd, norm_out_fp32=fp32)
+    return inputs, attrs
+
+
+def _mx_branch_cases():
+    for family in range(len(_MX_SMALL)):
+        for index, fmt in enumerate(("mxfp4", "mxfp8")):
+            distribution = "normal" if (family // 2 + index) % 2 else "uniform"
+            for bnsd, compact, fp32 in itertools.product((False, True), repeat=3):
+                # Reuse the seed across cache widths and Norm precisions for the same layout.
+                seed = 104100 + 10 * family + 2 * index + int(not bnsd)
+                width = "half" if compact else "full"
+                precision = "fp32" if fp32 else "bf16"
+                name = f"family{family}-{fmt}-bnsd{int(bnsd)}-{width}-{precision}-{distribution}-{seed}"
+                yield pytest.param(family, fmt, bnsd, compact, fp32, distribution, seed, id=name)
+
+
+@pytest.mark.parametrize("family,fmt,bnsd,compact,fp32,distribution,seed", list(_mx_branch_cases()))
+def test_mx_branch_isolation(device_950, family, fmt, bnsd, compact, fp32, distribution, seed):
+    inputs, attrs = _mx_small_inputs(family, fmt, bnsd, compact, fp32, distribution, seed)
+    stage = golden(inputs, **attrs)
+    truth = _mx_math_reference(inputs, attrs)
+    args = _to_device(inputs, device_950)
+    log_inputs(args, **attrs)
+    op = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant
+    results = {}
+    for q, k, v in _MX_SWITCHES:
+        print(f"Q/K/V quantization={(q, k, v)} dst_type={fmt}")
+        outputs = op(*args, **attrs, is_q_quant=q, is_k_quant=k, is_v_quant=v, dst_type=fmt)
+        assert len(outputs) == 6
+        for out, enabled in zip(outputs[3:], (q, k, v)):
+            assert (out is not None) == enabled
+        assert all(t.device == device_950 and t.is_contiguous() for t in outputs if t is not None)
+        results[q, k, v] = inputs_to_cpu(outputs)
+    off, full = results[False, False, False], results[True, True, True]
+    compare(off[:3], stage)
+    for i, name in enumerate(("q", "k", "v")):
+        if i < 2:
+            _mx_error(name + " DUT vs FP64", off[i], truth[i])
+            _mx_error(name + " stage vs FP64", stage[i], truth[i])
+        for flags, outputs in results.items():
+            expected = full if flags[i] else off
+            _mx_bytes(f"{name} {flags}", outputs[i], expected[i])
+            if flags[i]:
+                _mx_bytes(f"{name}_scale {flags}", outputs[i + 3], full[i + 3])
+        source = off[i] if i < 2 else stage[i]
+        axis = (-2 if bnsd else -3) if i == 2 else -1
+        _mx_check_branch(name, full[i], full[i + 3], source, stage[i], fmt, axis)
+
+
+@pytest.mark.parametrize("case", range(1, 18), ids=lambda n: f"D{n:02d}")
+def test_mx_exact_groups(device_950, case):
+    fmt = "mxfp4" if case in (1, 2, 3, 6, 7, 8, 9, 10, 11) else "mxfp8"
+    qk = case in (11, 17)
+    seq = 5 if case in (9, 15) else 3
+    x = torch.ones((seq, 4, 128), dtype=torch.bfloat16)
+    v = x[:, -1].zero_()
+    weight = torch.zeros(128, dtype=x.dtype)
+    weight[:2] = torch.tensor([15.0, -15.0])
+    values = {
+        1: [1, -3, 5, 7],
+        2: [1, -1.5, -1.5, 1, 4],
+        3: [4, 1.2421875, 1.25, 1.2578125, -1.2421875, -1.25, -1.2578125],
+        4: [7.5, -7.5, 7, -7],
+        5: [256, 1.0546875, 1.0625, 1.0703125],
+    }
+    if case in values:
+        v[:, : len(values[case])] = torch.tensor(values[case])
+    elif case in (6, 12):
+        v[:, ::32] = torch.tensor([3.984375, 4, 4.03125, 8])
+    elif case in (7, 13):
+        v[:, 1] = -0.0
+    elif case in (8, 14):
+        v[:, 32] = 2.0**-126
+    elif case in (9, 15):
+        v[torch.arange(seq), [31, 32, 63, 64, 127]] = 4
+    elif case in (10, 16):
+        v[:, ::32] = 4
+        v[:, 32] = torch.tensor([float("nan"), float("inf"), -float("inf")], dtype=x.dtype)
+    cos = torch.ones((seq, 64), dtype=x.dtype)
+    inputs = (x, weight, weight.clone(), cos, cos * 0, [2, 1, 1])
+    args = _to_device(inputs, device_950)
+    outputs = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *args, 3, 1, 128, 3.0, False, is_q_quant=qk, is_k_quant=qk, is_v_quant=True, dst_type=fmt, norm_out_fp32=True
+    )
+    stage = golden(inputs, rotary_dim=128, eps=3.0, norm_out_fp32=True)
+    for i, name in enumerate(("q", "k", "v")):
+        if i < 2 and not qk:
+            _mx_bytes(name, outputs[i].cpu(), stage[i])
+            assert outputs[i + 3] is None
+            continue
+        data, scale = _mx_reference(stage[i], fmt, 0 if i == 2 else -1)
+        actual = outputs[i].cpu()
+        _mx_bytes(name + "_scale", outputs[i + 3].cpu(), scale)
+        if case in (10, 16) and i == 2:
+            # Payload for a non-finite group is unspecified. Its exponent and neighbors are not.
+            valid = _mx_expand_scale(scale, 0, seq) != 255
+            if fmt == "mxfp4":
+                # Adjacent D channels have independent S-axis scales, even in one packed byte.
+                mask = (valid[..., ::2].byte() * 0x0F) | (valid[..., 1::2].byte() * 0xF0)
+            else:
+                mask = valid.byte() * 0xFF
+            data = data.view(torch.uint8) & mask
+            actual = actual.view(torch.uint8) & mask
+        _mx_bytes(name, actual, data)
+
+
+@pytest.mark.parametrize("fp32,expected", [(False, 0.984375), (True, 0.98046875)], ids=["D22", "D23"])
+def test_mx_norm_rounding(device_950, fp32, expected):
+    x = torch.ones((3, 4, 128), device=device_950, dtype=torch.bfloat16)
+    cos = x.new_ones((3, 64))
+    result = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        x, None, None, cos, cos * 0.3125, [2, 1, 1], 2, 1, 128, 0.7864, False, norm_out_fp32=fp32
+    )
+    for out in result[:2]:
+        assert (out[..., 64].cpu() == expected).all()
+
+
+@pytest.mark.parametrize(
+    "fmt,dim,rotary,distribution,seed",
+    [("mxfp4", 128, 128, "uniform", 1041), ("mxfp8", 64, 48, "normal", 1041)],
+    ids=["D27-uniform-1041", "D28-normal-1041"],
+)
+def test_mx_layout_bytes(device_950, fmt, dim, rotary, distribution, seed):
+    shape = (7, 15, dim) if dim == 128 else (2, 9, 15, dim)
+    inputs = make_inputs(
+        shape,
+        (5, 3, 7),
+        rotary,
+        torch.bfloat16,
+        device_950,
+        distribution,
+        seed=seed,
+        rope_rank=2 if dim == 128 else 4,
+        compact=dim == 128,
+    )
+    attrs = dict(norm_out_fp32=True, is_q_quant=True, is_k_quant=True, is_v_quant=True, dst_type=fmt)
+    op = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant
+    plain = op(*inputs, 3, 1, rotary, output_bnsd=False, **attrs)
+    bnsd = op(*inputs, 3, 1, rotary, output_bnsd=True, **attrs)
+    for i, (before, after) in enumerate(zip(plain, bnsd)):
+        before = before.cpu()
+        if len(shape) == 3:
+            before = before.unsqueeze(0)
+        _mx_bytes(f"output {i}", after.cpu(), before.transpose(1, 2))
+
+
+def test_mx_final_round_before_quant(device_950):
+    """D31: 1.25390625 must round to BF16 1.25 before E2M1 tie-to-even."""
+    x = torch.ones((3, 4, 128), dtype=torch.bfloat16)
+    w = torch.zeros(128, dtype=x.dtype)
+    w[0], w[64], w[2] = 2, -2, 8
+    cos = torch.ones((3, 64), dtype=x.dtype)
+    inputs = _to_device((x, w, w.clone(), cos, cos * 0.25390625, [2, 1, 1]), device_950)
+    out = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *inputs, 3, 1, 128, 3.0, False, is_q_quant=True, is_k_quant=True, is_v_quant=True, norm_out_fp32=True
+    )
+    for i in (0, 1):
+        assert (out[i + 3].cpu()[..., 0, 0] == 127).all()
+        assert ((out[i].cpu()[..., 0] & 15) == 2).all()
+
+
+@pytest.mark.parametrize("q,k,v", _MX_SWITCHES[1:])
+@pytest.mark.parametrize("fp32", [False, True])
+def test_mx_fp8_saturation(device_950, q, k, v, fp32):
+    """Check the RNE overflow boundary in every FP8 route, independently of norm precision."""
+    # Peak 480 gives E8M0 byte 127. 464 rounds to 448, while 466 and 480 need saturation.
+    row = torch.tensor([448, 464, 466, 480, -448, -464, -466, -480], dtype=torch.bfloat16).repeat(16)
+    x = torch.ones((1, 3, 128), dtype=row.dtype)
+    x[0, 2] = row
+    cos = torch.ones((1, 64), dtype=row.dtype)
+    # RMSNorm(ones, eps=3) = 0.5. Identity RoPE leaves the weighted row unchanged.
+    args = _to_device((x, 2 * row, 2 * row, cos, torch.zeros_like(cos), [1, 1, 1]), device_950)
+    outputs = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *args, 3, 1, 128, 3.0, False, norm_out_fp32=fp32, is_q_quant=q, is_k_quant=k, is_v_quant=v, dst_type="mxfp8"
+    )
+    codes = torch.tensor([0x7E] * 4 + [0xFE] * 4, dtype=torch.uint8).repeat(16).view(1, 1, 128)
+    for i, enabled in enumerate((q, k, v)):
+        data, scale = outputs[i], outputs[i + 3]
+        if enabled:
+            assert data.dtype == torch.float8_e4m3fn
+            _mx_bytes("QKV"[i], data.view(torch.uint8).cpu(), codes)
+            expected = torch.full((1, 1, 2, 2), 127, dtype=torch.uint8)
+            if i == 2:
+                expected = torch.zeros((1, 1, 128, 2), dtype=torch.uint8)
+                expected[..., 0] = 127
+            _mx_bytes("QKV"[i] + "_scale", scale.cpu(), expected)
+        else:
+            assert scale is None
+            _mx_bytes("QKV"[i], data.cpu(), row.view(1, 1, 128))
+
+
+@pytest.mark.parametrize("fmt", ["mxfp4", "mxfp8"])
+@pytest.mark.parametrize("seq", [31, 32, 33, 63, 64, 65, 97])
+def test_mx_value_sequence_groups(device_950, fmt, seq):
+    bnsd = (seq % 2 == 0) == (fmt == "mxfp4")
+    # Distinct peaks per batch, head, S group and channel catch cross-boundary reductions.
+    x = torch.zeros((2, seq, 4, 128), dtype=torch.bfloat16)
+    exponent = (torch.arange(seq) // 32)[:, None, None] + torch.arange(128) % 5
+    exponent = exponent + 5 * torch.arange(2)[:, None] + 10 * torch.arange(2)[:, None, None, None]
+    x[:, :, 2:] = 2.0**exponent
+    x[:, 1::2, 2:] *= -0.75
+    cos = torch.ones((seq, 64), dtype=x.dtype)
+    args = _to_device((x, None, None, cos, cos * 0, [1, 1, 2]), device_950)
+    outputs = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *args, 2, 1, 128, output_bnsd=bnsd, is_v_quant=True, dst_type=fmt
+    )
+    value = x[:, :, 2:]
+    data, scale = _mx_reference(value.transpose(1, 2) if bnsd else value, fmt, 2 if bnsd else 1)
+    _mx_bytes("v", outputs[2].cpu(), data)
+    _mx_bytes("v_scale", outputs[5].cpu(), scale)
+
+
+@pytest.mark.parametrize("fmt", ["mxfp4", "mxfp8"])
+def test_mx_single_token_many_value_heads(device_950, fmt):
+    """One Q/K token leaves most AIVs with only V tasks."""
+    inputs = make_inputs((1, 130, 128), (1, 1, 128), 128, torch.bfloat16, "cpu", "normal", seed=1041, compact=True)
+    attrs = dict(norm_type=3, rope_type=1, rotary_dim=128, eps=1e-6, output_bnsd=False, norm_out_fp32=True)
+    _check_mx_dynamic(_to_device(inputs, device_950), attrs, fmt, "001")
+
+
+@pytest.mark.parametrize("layout", ["SND", "BSND", "BNSD"])
+@pytest.mark.parametrize("fmt", ["mxfp4", "mxfp8"])
+@pytest.mark.parametrize("dim", [64, 128])
+@pytest.mark.parametrize("v_heads", [1, 4])
+@pytest.mark.parametrize("seq", [8, 129])
+def test_mx_value_tile_layout(device_950, layout, fmt, dim, v_heads, seq):
+    """Check V data and paired E8M0 scales for a short tile and two full tiles plus a tail."""
+    batch = 2 if layout != "SND" and seq == 129 else 1
+    batch_id = torch.arange(batch).view(batch, 1, 1, 1)
+    token = torch.arange(seq).view(1, seq, 1, 1)
+    head = torch.arange(v_heads).view(1, 1, v_heads, 1)
+    channel = torch.arange(dim).view(1, 1, 1, dim)
+    # Encode each row in the signs of 11 channels (at most 2 * 4 * 129 rows).
+    # Each head has up to five S groups. Distinct exponents expose scale misalignment.
+    batch_head = batch_id * v_heads + head
+    row = batch_head * seq + token
+    sign = torch.where(((row >> (channel % 11)) & 1) == 0, 1.0, -1.0)
+    exponent = batch_head * 5 + token // 32 + channel % 3 - 20
+    qkv = torch.ones((batch, seq, 2 + v_heads, dim), dtype=torch.bfloat16)
+    qkv[:, :, 2:] = torch.ldexp(sign, exponent)
+    if layout == "SND":
+        qkv = qkv[0]
+
+    rotary = 48 if dim == 64 else 96
+    cos = torch.ones((seq, rotary // 2), dtype=qkv.dtype)
+    args = _to_device((qkv, None, None, cos, torch.zeros_like(cos), [1, 1, v_heads]), device_950)
+    outputs = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *args, 2, 1, rotary, output_bnsd=layout == "BNSD", is_v_quant=True, dst_type=fmt
+    )
+    value = qkv[..., 2:, :]
+    if layout == "BNSD":
+        value = value.transpose(1, 2)
+    axis = layout.index("S")
+    expected, expected_scale = _mx_reference(value, fmt, axis)
+    data, scale = outputs[2].cpu(), outputs[5].cpu()
+    _mx_bytes("v", data, expected)
+    _mx_bytes("v_scale", scale, expected_scale)
+    # Powers of two are exactly representable in both formats with these shared scales.
+    torch.testing.assert_close(_mx_decode(data, scale, axis), value.double(), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("fmt", ["mxfp4", "mxfp8"])
+def test_mx_attention(device_950, fmt):
+    """Compare attention on fused outputs with the same kernel on standalone MX outputs."""
+    import torch_npu
+
+    from mindiesd.layers.flash_attn.fused_infer_attention_score import _mxfp8_attention_forward
+    from mindiesd.layers.flash_attn.quant_attention_mxfp4 import _mxfp4_attention_forward
+
+    # Already aligned to QuantFlashAttn's 512-token boundary. FIA uses a single TND sequence.
+    inputs = make_inputs((512, 8, 128), (4, 2, 2), 128, torch.bfloat16, device_950, "uniform", seed=1041)
+    fp4 = fmt == "mxfp4"
+    attrs = dict(norm_type=3, rope_type=1, rotary_dim=128, output_bnsd=fp4, norm_out_fp32=True)
+    plain = call_dut(inputs, **attrs)
+    q, k, v, qs, ks, vs = torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        *inputs, **attrs, is_q_quant=True, is_k_quant=True, is_v_quant=True, dst_type=fmt
+    )
+    scale = 128**-0.5
+    window = 2147483647
+    if fp4:
+        options = dict(
+            layout="BNSD",
+            layout_kv="BNSD",
+            layout_out="BNSD",
+            scale=scale,
+            win_left=window,
+            win_right=window,
+            mxfp4_scale_alg=0,
+        )
+        expected = _mxfp4_attention_forward(*plain, **options)
+        pairs = iter(((q, qs), (k, ks)))
+        actual = _mxfp4_attention_forward(
+            *plain, **options, qk_quant_fn=lambda _: next(pairs), v_quant_fn=lambda _, axis: (v, vs)
+        )
+    else:
+        expected = _mxfp8_attention_forward(
+            *(x.unsqueeze(0) for x in plain), layout="BSND", scale=scale, pre_tokens=window, next_tokens=window
+        )[0]
+        actual = torch_npu.npu_fused_infer_attention_score_v2(
+            q,
+            k,
+            v,
+            input_layout="TND",
+            num_query_heads=4,
+            num_key_value_heads=2,
+            softmax_scale=scale,
+            actual_seq_qlen=[512],
+            actual_seq_kvlen=[512],
+            sparse_mode=0,
+            pre_tokens=window,
+            next_tokens=window,
+            query_quant_mode=6,
+            key_quant_mode=6,
+            value_quant_mode=8,
+            dequant_scale_query=qs,
+            dequant_scale_key=ks,
+            dequant_scale_value=vs,
+            query_dtype=q.dtype,
+            key_dtype=k.dtype,
+            value_dtype=v.dtype,
+            dequant_scale_query_dtype=torch_npu.float8_e8m0fnu,
+            dequant_scale_key_dtype=torch_npu.float8_e8m0fnu,
+            dequant_scale_value_dtype=torch_npu.float8_e8m0fnu,
+            out_dtype=torch.bfloat16,
+        )[0]
+    torch.testing.assert_close(actual.cpu(), expected.cpu(), rtol=0, atol=0)

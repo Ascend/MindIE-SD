@@ -35,6 +35,8 @@ def _call_native(name, arguments, aliases=None):
     """
     if name == "eagle_split_norm_rope_concat":
         from .layers._custom_ops import eagle_split_norm_rope_concat as native
+    elif name == "eagle_split_norm_rope_concat_mx_quant":
+        from .layers._custom_ops import eagle_split_norm_rope_concat_mx_quant as native
     elif name == "eagle_indexed_gate_norm_modulate":
         from .layers._custom_ops import eagle_indexed_gate_norm_modulate as native
     elif name == "eagle_quant_batch_matmul_swiglu":
@@ -67,6 +69,38 @@ def eagle_split_norm_rope_concat(
     [P, S, N_i/P, D] on Ascend 950 (batch one, output_bnsd=False). Each head count N_i must be divisible by P.
     """
     return _call_native("eagle_split_norm_rope_concat", locals(), _QKV_KEYWORDS)
+
+
+def eagle_split_norm_rope_concat_mx_quant(
+    qkv,
+    q_weight,
+    k_weight,
+    rope_cos,
+    rope_sin,
+    split_sizes,
+    norm_type,
+    rope_mode,
+    rotary_dim=None,
+    epsilon=1e-5,
+    output_bnsd=True,
+    *,
+    norm_out_fp32=False,
+    is_q_quant=False,
+    is_k_quant=False,
+    is_v_quant=False,
+    dst_type="mxfp4",
+):
+    """Split BF16 QKV on Ascend 950 and optionally quantize after RoPE.
+
+    Returns (q, k, v, q_scale, k_scale, v_scale). Disabled branches keep BF16
+    and return None for their scales. All three switches share dst_type. MXFP4
+    packs two E2M1 values per uint8 (even index low), MXFP8 uses E4M3FN.
+    Q/K use one E8M0 byte per 32 channels, shaped [..., D // 64, 2].
+    V groups 32 tokens per channel. Its scale replaces S with ceil(S / 64)
+    and appends a pair axis. An absent second group has scale byte zero.
+    norm_out_fp32 only controls rounding between normalization and RoPE.
+    """
+    return _call_native("eagle_split_norm_rope_concat_mx_quant", locals(), _QKV_KEYWORDS)
 
 
 def eagle_indexed_gate_norm_modulate(
@@ -115,8 +149,13 @@ def indexed_gate(x, gate, other, indices):
     return _call_native("indexed_gate", locals())
 
 
+eagleSplitNormRopeConcatMxQuant = eagle_split_norm_rope_concat_mx_quant
+
+
 __all__ = [
+    "eagleSplitNormRopeConcatMxQuant",
     "eagle_split_norm_rope_concat",
+    "eagle_split_norm_rope_concat_mx_quant",
     "eagle_indexed_gate_norm_modulate",
     "eagle_quant_batch_matmul_swiglu",
     "rms_norm_indexed_scale_shift",

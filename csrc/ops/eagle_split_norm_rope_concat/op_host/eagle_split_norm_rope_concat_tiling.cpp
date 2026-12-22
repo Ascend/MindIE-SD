@@ -61,7 +61,7 @@ static ge::graphStatus WriteTiling(gert::TilingContext *ctx, TilingData &data, c
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) {
+template <bool quantOp> static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) {
     if (ctx == nullptr || ctx->GetAttrs() == nullptr || ctx->GetPlatformInfo() == nullptr ||
         ctx->GetRawTilingData() == nullptr) {
         return ge::GRAPH_FAILED;
@@ -81,7 +81,8 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     const auto *eps = attrs->GetAttrPointer<float>(3);
     const auto *bnsd = attrs->GetAttrPointer<bool>(4);
     const auto *normOutFp32 = attrs->GetAttrPointer<bool>(5);
-    const auto *partitionsAttr = attrs->GetAttrPointer<int64_t>(6);
+    // Attribute 6 is is_q_quant on the MX entry, num_head_partitions on the original entry.
+    const auto *partitionsAttr = quantOp ? nullptr : attrs->GetAttrPointer<int64_t>(6);
     const int64_t partitions = partitionsAttr == nullptr ? 1 : *partitionsAttr;
     const auto *heads = ctx->GetInputTensor(1);
     if (norm == nullptr || rotary == nullptr || rope == nullptr || eps == nullptr || bnsd == nullptr ||
@@ -99,6 +100,19 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     }
     platform_ascendc::PlatformAscendC platform(ctx->GetPlatformInfo());
     const bool is950 = eagle_snrc::IsAscend950(platform, 0);
+    uint32_t qBits = 0, kBits = 0, vBits = 0;
+    if constexpr (quantOp) {
+        const auto *q = attrs->GetAttrPointer<bool>(6);
+        const auto *k = attrs->GetAttrPointer<bool>(7);
+        const auto *v = attrs->GetAttrPointer<bool>(8);
+        const auto *bits = attrs->GetAttrPointer<int64_t>(9);
+        if (!is950 || dtype != ge::DT_BF16 || !q || !k || !v || !bits || (*bits != 4 && *bits != 8)) {
+            return ge::GRAPH_FAILED;
+        }
+        qBits = *q ? *bits : 0;
+        kBits = *k ? *bits : 0;
+        vBits = *v ? *bits : 0;
+    }
     eagle_snrc::ShapeInfo info{};
     if (!eagle_snrc::ParseShape(ctx->GetRequiredInputShape(0)->GetStorageShape(),
             ctx->GetRequiredInputShape(1)->GetStorageShape(), heads->GetData<int64_t>(), *rotary, *rope, *eps, info,
@@ -152,8 +166,8 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     }
     eagle_snrc::TilePlan950 plan{};
     if (is950) {
-        if (!eagle_snrc::Build950Plan(
-                info.heads[0], info.heads[1], info.heads[2], info.ropeWidth, ubBytes, plan, info.dim)) {
+        if (!eagle_snrc::Build950Plan(info.heads[0], info.heads[1], info.heads[2], info.ropeWidth, ubBytes, plan,
+                info.dim, qBits, kBits, vBits, *bnsd)) {
             OP_LOGE(ctx->GetNodeName(),
                 "Ascend950 requires each Q/K/V head count in [1,128] and UB for C=128..98 with two cache slots.");
             return ge::GRAPH_FAILED;
@@ -175,9 +189,14 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
         return ge::GRAPH_FAILED;
     }
     const uint32_t tokenTile910 = shortHead ? group : (is950 ? 0 : outputQueues910);
-    const int64_t tasks = is950
-        ? eagle_snrc::Get950TaskCount(info.batch, info.seq)
-        : eagle_snrc::GetHeadTaskCount(info.batch, info.seq, info.heads[0], headTile, tokenTile910);
+    int64_t tasks = is950 ? eagle_snrc::Get950TaskCount(info.batch, info.seq)
+                          : eagle_snrc::GetHeadTaskCount(info.batch, info.seq, info.heads[0], headTile, tokenTile910);
+    if (is950 && vBits != 0) {
+        // V is distributed independently by batch, sequence window and head.
+        constexpr int64_t tile = eagle_snrc::V_TILE_TOKENS;
+        const int64_t windows = (info.seq + tile - 1) / tile;
+        tasks = std::max(tasks, info.batch * windows * info.heads[2]);
+    }
     const uint32_t blockDim = eagle_snrc::GetBlockDim(cores, tasks);
     OP_LOGD(ctx->GetNodeName(),
         "is950=%u, UB query=%llu, required=%llu, available=%llu, AIV=%u, tasks=%lld, blockDim=%u.",
@@ -187,8 +206,11 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     ctx->SetBlockDim(blockDim);
     const uint64_t dtypeKey = dtype == ge::DT_FLOAT16 ? 11 : 12;
     const uint64_t precisionKey = normOutFp32 != nullptr && *normOutFp32 ? dtypeKey : dtypeKey + 10;
+    // High part of the key encodes Q=1, K=2, V=4 and MXFP8=8.
+    const uint32_t mode =
+        (qBits ? 1 : 0) | (kBits ? 2 : 0) | (vBits ? 4 : 0) | (qBits == 8 || kBits == 8 || vBits == 8 ? 8 : 0);
     const uint64_t denseKey = precisionKey + (shortHead ? 100 : 0);
-    ctx->SetTilingKey(denseKey + (partitions > 1 ? 200 : 0));
+    ctx->SetTilingKey(mode * 1000 + denseKey + (partitions > 1 ? 200 : 0));
     auto *workspace = ctx->GetWorkspaceSizes(1);
     if (workspace == nullptr) {
         return ge::GRAPH_FAILED;
@@ -230,5 +252,10 @@ static ge::graphStatus TilingEagleSplitNormRopeConcat(gert::TilingContext *ctx) 
     }
     return ge::GRAPH_SUCCESS;
 }
-IMPL_OP_OPTILING(EagleSplitNormRopeConcat).Tiling(TilingEagleSplitNormRopeConcat).TilingInputsDataDependency({1});
+IMPL_OP_OPTILING(EagleSplitNormRopeConcat)
+    .Tiling(TilingEagleSplitNormRopeConcat<false>)
+    .TilingInputsDataDependency({1});
+IMPL_OP_OPTILING(EagleSplitNormRopeConcatMxQuant)
+    .Tiling(TilingEagleSplitNormRopeConcat<true>)
+    .TilingInputsDataDependency({1});
 } // namespace optiling

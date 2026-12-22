@@ -46,30 +46,50 @@ def init_device(device_id):
     return f"npu:{ordinal}"
 
 
-def make_inputs(shape, heads, rotary_dim, dtype, device, distribution, seed=SEED, rope_rank=2, compact=False):
+def make_inputs(
+    shape,
+    heads,
+    rotary_dim,
+    dtype,
+    device,
+    distribution,
+    seed=SEED,
+    rope_rank=2,
+    compact=False,
+    *,
+    shared_rope=False,
+    with_weights=True,
+):
+    """Sample only the supplied floating inputs, in argument order, with one parameter RNG per case."""
     rng = random.Random(seed)
     torch.manual_seed(seed)
     print(f"distribution={distribution} seed={seed}")
 
     def sample(name, dims):
         if distribution == "uniform":
+            params = "low=-5 high=5"
             result = torch.empty(dims, dtype=dtype, device=device).uniform_(-5, 5)
         elif distribution == "normal":
             mean, std = rng.uniform(-5, 5), rng.uniform(0.1, 2)
-            print(f"{name}: mean={mean:.9g} std={std:.9g}")
+            params = f"mean={mean!r} std={std!r}"
             result = torch.empty(dims, dtype=dtype, device=device).normal_(mean, std)
         else:
             raise ValueError(distribution)
+        print(
+            f"sample={name} distribution={distribution} seed={seed} {params} "
+            f"shape={tuple(result.shape)} dtype={result.dtype} device={result.device} "
+            f"stride={result.stride()} contiguous={result.is_contiguous()}"
+        )
         return result
 
-    batch = shape[0] if len(shape) == 4 else 1
+    batch = shape[0] if len(shape) == 4 and not shared_rope else 1
     seq, dim = shape[-3], shape[-1]
     width = rotary_dim // 2 if compact else rotary_dim
     rope_shape = {2: (seq, width), 3: (batch, seq, width), 4: (batch, seq, 1, width)}[rope_rank]
     return (
         sample("qkv", shape),
-        sample("norm_query_weight", (dim,)),
-        sample("norm_key_weight", (dim,)),
+        sample("norm_query_weight", (dim,)) if with_weights else None,
+        sample("norm_key_weight", (dim,)) if with_weights else None,
         sample("rope_cos", rope_shape),
         sample("rope_sin", rope_shape),
         list(heads),

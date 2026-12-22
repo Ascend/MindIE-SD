@@ -290,11 +290,54 @@ bash tests/ops/eagle_split_norm_rope_concat/run_eagle_split_norm_rope_concat_msp
 
 ## Ascend 950 实现与测试
 
+### EagleSplitNormRopeConcatMxQuant（仅 Ascend 950）
+
+`torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant` 接收连续 BF16 输入。参数与三输出接口相同，新增仅限关键字的 `is_q_quant=False`、`is_k_quant=False`、`is_v_quant=False` 和 `dst_type="mxfp4"`。三路独立开关，共用 mxfp4 或 mxfp8。MX 接口只支持未分组布局（P=1），不接收原三输出接口的 `num_head_partitions` 参数。返回 `(q,k,v,q_scale,k_scale,v_scale)`，关闭的分支保留 BF16，scale 为 None。MXFP4 沿 D 两个 E2M1 打包为一个 uint8，偶数列在低半字节。MXFP8 返回 E4M3FN。
+
+Q/K 沿 D 每 32 列共享一个 E8M0 字节，scale 形状为 `[...,D/64,2]`。V 固定 batch、头和通道，沿 S 每 32 个 token 共享一个 E8M0 字节。令 G=ceil(S/64)，BNSD、BSND、SND 对应的 V scale 分别是 `[B,Nv,G,D,2]`、`[B,G,Nv,D,2]`、`[G,Nv,D,2]`。每对 scale 由一个核负责，最后一组只归约有效行，缺失的第二组写 0。三维输入表示单条序列。
+
+950 上 Q/K 在两个共享输入槽中原地完成 Norm 和 RoPE。任一路启用量化时，Q/K 共用两个量化输出槽，每槽按已启用分支中较大的 MXFP8 数据和 scale 总容量分配。V 只在量化时另分配一个 MXFP8 容量的输出槽。MXFP4 沿用这些槽的容量，实际数据长度和 scale 偏移按 4 bit 计算。量化临时区由各分支共用，三路都关闭时不分配量化输出槽和临时区。
+
+独立源码目录复用同版本编译产物时，在待测仓库根目录执行下列命令。插件目录需包含 `libPTAExtensionOPS.so`，`build/vendors` 需包含本次测试所需的算子。脚本将产物复制到实际目录，核对文件内容并检查软链接。已经部署好的常规安装可跳过此步。Attention 用例还需编译 `quant_flash_attn` 和 `quant_flash_attn_metadata`。
+
+```bash
+python tests/ops/eagle_split_norm_rope_concat/stage_eagle_test_artifacts.py --plugin-dir /path/to/built/mindiesd/plugin
+export ASCEND_CUSTOM_OPP_PATH="$PWD/mindiesd/ops/vendors/aie_ascendc"
+export LD_LIBRARY_PATH="$ASCEND_CUSTOM_OPP_PATH/op_api/lib:${LD_LIBRARY_PATH}"
+```
+
+小形状使用 CPU 参考，沿量化轴分组、还原轴序后沿 D 打包。分支隔离用例对相同输入切换全部八种开关，核对类型、形状、数据和 scale 字节。独立构造 31/32/33、63/64/65 等长度、非有限值和舍入边界。反量化后对照量化过的 CPU 参考，cosine ≥ 0.99，模长比在 [0.9,1.1]，E2M1/E4M3 的 atol 和 rtol 分别取 0.5/0.125，匹配率 ≥ 99%，最大误差 ≤ max(1,32×ULP)。
+
+每条随机用例按 qkv、Q 权重、K 权重、rope_cos、rope_sin 的顺序直接生成连续 BF16 张量。未传入的权重跳过采样。两张旋转系数表分别按实际批次和宽度独立采样。均匀用例全部浮点输入取 U[−5,5]。正态用例在输入循环外用 seed 初始化一次随机数生成器，各张量分别抽取均值 μ∼U[−5,5]、标准差 σ∼U[0.1,2]，不裁剪正态样本。用例标识和逐输入日志记录分布及 seed，正态日志同时给出各输入的 μ、σ。
+
+`test_mx_value_tile_layout` 单独开启 V 量化，覆盖 SND、BSND、BNSD 三种布局与 MXFP4/MXFP8、D=64/128、V 头数 1/4、S=8/129 的 48 种组合。S=8 检查短序列，S=129 检查两个完整的 64 行 tile 和最后一行，四维长序列还覆盖两个 batch。用例逐字节核对 V 和 E8M0 scale，并用可精确表示的输入检查反量化后每行的值和位置。
+
+在已加载 Ascend 950 自定义算子包的仓库根目录执行以下命令，可查看 MX 用例的造数和验收日志。只验证上述 48 组时，将筛选条件改为 `-k test_mx_value_tile_layout`。
+
+```bash
+unset ASCEND_RT_VISIBLE_DEVICES
+MINDIE_TEST_DEVICE_ID=0 python -m pytest --test-mode=NPU -v -s -x -k "test_mx and not test_mx_attention" \
+    tests/ops/eagle_split_norm_rope_concat/test_eagle_split_norm_rope_concat.py
+```
+
+大形状使用 BF16 SND `[2304,40,128]`、头数 `[32,4,4]`、HALF、R=128、W=64、eps=1e-6、norm_out_fp32=True，三路全部量化。精度对照由 NPU 三输出算子和 `npu_dynamic_mx_quant` 组成，Q/K/V 的 axis 分别为 -1、-1、0。MXFP4 用均匀分布，MXFP8 用正态分布，固定输入压测默认重复 1000 次。性能均用正态输入，每个进程只调用一次 `EagleSplitNormRopeConcatMxQuant`。下例指定卡 0，预热 5 次，独立采集 5 次取最小 Task Duration。两条脚本可分别选 `mxfp4` 或 `mxfp8`。日志写入仓库下的 `log/eagle_split_norm_rope_concat`，精度看 `accuracy.log`，性能看逐轮 `msprof.log` 和 `final_summary.txt`。
+
+```bash
+unset ASCEND_RT_VISIBLE_DEVICES
+dir=tests/ops/eagle_split_norm_rope_concat
+bash "$dir/run_eagle_split_norm_rope_concat_prod_accuracy.sh" --device-id 0 --mx-format mxfp4 --mode all
+MSPROF_WARMUP=5 bash "$dir/run_eagle_split_norm_rope_concat_msprof_op.sh" --device-id 0 --mx-format mxfp4 --runs 5
+# Attention 集成单独执行，分别对照 QuantFlashAttn 与 FIA 的外接量化路径
+MINDIE_TEST_DEVICE_ID=0 python -m pytest --test-mode=NPU -v -s -x -k test_mx_attention "$dir/test_eagle_split_norm_rope_concat.py"
+```
+
+### 原三输出算子
+
 950 按 Head 数动态规划 Token Tile。共享的形状推导允许独立头数进入 Host Tiling，由 950 的每路 1～128 限制或 910B 的 GQA 约束最终校验。910B 调度字段 `outputQueues910`、`tokenTile910` 追加在 950 字段之后，950 路径将两者置 0。部署时用同一提交重建 Host、kernel 和完整 wheel。
 
 Host 按 C=128、127……98 降序搜索，分别计算 Q/K/V 的 `T=max(1,round(C/H))`（正数半整数向上取整），各分支单独增加 T 直到 `100*T*H >= 55*C`。选择满足完整队列和至少一个缓存 token 的最大 C；不能容纳则报错。正常 Tile 不统一，batch/核区间尾部以及缓存子窗口按有效数量缩小。
 
-Host 从查询到的物理 UB（上限 256 KiB）扣除 8 KiB 栈/API 预留，再按 32 B 对齐。令 `Q=Tq*Hq*256`、`K=Tk*Hk*256`、`V=Tv*Hv*256`，两个共用 Q/K 输入槽各占 `max(Q,K)`，三个独立输出槽也各占 `max(Q,K)`；这是共享槽生命周期所需容量，不会将三路的 Token Tile 统一。V 通过单槽绑定队列直接形成目标布局，同一物理缓冲承担搬入和写回，计 V 一次。Weight 占 512 B、Maps 占 1536 B。
+Host 从查询到的物理 UB（上限 256 KiB）扣除 8 KiB 栈/API 预留，再按 32 B 对齐。D=128 时令 `Q=Tq*Hq*256`、`K=Tk*Hk*256`、`V=Tv*Hv*256`。两个共用 Q/K 输入槽各占 `max(Q,K)` 字节，原地计算完成后直接写回。V 通过单槽绑定队列直接形成目标布局，占 V 字节。Weight 占 512 B、Maps 占 1536 B。
 
 RoPE 有两个独立 VECIN 缓存槽，cos、sin 在各槽中分别连续。每槽末尾保留 `align32(2*(128-W))` 字节的掩码读取保护区，因为现有 VF 对半宽/部分宽系数仍发出完整 128 元素的读取。扣除全部输入、输出、固定区和两个保护区后，单槽容量为 `floor(UB_remain/(8*W))` 个 token。FP16 与 BF16 均为两字节。除了不足一个缓存 token 的余数，不再固定保留 4 KiB 或固定分配 244 KiB。
 
@@ -302,16 +345,16 @@ RoPE 有两个独立 VECIN 缓存槽，cos、sin 在各槽中分别连续。每�
 
 | Hq/Hk/Hv | C | Tq/Tk/Tv | 每槽 cos+sin 的 token 数 | 总 UB（B） |
 | --- | --- | --- | --- | --- |
-| 56/56/56 | 128 | 2/2/2 | 103 | 253312 |
-| 1/128/128 | 128 | 128/1/1 | 71 | 253312 |
-| 43/65/86 | 128 | 3/2/1 | 82 | 253568 |
-| 85/85/85 | 127 | 1/1/1 | 157 | 253312 |
+| 56/56/56 | 128 | 2/2/2 | 215 | 253312 |
+| 1/128/128 | 128 | 128/1/1 | 199 | 253312 |
+| 43/65/86 | 128 | 3/2/1 | 212 | 253568 |
+| 85/85/85 | 128 | 2/2/2 | 157 | 253312 |
 
 每核负责连续 token 区间，并在 batch 边界截断；cache 窗口也不跨 batch。完整窗口和尾窗口都只提交一条多段 cos DMA、一条多段 sin DMA，段长为 W 个元素、GM/UB 段间空隙均为零。Q/K 各自推进消费者游标，只读一份系数；两者都消费完成才释放当前槽。下一槽提前搬入，与当前槽读者隔离；队列承担 MTE2→Vector 和 Vector→MTE2 复用保护。若 Tile 大于缓存容量，就拆为多个窗口处理。
 
-输出仍按三个独立单槽队列 1→2→3→1 轮转，每次 Q/K 子任务占一槽。三路 Tile 不同时，Q/K 任务数量可能不同；某一路耗尽后继续处理另一路，不强行补齐或统一 Tile。V 使用自己的 Tv 和 Hv，沿用 BSND 多段搬入或 BNSD 按 token 搬入布局变换，以及 MTE2→MTE3 的绑定队列。K 轮先预取首个 V Tile，再计算并提交 K 写回，随后提交 V；当 V Tile 更小时，继续搬运本轮 K 已推进范围内的其余 V Tile。V 单槽重用仍等待 MTE3。
+Q/K 搬入时直接按目标布局排列，BNSD 按 token 分别搬入，避免原地写回覆盖尚未读取的数据。每个槽按 MTE2→Vector→MTE3 顺序使用，写回完成后才能再次搬入。Q/K 任务数量可以不同，某一路耗尽后继续处理另一路。V 使用自己的 Tv 和 Hv，沿用 MTE2→MTE3 绑定队列。K 轮先预取首个 V Tile，再计算并提交 K 写回，随后提交 V。当 V Tile 更小时，继续搬运本轮 K 已推进范围内的其余 V Tile。V 单槽重用仍等待 MTE3。
 
-算子精度和接口测试共用 `test_eagle_split_norm_rope_concat.py` 一个 pytest 入口，共 **252 项**，其中 32 项覆盖分组写回、原布局兼容性、Fake/Meta 推形和参数约束。USP4、USP8 的 BF16 回归分别使用 packed QKV [9440, 168, 128]、[4720, 168, 128]，逐位比较 Q/K/V 和原布局按 rank 打包的结果。950 有一项倒平方根舍入边界回归，用同一组 Q/K 输入与 CANN RMSNorm 单算子逐位比对，覆盖四头主循环和尾头。910B 的 40 项成对输出轮转回归将 8 组参数与序列长度 1、2、3、128、129 组合。覆盖 56-head、55-head 对齐、57-head 回退、GQA/MQA、R=32/64/96/128、batch 内双 token 与尾组、共享和独立 batch 系数、重复调用及 V 位模式。910B 生产精度沿用八个大 shape 场景。
+算子精度和接口测试共用 `test_eagle_split_norm_rope_concat.py` 一个 pytest 入口。原三输出用例覆盖分组写回、原布局兼容性、Fake/Meta 推形和参数约束。USP4、USP8 的 BF16 回归分别使用 packed QKV [9440, 168, 128]、[4720, 168, 128]，逐位比较 Q/K/V 和原布局按 rank 打包的结果。950 有一项倒平方根舍入边界回归，用同一组 Q/K 输入与 CANN RMSNorm 单算子逐位比对，覆盖四头主循环和尾头。910B 的 40 项成对输出轮转回归将 8 组参数与序列长度 1、2、3、128、129 组合。覆盖 56-head、55-head 对齐、57-head 回退、GQA/MQA、R=32/64/96/128、batch 内双 token 与尾组、共享和独立 batch 系数、重复调用及 V 位模式。910B 生产精度沿用八个大 shape 场景。
 
 950 流水场景使用 [1,128,128] 和 [128,65,43]，检查不对称 Tile、系数更换和 V 位模式。共用用例中的 130/512/4096-head 配置在 910B 做数值检查，在 950 检查超限错误。HALF/INTERLEAVE、BSND/BNSD、Full/Compact 均覆盖 R=32/64/96/128，并检查 Q/K 混合容差、cosine、模长比及 V 位模式。
 

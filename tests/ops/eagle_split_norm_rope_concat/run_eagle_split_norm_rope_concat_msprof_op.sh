@@ -21,11 +21,15 @@ CACHE_WIDTH=all
 OUTPUT_LAYOUT=all
 ROTARY_DIM=all
 DRY_RUN=0
+MX_FORMAT=""
 NORM_SELECTION=""
 SHAPE_FILTER=""
 SUMMARY_ARGS=()
 while (($#)); do
     case "$1" in
+        --mx-format)
+            [[ "$#" -ge 2 && "$2" =~ ^mxfp[48]$ ]] || { echo "Expected mxfp4 or mxfp8" >&2; exit 2; }
+            MX_FORMAT="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --norm-out-fp32|--no-norm-out-fp32)
             [[ -z "$NORM_SELECTION" ]] || { echo "Specify only one Norm precision selector" >&2; exit 2; }
@@ -55,6 +59,7 @@ while (($#)); do
             esac
             shift 2 ;;
         -h|--help)
+            echo "--mx-format mxfp4|mxfp8 selects only Ascend950 BF16 SND [2304,40,128], heads 32/4/4, R=128, FP32 Norm, Q/K/V enabled."
             echo "Usage: $0 [--device-id N] [--path fused|composed] [--shape B S Htotal D] [--dry-run]"
             echo "Shapes: 1 5672 168 64 (910B/A3/950, 2 tokens per group), 1 5672 168 128, heads 56 56 56 (910B/A3/950); 1 5672 257 128, heads 1 128 128 (950 only). BF16 BSND input."
             echo "Selectors: --rope-type all|half|interleave --cache-width all|full|half --output-layout all|bsnd|bnsd --rotary-dim all|48|96|128"
@@ -72,6 +77,17 @@ while (($#)); do
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+KERNEL_NAME=EagleSplitNormRopeConcat
+if [[ -n "$MX_FORMAT" ]]; then
+    [[ "$ROPE_TYPE/$CACHE_WIDTH/$OUTPUT_LAYOUT/$ROTARY_DIM" == all/all/all/all ]] || {
+        echo "MX uses fixed HALF, compact cache, SND output and R=128" >&2; exit 2;
+    }
+    [[ -z "$SHAPE_FILTER" && "$PATH_SELECTION" != composed && "$NORM_SELECTION" != --no-norm-out-fp32 ]] || {
+        echo "MX requires fixed geometry, fused path and FP32 Norm" >&2; exit 2;
+    }
+    NORM_SELECTION=--norm-out-fp32
+    KERNEL_NAME=EagleSplitNormRopeConcatMxQuant
+fi
 if [[ -n "$NORM_SELECTION" ]]; then
     [[ "$PATH_SELECTION" != composed ]] || { echo "$NORM_SELECTION applies only to the fused operator" >&2; exit 2; }
     PATH_SELECTION=fused
@@ -118,10 +134,12 @@ done
 [[ "$ITERATIONS" =~ ^[1-9][0-9]*$ && ( -z "$RUNS" || "$RUNS" =~ ^[1-9][0-9]*$ ) ]] || { echo "Invalid counts" >&2; exit 2; }
 [[ "$SEED" =~ ^[0-9]+$ ]] || { echo "Invalid seed" >&2; exit 2; }
 [[ -z "$DEVICE_ID" || "$DEVICE_ID" =~ ^[0-9]+$ ]] || { echo "Invalid device ID" >&2; exit 2; }
+[[ -z "$MX_FORMAT" ]] || SELECTED_CASES=("half-snd-$MX_FORMAT-compact-r128")
 CANDIDATE_CASES=("${SELECTED_CASES[@]}")
 resolve_plan() {
     local architecture="$1" scenario path count
     SELECTED_CASES=()
+    [[ -z "$MX_FORMAT" || "$architecture" == ascend950 ]] || { echo "MX requires Ascend950" >&2; exit 2; }
     for scenario in "${CANDIDATE_CASES[@]}"; do
         [[ "$architecture" == ascend950 || "$scenario" != half-bsnd-asymmetric ]] || continue
         SELECTED_CASES+=("$scenario")
@@ -147,11 +165,13 @@ print_plan() {
         case_shape='1 5672 168 128'; case_heads='56 56 56'
         if [[ "$scenario" == half-bsnd-asymmetric ]]; then case_shape='1 5672 257 128'; case_heads='1 128 128'; fi
         [[ "$scenario" != *-r48 ]] || case_shape='1 5672 168 64'
+        if [[ -n "$MX_FORMAT" ]]; then case_shape='2304 40 128'; case_heads='32 4 4'; fi
         echo "case=$scenario shape=$case_shape heads=$case_heads rope=$rope output=$layout cos/sin_width=$width R=$rotary"
     done
 }
 if ((DRY_RUN)); then
     for architecture in ascend910b ascend910_93 ascend950; do
+        [[ -z "$MX_FORMAT" || "$architecture" == ascend950 ]] || continue
         [[ "$architecture" != ascend910_93 ]] || echo "A3 Chip Logic ID -> NPU ID / Chip ID pending hardware lookup"
         resolve_plan "$architecture"
         print_plan "$architecture"
@@ -224,11 +244,16 @@ for path in "${SELECTED_PATHS[@]}"; do
             mkdir -p "$run_dir"
             echo "Path=$path case=$case_id distribution=normal Test=$run/$PATH_RUNS"
             if [[ "$path" == fused-* ]]; then
-                msprof op --kernel-name=EagleSplitNormRopeConcat --warm-up="$MSPROF_WARMUP" \
+                if [[ -n "$MX_FORMAT" ]]; then
+                    target=(-m tests.ops.eagle_split_norm_rope_concat.eagle_split_norm_rope_concat_mx_quant_prod
+                        --mode profile --mx-format "$MX_FORMAT")
+                else
+                    target=("${SCRIPT_DIR}/profile_eagle_split_norm_rope_concat_prod.py" --case "$case_id"
+                        --msprof-mode "${precision_args[@]}")
+                fi
+                msprof op --kernel-name="$KERNEL_NAME" --warm-up="$MSPROF_WARMUP" \
                     --launch-count=1 --kill=off --output="$run_dir" \
-                    "$PYTHON" "${SCRIPT_DIR}/profile_eagle_split_norm_rope_concat_prod.py" \
-                    --device-id "$DEVICE_ID" --seed "$SEED" --case "$case_id" \
-                    --msprof-mode ${precision_args[@]+"${precision_args[@]}"} 2>&1 | tee "${run_dir}/msprof.log"
+                    "$PYTHON" "${target[@]}" --device-id "$DEVICE_ID" --seed "$SEED" 2>&1 | tee "${run_dir}/msprof.log"
                 duration="$(awk '
                     { gsub(/\033\[[0-9;]*m/, ""); sub(/\r$/, "") }
                     /Task[[:space:]]+Duration[[:space:]]*\(us\)[[:space:]]*:/ {
@@ -265,8 +290,8 @@ for path in "${SELECTED_PATHS[@]}"; do
             fi
         done
         if [[ "$path" == fused-* ]]; then
-            printf '%s\n' "${FUSED_DURATIONS[@]}" | awk -v warmup="$MSPROF_WARMUP" -v case_id="$case_id" '
-                BEGIN { print "Fused EagleSplitNormRopeConcat " case_id "/normal: msprof op Task Duration(us)"; print "Test Task Duration(us)" }
+            printf '%s\n' "${FUSED_DURATIONS[@]}" | awk -v kernel="$KERNEL_NAME" -v warmup="$MSPROF_WARMUP" -v case_id="$case_id" '
+                BEGIN { print "Fused " kernel " " case_id "/normal: msprof op Task Duration(us)"; print "Test Task Duration(us)" }
                 NR == 1 { minimum=$1; maximum=$1 }
                 { print NR, $1; if ($1 < minimum) minimum=$1; if ($1 > maximum) maximum=$1 }
                 END {

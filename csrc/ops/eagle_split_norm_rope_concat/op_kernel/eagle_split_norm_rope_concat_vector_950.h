@@ -12,6 +12,7 @@
 
 #pragma once
 #include "eagle_split_norm_rope_concat_rstd_950.h"
+#include "eagle_split_norm_rope_concat_mx_quant_950.h"
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
 namespace eagle_snrc {
@@ -206,10 +207,41 @@ __simd_vf__ inline void ComputeFour(__ubuf__ T *output, __ubuf__ T *input, __ubu
             mixed, activeLo, activeHi, all, cosLo, cosHi, sinLo, sinHi);
     }
 }
+template <typename T>
+__simd_callee__ inline void LoadVariance64(
+    __ubuf__ T *in, V::RegTensor<float> &x, V::RegTensor<float> &scale, float eps, V::MaskReg &all) {
+    Load64(x, in, all);
+    V::Mul(scale, x, x, all);
+    V::Reduce<V::ReduceType::SUM>(scale, scale, all);
+    V::Duplicate(scale, scale, all);
+    V::Muls(scale, scale, 1.0f / LANES, all);
+    V::Adds(scale, scale, eps, all);
+}
+
 template <typename T, bool affine, bool normOutFp32>
+__simd_callee__ inline void NormalizeRotateStore64(__ubuf__ T *out, V::RegTensor<float> &x, V::RegTensor<float> &scale,
+    V::RegTensor<float> &w, V::RegTensor<float> &c, V::RegTensor<float> &s, V::RegTensor<uint32_t> &partners,
+    V::MaskReg &active, V::MaskReg &all) {
+    V::RegTensor<float> rotated, direct;
+    V::Mul(x, x, scale, all);
+    if constexpr (affine) {
+        V::Mul(x, x, w, all);
+    }
+    if constexpr (!normOutFp32) {
+        RoundNorm<T>(x, all);
+    }
+    V::Gather(rotated, x, partners);
+    V::Mul(rotated, rotated, s, active);
+    V::Mul(direct, x, c, active);
+    V::Add(rotated, direct, rotated, active);
+    V::Select(rotated, rotated, x, active);
+    Store64(out, rotated, all);
+}
+
+template <typename T, bool affine, bool normOutFp32, uint32_t headStride>
 __simd_vf__ inline void Compute64(__ubuf__ T *out, __ubuf__ T *in, __ubuf__ T *weight, __ubuf__ T *cosine,
     __ubuf__ T *sine, __ubuf__ uint32_t *partner, __ubuf__ uint32_t *cacheMap, __ubuf__ float *signs, uint16_t rows,
-    uint32_t rotaryDim, float eps, uint32_t stride) {
+    uint32_t rotaryDim, float eps) {
     auto all = V::CreateMask<float, V::MaskPattern::ALL>();
     auto active = V::UpdateMask<float>(rotaryDim);
     V::RegTensor<uint32_t> indices, partners;
@@ -225,29 +257,36 @@ __simd_vf__ inline void Compute64(__ubuf__ T *out, __ubuf__ T *in, __ubuf__ T *w
     if constexpr (affine) {
         Load64(w, weight, all);
     }
-#pragma unroll 4
-    for (uint16_t row = 0; row < rows; ++row) {
-        V::RegTensor<float> x, scale, rotated, direct;
-        Load64(x, in + row * LANES, all);
-        V::Mul(scale, x, x, all);
-        V::Reduce<V::ReduceType::SUM>(scale, scale, all);
-        V::Duplicate(scale, scale, all);
-        V::Muls(scale, scale, 1.0f / LANES, all);
-        V::Adds(scale, scale, eps, all);
+    // Keep four independent RMS reductions in flight. Every head is read before its in-place store.
+    const uint16_t groups = rows / 4;
+    for (uint16_t g = 0; g < groups; ++g) {
+        const uint32_t first = 4U * g;
+        V::RegTensor<float> x0, x1, x2, x3, scale0, scale1, scale2, scale3;
+        LoadVariance64(in + first * headStride, x0, scale0, eps, all);
+        LoadVariance64(in + (first + 1) * headStride, x1, scale1, eps, all);
+        LoadVariance64(in + (first + 2) * headStride, x2, scale2, eps, all);
+        LoadVariance64(in + (first + 3) * headStride, x3, scale3, eps, all);
+        ComputeRstd(scale0, all);
+        ComputeRstd(scale1, all);
+        ComputeRstd(scale2, all);
+        ComputeRstd(scale3, all);
+        NormalizeRotateStore64<T, affine, normOutFp32>(
+            out + first * headStride, x0, scale0, w, c, s, partners, active, all);
+        NormalizeRotateStore64<T, affine, normOutFp32>(
+            out + (first + 1) * headStride, x1, scale1, w, c, s, partners, active, all);
+        NormalizeRotateStore64<T, affine, normOutFp32>(
+            out + (first + 2) * headStride, x2, scale2, w, c, s, partners, active, all);
+        NormalizeRotateStore64<T, affine, normOutFp32>(
+            out + (first + 3) * headStride, x3, scale3, w, c, s, partners, active, all);
+    }
+    const uint16_t tail = rows % 4;
+    for (uint16_t i = 0; i < tail; ++i) {
+        const uint32_t row = 4U * groups + i;
+        V::RegTensor<float> x, scale;
+        LoadVariance64(in + row * headStride, x, scale, eps, all);
         ComputeRstd(scale, all);
-        V::Mul(x, x, scale, all);
-        if constexpr (affine) {
-            V::Mul(x, x, w, all);
-        }
-        if constexpr (!normOutFp32) {
-            RoundNorm<T>(x, all);
-        }
-        V::Gather(rotated, x, partners);
-        V::Mul(rotated, rotated, s, active);
-        V::Mul(direct, x, c, active);
-        V::Add(rotated, direct, rotated, active);
-        V::Select(rotated, rotated, x, active);
-        Store64(out + row * stride, rotated, all);
+        NormalizeRotateStore64<T, affine, normOutFp32>(
+            out + row * headStride, x, scale, w, c, s, partners, active, all);
     }
 }
 } // namespace reg950

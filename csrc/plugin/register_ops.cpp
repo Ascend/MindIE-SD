@@ -175,6 +175,13 @@ TORCH_LIBRARY(mindiesd, m) {
         "int[] head_counts, int norm_type, int rope_type, int? rotary_dim=None, float eps=1e-5, bool output_bnsd=True, "
         "*, bool norm_out_fp32=False, int num_head_partitions=1) "
         "-> (Tensor, Tensor, Tensor)");
+    m.def(
+        "eagle_split_norm_rope_concat_mx_quant(Tensor qkv, "
+        "Tensor? norm_query_weight, Tensor? norm_key_weight, Tensor rope_cos, Tensor rope_sin, "
+        "int[] head_counts, int norm_type, int rope_type, int? rotary_dim=None, float eps=1e-5, bool output_bnsd=True, "
+        "*, bool norm_out_fp32=False, bool is_q_quant=False, bool is_k_quant=False, bool is_v_quant=False, "
+        "str dst_type='mxfp4') "
+        "-> (Tensor, Tensor, Tensor, Tensor?, Tensor?, Tensor?)");
     m.def("norm_rope_concat(Tensor query, Tensor key, Tensor value, \
         Tensor? encoder_query=None, Tensor? encoder_key=None, Tensor? encoder_value=None, \
         Tensor? norm_query_weight=None, Tensor? norm_query_bias=None, \
@@ -219,6 +226,7 @@ TORCH_LIBRARY_IMPL(mindiesd, PrivateUse1, m) {
     m.impl("quant_four_over_six_a5", &quant_four_over_six_a5_mindie_sd_impl_npu);
     m.impl("sigmoid_mul_dynamic_mx_quant", &sigmoid_mul_dynamic_mx_quant_impl_npu);
     m.impl("norm_rope_concat", &norm_rope_concat_mindie_sd_impl_npu);
+    m.impl("eagle_split_norm_rope_concat_mx_quant", &eagleSplitNormRopeConcatMxQuant);
     m.impl("eagle_split_norm_rope_concat", &eagle_split_norm_rope_concat_impl_npu);
     m.impl("local_moe_ffn", &local_moe_ffn_mindie_sd_impl_npu);
 }

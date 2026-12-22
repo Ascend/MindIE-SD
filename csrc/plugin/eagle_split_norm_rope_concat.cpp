@@ -10,6 +10,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string_view>
@@ -21,6 +22,8 @@
 namespace {
 constexpr std::string_view EAGLE_SPLIT_NORM_ROPE_CONCAT_NAME = "aclnnEagleSplitNormRopeConcat";
 
+constexpr std::string_view CONCAT_MX_QUANT_NAME = "aclnnEagleSplitNormRopeConcatMxQuant";
+
 void CheckFloatingInput(const at::Tensor &tensor, const at::Tensor &qkv, const char *name) {
     TORCH_CHECK(tensor.device() == qkv.device(), name, " must be on the same NPU as qkv");
     TORCH_CHECK(tensor.scalar_type() == qkv.scalar_type(), name, " must have the same dtype as qkv");
@@ -28,13 +31,11 @@ void CheckFloatingInput(const at::Tensor &tensor, const at::Tensor &qkv, const c
     TORCH_CHECK(tensor.numel() > 0 && tensor.numel() <= std::numeric_limits<int32_t>::max(), name,
         " numel must be in [1, INT32_MAX]");
 }
-} // namespace
 
-std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl_npu(const at::Tensor &qkv,
-    const c10::optional<at::Tensor> &norm_query_weight, const c10::optional<at::Tensor> &norm_key_weight,
-    const at::Tensor &rope_cos, const at::Tensor &rope_sin, at::IntArrayRef head_counts, int64_t norm_type,
-    int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps, bool output_bnsd, bool norm_out_fp32,
-    int64_t num_head_partitions) {
+void ValidateInputs(const at::Tensor &qkv, const c10::optional<at::Tensor> &norm_query_weight,
+    const c10::optional<at::Tensor> &norm_key_weight, const at::Tensor &rope_cos, const at::Tensor &rope_sin,
+    at::IntArrayRef head_counts, int64_t norm_type, int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps,
+    bool output_bnsd, int64_t num_head_partitions, bool quantOp) {
     TORCH_CHECK(qkv.device().type() == c10::DeviceType::PrivateUse1, "qkv must be an NPU tensor");
     TORCH_CHECK(qkv.dim() == 3 || qkv.dim() == 4, "qkv must be [S,Htotal,D] or [B,S,Htotal,D]");
     TORCH_CHECK(
@@ -60,10 +61,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
         TORCH_CHECK(head > 0 && head <= totalHeads, "each head count must be in [1,Htotal]");
     }
     TORCH_CHECK(head_counts[0] + head_counts[1] + head_counts[2] == totalHeads, "head counts must sum to Htotal");
-    const c10::DeviceGuard deviceGuard(qkv.device());
     const char *soc = aclrtGetSocName();
     TORCH_CHECK(soc != nullptr, "Cannot query NPU SoC for EagleSplitNormRopeConcat");
     const bool is950 = std::string_view(soc).find("Ascend950") == 0;
+    TORCH_CHECK(!quantOp || (is950 && qkv.scalar_type() == at::kBFloat16),
+        "eagle_split_norm_rope_concat_mx_quant requires Ascend950 and BF16");
     TORCH_CHECK(num_head_partitions > 0, "num_head_partitions must be positive");
     if (num_head_partitions > 1) {
         TORCH_CHECK(is950, "Grouped output requires Ascend950, got ", soc);
@@ -103,18 +105,35 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
     TORCH_CHECK(cacheBatch == 1 || cacheBatch == batch, "RoPE cache batch must be 1 or B");
     TORCH_CHECK(cacheSequence == sequence, "RoPE cache sequence dimension must equal S");
     TORCH_CHECK(rope_cos.dim() != 4 || rope_cos.size(2) == 1, "RoPE cache head dimension must be 1");
+}
 
+std::vector<int64_t> OutputShape(const at::Tensor &qkv, int64_t heads, bool bnsd, int64_t partitions = 1) {
+    const int64_t batch = qkv.dim() == 4 ? qkv.size(0) : 1;
+    const int64_t sequence = qkv.size(-3), dim = qkv.size(-1);
+    if (partitions > 1) {
+        return {partitions, sequence, heads / partitions, dim};
+    }
+    if (bnsd) {
+        return {batch, heads, sequence, dim};
+    }
+    if (qkv.dim() == 4) {
+        return {batch, sequence, heads, dim};
+    }
+    return {sequence, heads, dim};
+}
+} // namespace
+
+std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl_npu(const at::Tensor &qkv,
+    const c10::optional<at::Tensor> &norm_query_weight, const c10::optional<at::Tensor> &norm_key_weight,
+    const at::Tensor &rope_cos, const at::Tensor &rope_sin, at::IntArrayRef head_counts, int64_t norm_type,
+    int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps, bool output_bnsd, bool norm_out_fp32,
+    int64_t num_head_partitions) {
+    const c10::DeviceGuard deviceGuard(qkv.device());
+    ValidateInputs(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, head_counts, norm_type, rope_type,
+        rotary_dim, eps, output_bnsd, num_head_partitions, false);
+    const int64_t rotaryDim = rotary_dim.value_or(qkv.size(-1));
     const auto allocate = [&](int64_t headCount) {
-        std::vector<int64_t> shape;
-        if (num_head_partitions > 1) {
-            shape = {num_head_partitions, sequence, headCount / num_head_partitions, dim};
-        } else if (output_bnsd) {
-            shape = {batch, headCount, sequence, dim};
-        } else if (qkv.dim() == 4) {
-            shape = {batch, sequence, headCount, dim};
-        } else {
-            shape = {sequence, headCount, dim};
-        }
+        const auto shape = OutputShape(qkv, headCount, output_bnsd, num_head_partitions);
         return at_npu::native::empty_with_format(shape, qkv.options(), ACL_FORMAT_ND);
     };
     auto query = allocate(head_counts[0]);
@@ -125,4 +144,47 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eagle_split_norm_rope_concat_impl
         rope_sin, norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, num_head_partitions, query, key,
         value);
     return std::make_tuple(query, key, value);
+}
+
+EagleSplitNormRopeConcatMxQuantResult eagleSplitNormRopeConcatMxQuant(const at::Tensor &qkv,
+    const c10::optional<at::Tensor> &norm_query_weight, const c10::optional<at::Tensor> &norm_key_weight,
+    const at::Tensor &rope_cos, const at::Tensor &rope_sin, at::IntArrayRef head_counts, int64_t norm_type,
+    int64_t rope_type, c10::optional<int64_t> rotary_dim, double eps, bool output_bnsd, bool norm_out_fp32,
+    bool is_q_quant, bool is_k_quant, bool is_v_quant, std::string dst_type) {
+    const c10::DeviceGuard deviceGuard(qkv.device());
+    ValidateInputs(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, head_counts, norm_type, rope_type,
+        rotary_dim, eps, output_bnsd, 1, true);
+    TORCH_CHECK(dst_type == "mxfp4" || dst_type == "mxfp8", "dst_type must be mxfp4 or mxfp8");
+    const int64_t bits = dst_type == "mxfp4" ? 4 : 8;
+    const int64_t rotaryDim = rotary_dim.value_or(qkv.size(-1));
+    const auto options = qkv.options().dtype(at::kByte);
+    std::array<at::Tensor, 3> data, scales, result;
+    std::array<c10::optional<at::Tensor>, 3> scaleResult;
+    const std::array<bool, 3> quantize{is_q_quant, is_k_quant, is_v_quant};
+    for (size_t i = 0; i < data.size(); ++i) {
+        const bool enabled = quantize[i];
+        auto shape = OutputShape(qkv, head_counts[i], output_bnsd);
+        shape.back() = qkv.size(-1) * (enabled ? bits : 16) / 8;
+        data[i] = at_npu::native::empty_with_format(shape, options, ACL_FORMAT_ND);
+        result[i] = data[i].view(enabled ? (bits == 4 ? at::kByte : at::kFloat8_e4m3fn) : at::kBFloat16);
+        if (enabled) {
+            if (i == 2) {
+                const size_t seqAxis = shape.size() - (output_bnsd ? 2 : 3);
+                shape[seqAxis] = (qkv.size(-3) + 63) / 64;
+                shape.back() = qkv.size(-1);
+            } else {
+                shape.back() = qkv.size(-1) / 64;
+            }
+            shape.push_back(2);
+            scales[i] = at_npu::native::empty_with_format(shape, options, ACL_FORMAT_ND);
+            scaleResult[i] = scales[i];
+        } else {
+            // Required ACLNN output. The specialization never accesses this byte.
+            scales[i] = at_npu::native::empty_with_format({1}, options, ACL_FORMAT_ND);
+        }
+    }
+    EXEC_NPU_CMD<CONCAT_MX_QUANT_NAME>(qkv, head_counts, norm_query_weight, norm_key_weight, rope_cos, rope_sin,
+        norm_type, rope_type, rotaryDim, eps, output_bnsd, norm_out_fp32, is_q_quant, is_k_quant, is_v_quant, bits,
+        data[0], data[1], data[2], scales[0], scales[1], scales[2]);
+    return {result[0], result[1], result[2], scaleResult[0], scaleResult[1], scaleResult[2]};
 }

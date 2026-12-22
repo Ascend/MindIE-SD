@@ -14,10 +14,12 @@ OUTPUT_LAYOUT="all"
 SHAPE=(1 5672 168 128)
 HEADS=(56 56 56)
 DRY_RUN=0
+MX_FORMAT=""
 CUSTOM_GEOMETRY=0
 STRESS_RUNS=1000
 OUTPUT_DIR=""
 usage() {
+    echo "--mx-format mxfp4|mxfp8 selects only Ascend950 BF16 SND [2304,40,128], heads 32/4/4, R=128, FP32 Norm, Q/K/V enabled."
     echo "Usage: $0 [--device-id ID [ID ...]] [--mode all|accuracy|stress] [--stress-runs N] [--output DIR]"
     echo "  A3 IDs are allocated Chip Logic IDs; each resolves to an NPU ID and Chip ID."
     echo "  --shape B S Htotal D       Actual BSND input (default: 1 5672 168 128; D=64 selects R=48 on 910B/A3/950)"
@@ -68,6 +70,9 @@ while [[ $# -gt 0 ]]; do
                 --output-layout) OUTPUT_LAYOUT="$2" ;;
             esac
             shift 2 ;;
+        --mx-format)
+            [[ "$#" -ge 2 && "$2" =~ ^mxfp[48]$ ]] || { echo "Expected mxfp4 or mxfp8" >&2; exit 2; }
+            MX_FORMAT="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --case) echo "Use --shape, --heads, --rope-type, --cache-width and --output-layout instead of --case" >&2; exit 1 ;;
         --output)
@@ -130,6 +135,16 @@ if [[ -n "$DEVICE_ID" || ${#DEVICE_IDS[@]} -gt 1 ]]; then
     done
 fi
 [[ -z "$DEVICE_ID" || "$DEVICE_ID" =~ ^[0-9]+$ ]] || { echo "Invalid device ID" >&2; exit 1; }
+if [[ -n "$MX_FORMAT" ]]; then
+    [[ "$ROPE_TYPE/$CACHE_WIDTH/$OUTPUT_LAYOUT/$ROTARY_DIM" == all/all/all/all ]] || {
+        echo "MX uses fixed HALF, compact cache, SND output and R=128" >&2; exit 2;
+    }
+    (( !CUSTOM_GEOMETRY && ${#DEVICE_IDS[@]} == 1 )) || { echo "MX uses fixed geometry and one device" >&2; exit 2; }
+    if ((DRY_RUN)); then
+        echo "Ascend950 BF16 SND 2304 40 128 heads=32/4/4 R=128 mode=$MODE format=$MX_FORMAT stress=$STRESS_RUNS"
+        exit 0
+    fi
+fi
 if (( DRY_RUN )); then
     if [[ "${ASCEND_COMPUTE_UNIT:-}" == ascend910_93 ]]; then
         filtered=()
@@ -189,6 +204,14 @@ else
 fi
 OUTPUT_DIR="$(cd -- "$OUTPUT_DIR" && pwd)"
 cd "$REPO_ROOT"
+if [[ -n "$MX_FORMAT" ]]; then
+    [[ "$soc_version" == 260 ]] || { echo "MX requires Ascend950" >&2; exit 1; }
+    export EAGLE_TEST_DEVICE_RECORD="${records[$DEVICE_ID]}"
+    python3 -u -m tests.ops.eagle_split_norm_rope_concat.eagle_split_norm_rope_concat_mx_quant_prod \
+        --device-id "$DEVICE_ID" --mode "$MODE" --mx-format "$MX_FORMAT" --stress-runs "$STRESS_RUNS" \
+        2>&1 | tee "$OUTPUT_DIR/accuracy.log"
+    exit 0
+fi
 {
 echo "Selected device IDs=${DEVICE_IDS[*]}; log=${OUTPUT_DIR}/accuracy.log"
 # Index each selected call before launching workers so missing results have a device and case.

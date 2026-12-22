@@ -370,6 +370,98 @@ def eagle_split_norm_rope_concat_fake(
     return tuple(outputs)
 
 
+def eagle_split_norm_rope_concat_mx_quant(
+    qkv: torch.Tensor,
+    norm_query_weight: Optional[torch.Tensor],
+    norm_key_weight: Optional[torch.Tensor],
+    rope_cos: torch.Tensor,
+    rope_sin: torch.Tensor,
+    head_counts: List[int],
+    norm_type: int,
+    rope_type: int,
+    rotary_dim: Optional[int] = None,
+    eps: float = 1e-5,
+    output_bnsd: bool = True,
+    *,
+    norm_out_fp32: bool = False,
+    is_q_quant: bool = False,
+    is_k_quant: bool = False,
+    is_v_quant: bool = False,
+    dst_type: str = "mxfp4",
+):
+    return torch.ops.mindiesd.eagle_split_norm_rope_concat_mx_quant(
+        qkv,
+        norm_query_weight,
+        norm_key_weight,
+        rope_cos,
+        rope_sin,
+        head_counts,
+        norm_type,
+        rope_type,
+        rotary_dim,
+        eps,
+        output_bnsd,
+        norm_out_fp32=norm_out_fp32,
+        is_q_quant=is_q_quant,
+        is_k_quant=is_k_quant,
+        is_v_quant=is_v_quant,
+        dst_type=dst_type,
+    )
+
+
+@register_ops.register_mindie_fake_op("eagle_split_norm_rope_concat_mx_quant")
+def eagle_split_norm_rope_concat_mx_quant_fake(
+    qkv: torch.Tensor,
+    norm_query_weight: Optional[torch.Tensor],
+    norm_key_weight: Optional[torch.Tensor],
+    rope_cos: torch.Tensor,
+    rope_sin: torch.Tensor,
+    head_counts: List[int],
+    norm_type: int,
+    rope_type: int,
+    rotary_dim: Optional[int] = None,
+    eps: float = 1e-5,
+    output_bnsd: bool = True,
+    *,
+    norm_out_fp32: bool = False,
+    is_q_quant: bool = False,
+    is_k_quant: bool = False,
+    is_v_quant: bool = False,
+    dst_type: str = "mxfp4",
+):
+    torch._check(qkv.dtype == torch.bfloat16, lambda: "quantization requires BF16")
+    torch._check(dst_type in ("mxfp4", "mxfp8"), lambda: "dst_type must be mxfp4 or mxfp8")
+    outputs = list(
+        eagle_split_norm_rope_concat_fake(
+            qkv,
+            norm_query_weight,
+            norm_key_weight,
+            rope_cos,
+            rope_sin,
+            head_counts,
+            norm_type,
+            rope_type,
+            rotary_dim,
+            eps,
+            output_bnsd,
+            norm_out_fp32=norm_out_fp32,
+        )
+    )
+    scales = [None, None, None]
+    for i, enabled in enumerate((is_q_quant, is_k_quant, is_v_quant)):
+        if enabled:
+            *prefix, dim = outputs[i].shape
+            fp4 = dst_type == "mxfp4"
+            outputs[i] = qkv.new_empty(
+                (*prefix, dim // 2 if fp4 else dim), dtype=torch.uint8 if fp4 else torch.float8_e4m3fn
+            )
+            if i == 2:
+                seq_axis = -1 if output_bnsd else -2
+                prefix[seq_axis] = (prefix[seq_axis] + 63) // 64
+            scales[i] = qkv.new_empty((*prefix, dim if i == 2 else dim // 64, 2), dtype=torch.uint8)
+    return (*outputs, *scales)
+
+
 def apply_rotary_pos_emb(
     query: torch.Tensor,
     key: torch.Tensor,

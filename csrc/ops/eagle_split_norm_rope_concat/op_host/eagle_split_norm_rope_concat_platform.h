@@ -67,7 +67,8 @@ inline uint32_t Get950TokenTile(uint32_t target, uint32_t heads) {
 }
 
 inline bool Build950Plan(int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_t width, uint64_t queriedUb,
-    TilePlan950 &plan, uint32_t dim = HEAD_DIM) {
+    TilePlan950 &plan, uint32_t dim = HEAD_DIM, uint32_t qBits = 0, uint32_t kBits = 0, uint32_t vBits = 0,
+    bool bnsd = false) {
     if (qHeads < 1 || qHeads > MAX_HEADS_950 || kHeads < 1 || kHeads > MAX_HEADS_950 || vHeads < 1 ||
         vHeads > MAX_HEADS_950 || width == 0 || width > dim ||
         (dim == 64 ? (width != 24 && width != 48) : width % 16 != 0)) {
@@ -76,9 +77,18 @@ inline bool Build950Plan(int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_
     const uint64_t limit = Get950UbLimit(queriedUb);
     const uint64_t rowBytes = dim * sizeof(uint16_t);
     const uint64_t fixed = 2 * rowBytes + 3 * dim * sizeof(uint32_t);
+    const auto tileBytes = [&](uint32_t q, uint32_t k, uint32_t v) -> uint64_t {
+        const auto qo = QuantSlotBytes(q, qHeads, dim, qBits != 0, bnsd);
+        const auto ko = QuantSlotBytes(k, kHeads, dim, kBits != 0, bnsd);
+        const auto workspace = MxWorkspace(std::max(q * qHeads, k * kHeads), dim, qBits || kBits, vBits, bnsd);
+        const uint64_t valueInput = vBits ? workspace.valueBytes : rowBytes * v * vHeads;
+        const uint64_t valueOutput = vBits ? ValueQuantBytes(dim) : 0;
+        return fixed + 2 * workspace.inputBytes + workspace.scratchBytes + OUTPUT_SLOTS_950 * std::max(qo, ko) +
+            valueInput + valueOutput;
+    };
     if (dim == 64) {
         constexpr uint32_t tokens = 2;
-        const uint64_t base = fixed + tokens * rowBytes * ((2 + OUTPUT_SLOTS_950) * std::max(qHeads, kHeads) + vHeads);
+        const uint64_t base = tileBytes(tokens, tokens, tokens);
         const uint64_t cacheRow = ROPE_CACHE_SLOTS_950 * 2 * rowBytes;
         if (base + cacheRow > limit) {
             return false;
@@ -87,7 +97,7 @@ inline bool Build950Plan(int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_
         plan.targetRows = tokens * static_cast<uint32_t>(std::max(qHeads, kHeads));
         plan.qTokens = tokens;
         plan.kTokens = tokens;
-        plan.vTokens = tokens;
+        plan.vTokens = vBits ? V_TILE_TOKENS : tokens;
         plan.cacheTokens = window;
         plan.required = base + window * cacheRow;
         plan.available = limit;
@@ -99,12 +109,8 @@ inline bool Build950Plan(int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_
     for (uint32_t target = 128; target >= 98; --target) {
         const uint32_t q = Get950TokenTile(target, qHeads);
         const uint32_t k = Get950TokenTile(target, kHeads);
-        const uint32_t v = Get950TokenTile(target, vHeads);
-        // Two shared Q/K input slots and three rotating output slots must each
-        // fit either branch. V transforms in place in its single bound queue.
-        const uint64_t normSlot = std::max(q * qHeads, k * kHeads) * rowBytes;
-        const uint64_t valueSlot = v * vHeads * rowBytes;
-        const uint64_t base = (2 + OUTPUT_SLOTS_950) * normSlot + valueSlot + fixed + ROPE_CACHE_SLOTS_950 * guard;
+        const uint32_t v = vBits ? V_TILE_TOKENS : Get950TokenTile(target, vHeads);
+        const uint64_t base = tileBytes(q, k, v) + ROPE_CACHE_SLOTS_950 * guard;
         const uint64_t perToken = ROPE_CACHE_SLOTS_950 * 2 * width * sizeof(uint16_t);
         if (limit < base + perToken) {
             continue;
