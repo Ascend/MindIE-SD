@@ -1,5 +1,18 @@
+#!/usr/bin/env python
+# coding=utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+
 """Numerical CPU execution of Triton vector kernel bodies."""
 
+from collections import Counter
 import importlib
 from contextlib import nullcontext
 
@@ -100,19 +113,29 @@ def test_scale_shift_noncontiguous_bf16_and_empty(monkeypatch):
     assert module._swiglu_triton(torch.empty((1, 0, 16), dtype=torch.bfloat16)).shape == (1, 0, 8)
 
 
-@pytest.mark.parametrize("rows,width,cores", [(1, 1, 1), (7, 17, 2), (3, 128, 1)])
+@pytest.mark.parametrize("rows,width,cores", [(1, 1, 1), (7, 17, 2), (3, 128, 1), (2, 6145, 2)])
 def test_indexed_rms_body_with_storage_gaps(monkeypatch, rows, width, cores):
     module = importlib.import_module("mindiesd.layers.index_modulation")
-    install(monkeypatch, module)
+    language = install(monkeypatch, module)
     storage = torch.full((rows, width + 7), torch.nan, dtype=torch.bfloat16)
     x = storage[:, 3 : width + 3]
     x.copy_(torch.linspace(-2, 2, rows * width).reshape(rows, width))
     weight = torch.linspace(0.8, 1.2, width).to(torch.bfloat16)
-    table = torch.linspace(-0.4, 0.6, 3 * width).reshape(3, width).to(torch.bfloat16)
+    shift = torch.linspace(-0.4, 0.6, 3 * width).reshape(3, width).to(torch.bfloat16)
+    scale = torch.linspace(-0.2, 0.5, 3 * width).reshape(3, width).to(torch.bfloat16)
     indices_storage = torch.full((rows * 2,), 99, dtype=torch.int64)
     indices = indices_storage[::2]
     indices.copy_(torch.arange(rows) % 3)
     out = torch.full_like(x, torch.nan)
+    weight_loads = Counter()
+    original_load = language.load
+
+    def counting_load(pointer, *args, **kwargs):
+        if getattr(pointer, "tensor", None) is weight:
+            weight_loads[int(language.program_id(0))] += 1
+        return original_load(pointer, *args, **kwargs)
+
+    monkeypatch.setattr(language, "load", counting_load)
     module._rms_norm_indexed_scale_shift_kernel[(cores,)](
         rows,
         width,
@@ -121,17 +144,18 @@ def test_indexed_rms_body_with_storage_gaps(monkeypatch, rows, width, cores):
         x,
         x.stride(0),
         weight,
-        table,
-        table.stride(0),
-        table,
-        table.stride(0),
+        shift,
+        shift.stride(0),
+        scale,
+        scale.stride(0),
         indices,
         indices.stride(0),
         out,
     )
+    assert weight_loads == dict.fromkeys(range(cores), 1)
     xf = x.float()
     expected = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + 1e-5) * weight.float()
-    expected = expected * (1 + table[indices].float()) + table[indices].float()
+    expected = expected * (1 + scale[indices].float()) + shift[indices].float()
     torch.testing.assert_close(out, expected.to(out.dtype), rtol=0, atol=0)
     assert torch.isnan(storage[:, :3]).all() and torch.isnan(storage[:, width + 3 :]).all()
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python
-# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-# MindIE is licensed under Mulan PSL v2.
+# coding=utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
 #          http://license.coscl.org.cn/MulanPSL2
@@ -87,7 +88,7 @@ def test_launch_device_context(contract_dut, monkeypatch, launch_fails, device_n
     def device_context(device):
         nonlocal active_device
         previous = active_device
-        active_device = device.index
+        active_device = getattr(device, "index", device)
         try:
             yield
         finally:
@@ -116,7 +117,7 @@ def test_launch_device_context(contract_dut, monkeypatch, launch_fails, device_n
 
     def get_device_name(device):
         assert device_name == "Ascend910B", "An absent native op needs no device query for Triton"
-        assert active_device == device.index
+        assert active_device == getattr(device, "index", device)
         return device_name
 
     native = unexpected_native if device_name == "Ascend910B" else None
@@ -237,7 +238,7 @@ def test_a5_dispatch_without_triton(contract_dut, monkeypatch, launch_fails):
     def device_context(device):
         nonlocal active
         previous = active
-        active = device.index
+        active = getattr(device, "index", device)
         try:
             yield
         finally:
@@ -255,7 +256,7 @@ def test_a5_dispatch_without_triton(contract_dut, monkeypatch, launch_fails):
     monkeypatch.setattr(contract_dut, "_HAS_TRITON", False)
 
     def get_device_name(device):
-        assert active == device.index == 1
+        assert active == getattr(device, "index", device) == 1
         return "Ascend950"
 
     npu = types.SimpleNamespace(device=device_context, get_device_name=get_device_name)
@@ -291,3 +292,134 @@ def test_empty_rows_without_either_backend(contract_dut, monkeypatch, device_nam
     else:
         with pytest.raises(RuntimeError, match="requires triton"):
             contract_dut.rms_norm_indexed_scale_shift(*args)
+
+
+def _make_fake_npu(initial_device=0, get_device_name=None):
+    state = {"active": initial_device, "switches": []}
+
+    @contextmanager
+    def device_context(device_index):
+        state["switches"].append(device_index)
+        previous = state["active"]
+        state["active"] = device_index
+        try:
+            yield
+        finally:
+            state["active"] = previous
+
+    npu = types.SimpleNamespace(device=device_context, current_device=lambda: state["active"])
+    if get_device_name is not None:
+        npu.get_device_name = get_device_name
+    return npu, state
+
+
+def test_device_name_cache_per_device_and_errors(contract_dut, monkeypatch):
+    """Device-family checks are cached per device, independent of Triton, and never cache errors."""
+    queries = []
+
+    def get_device_name(device_index):
+        assert state["active"] == device_index
+        queries.append(device_index)
+        return "Ascend950" if device_index == 1 else "Ascend910B"
+
+    npu, state = _make_fake_npu(initial_device=0, get_device_name=get_device_name)
+    monkeypatch.setattr(contract_dut.torch, "npu", npu, raising=False)
+    monkeypatch.setattr(contract_dut, "_HAS_TRITON", False)
+
+    dev0 = types.SimpleNamespace(type="npu", index=0)
+    dev1 = types.SimpleNamespace(type="npu", index=1)
+    dev_default = types.SimpleNamespace(type="npu", index=None)
+    assert contract_dut._is_ascend950_device(contract_dut._resolve_device_index(dev0)) is False
+    assert contract_dut._is_ascend950_device(contract_dut._resolve_device_index(dev_default)) is False
+    assert contract_dut._is_ascend950_device(contract_dut._resolve_device_index(dev1)) is True
+    assert contract_dut._is_ascend950_device(contract_dut._resolve_device_index(dev1)) is True
+    assert queries == [0, 1]
+    assert state["active"] == 0
+    assert state["switches"] == [1]
+
+    contract_dut._cached_is_ascend950_device.cache_clear()
+    attempts = []
+
+    def flaky_get_device_name(device_index):
+        attempts.append(device_index)
+        if len(attempts) == 1:
+            raise RuntimeError("transient device name failure")
+        return "Ascend910B"
+
+    monkeypatch.setattr(contract_dut.torch.npu, "get_device_name", flaky_get_device_name)
+    with pytest.raises(RuntimeError, match="transient device name failure"):
+        contract_dut._is_ascend950_device(0)
+    assert contract_dut._is_ascend950_device(0) is False
+    assert contract_dut._is_ascend950_device(0) is False
+    assert attempts == [0, 0]
+
+
+def test_vector_core_count_cache_per_device_and_errors(contract_dut, monkeypatch):
+    """Vector core queries are cached per device index, respect current device, and never cache errors."""
+    current = 0
+    queries = []
+
+    def get_properties(device_index):
+        queries.append(device_index)
+        return {"num_vectorcore": 40 if device_index == 0 else 56}
+
+    driver = types.SimpleNamespace(
+        active=types.SimpleNamespace(
+            get_current_device=lambda: current,
+            utils=types.SimpleNamespace(get_device_properties=get_properties),
+        )
+    )
+    monkeypatch.setattr(contract_dut, "driver", driver, raising=False)
+
+    dev0 = types.SimpleNamespace(type="npu", index=0)
+    dev1 = types.SimpleNamespace(type="npu", index=1)
+    dev_default = types.SimpleNamespace(type="npu", index=None)
+
+    assert contract_dut._get_num_vector_cores(dev0) == 40
+    assert contract_dut._get_num_vector_cores(dev0) == 40
+    assert contract_dut._get_num_vector_cores(dev_default) == 40
+    assert contract_dut._get_num_vector_cores(dev1) == 56
+    assert contract_dut._get_num_vector_cores(dev1) == 56
+    current = 1
+    assert contract_dut._get_num_vector_cores(dev_default) == 56
+    assert queries == [0, 1]
+
+    contract_dut._cached_num_vector_cores.cache_clear()
+    attempts = []
+
+    def flaky_properties(device_index):
+        attempts.append(device_index)
+        if len(attempts) == 1:
+            return {"num_vectorcore": 0}
+        if len(attempts) == 2:
+            raise RuntimeError("transient property failure")
+        return {"num_vectorcore": 40}
+
+    monkeypatch.setattr(driver.active.utils, "get_device_properties", flaky_properties)
+    with pytest.raises(RuntimeError, match="Invalid Vector core count"):
+        contract_dut._get_num_vector_cores(dev0)
+    with pytest.raises(RuntimeError, match="transient property failure"):
+        contract_dut._get_num_vector_cores(dev0)
+    assert contract_dut._get_num_vector_cores(dev0) == 40
+    assert contract_dut._get_num_vector_cores(dev0) == 40
+    assert attempts == [0, 0, 0]
+
+    monkeypatch.setattr(contract_dut, "_HAS_TRITON", False)
+    with pytest.raises(RuntimeError, match="triton is required"):
+        contract_dut._get_num_vector_cores(dev0)
+
+
+def test_npu_device_context_skips_switch_on_current_device(contract_dut, monkeypatch):
+    """Avoid redundant torch.npu.device switches when already on the target device."""
+    npu, state = _make_fake_npu(initial_device=0)
+    monkeypatch.setattr(contract_dut.torch, "npu", npu, raising=False)
+
+    with contract_dut._npu_device_context(None):
+        assert state["active"] == 0
+    with contract_dut._npu_device_context(0):
+        assert state["active"] == 0
+    assert not state["switches"]
+    with contract_dut._npu_device_context(1):
+        assert state["active"] == 1
+    assert state["active"] == 0
+    assert state["switches"] == [1]

@@ -1,6 +1,7 @@
 #!/usr/bin/env python
-# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-# MindIE is licensed under Mulan PSL v2.
+# coding=utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-SD is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
 #          http://license.coscl.org.cn/MulanPSL2
@@ -24,23 +25,63 @@ import torch
 from .triton_utils import _HAS_TRITON, get_vectorcore_num
 
 _ASCEND950_UB_BYTES: Final[int] = 216 * 1024
+_DEVICE_CACHE_MAXSIZE: Final[int] = 64
+_EPS_FAST_MIN: Final[float] = 1e-37
+_EPS_FAST_MAX: Final[float] = 1e38
 
 if _HAS_TRITON:
     from .triton_utils import tl, triton
     from triton.runtime import driver
 
 
+def _resolve_device_index(device: torch.device) -> int | None:
+    device_index = getattr(device, "index", None)
+    if device_index is not None:
+        return device_index
+    current_device = getattr(torch.npu, "current_device", None)
+    return None if current_device is None else current_device()
+
+
+def _npu_device_context(device_index: int | None):
+    if device_index is None:
+        return nullcontext()
+    current_device = getattr(torch.npu, "current_device", None)
+    if current_device is not None and current_device() == device_index:
+        return nullcontext()
+    return torch.npu.device(device_index)
+
+
+@lru_cache(maxsize=_DEVICE_CACHE_MAXSIZE)
+def _cached_is_ascend950_device(device_index: int) -> bool:
+    with _npu_device_context(device_index):
+        return torch.npu.get_device_name(device_index).lower().startswith("ascend950")
+
+
+def _is_ascend950_device(device_index: int | None) -> bool:
+    if device_index is None:
+        return torch.npu.get_device_name(None).lower().startswith("ascend950")
+    return _cached_is_ascend950_device(device_index)
+
+
+@lru_cache(maxsize=_DEVICE_CACHE_MAXSIZE)
+def _cached_num_vector_cores(device_index: int) -> int:
+    num_cores = int(
+        driver.active.utils.get_device_properties(device_index)[  # pylint: disable=possibly-used-before-assignment
+            "num_vectorcore"
+        ]
+    )
+    if num_cores <= 0:
+        raise RuntimeError(f"Invalid Vector core count for npu:{device_index}: {num_cores}")
+    return num_cores
+
+
 def _get_num_vector_cores(device: torch.device) -> int:
     if not _HAS_TRITON:
         raise RuntimeError("triton is required to query the Ascend vector core count")
-    device_index = device.index
+    device_index = getattr(device, "index", None)
     if device_index is None:
         device_index = driver.active.get_current_device()  # pylint: disable=possibly-used-before-assignment
-    properties = driver.active.utils.get_device_properties(device_index)
-    num_cores = int(properties["num_vectorcore"])
-    if num_cores <= 0:
-        raise RuntimeError(f"Invalid Vector core count for {device}: {num_cores}")
-    return num_cores
+    return _cached_num_vector_cores(device_index)
 
 
 if _HAS_TRITON:
@@ -63,6 +104,7 @@ if _HAS_TRITON:
         output_ptr,
     ):
         lane_ids = tl.arange(0, block_n)
+        norm_gain = tl.load(weight_ptr + lane_ids).to(tl.float32)
 
         # A program handles pid, pid + grid_size, pid + 2 * grid_size, ...
         # Leave cross-iteration buffering and scheduling to the compiler.
@@ -70,12 +112,11 @@ if _HAS_TRITON:
             group_id = tl.load(indices_ptr + row_id * stride_indices)
 
             row_value = tl.load(x_ptr + row_id * stride_x_row + lane_ids).to(tl.float32)
-            norm_gain = tl.load(weight_ptr + lane_ids).to(tl.float32)
-            row_scale = tl.load(scale_ptr + group_id * stride_scale_row + lane_ids).to(tl.float32)
-            row_bias = tl.load(shift_ptr + group_id * stride_shift_row + lane_ids).to(tl.float32)
             # block_n == hidden_size, so the reduction has no padding lanes.
             mean_square = tl.sum(row_value * row_value, axis=0) / hidden_size
             norm_value = row_value * tl.rsqrt(mean_square + eps) * norm_gain
+            row_scale = tl.load(scale_ptr + group_id * stride_scale_row + lane_ids).to(tl.float32)
+            row_bias = tl.load(shift_ptr + group_id * stride_shift_row + lane_ids).to(tl.float32)
             result = norm_value * (1.0 + row_scale) + row_bias
             tl.store(
                 output_ptr + row_id * hidden_size + lane_ids,
@@ -100,10 +141,15 @@ def _check_inputs(x, weight, shift, scale, indices, eps):
         raise ValueError("shift and scale must have the same [K, H] shape")
     if indices.shape != (rows,) or indices.dtype not in (torch.int32, torch.int64):
         raise ValueError("indices must have shape [N] and dtype int32 or int64")
-    tensors = (x, weight, shift, scale)
-    if any(value.dtype != torch.bfloat16 for value in tensors):
+    if (
+        x.dtype is not torch.bfloat16
+        or weight.dtype is not torch.bfloat16
+        or shift.dtype is not torch.bfloat16
+        or scale.dtype is not torch.bfloat16
+    ):
         raise ValueError("x, weight, shift, and scale must all be bfloat16")
-    if any(value.device != x.device for value in (*tensors, indices)):
+    device = x.device
+    if weight.device != device or shift.device != device or scale.device != device or indices.device != device:
         raise ValueError("all inputs must be on the same device")
     # The kernel addresses the innermost dimension as a contiguous run, so the
     # last dim of every participating tensor must be stride-1. The row stride is
@@ -115,12 +161,13 @@ def _check_inputs(x, weight, shift, scale, indices, eps):
             f"got x.stride={x.stride()} weight.stride={weight.stride()} "
             f"shift.stride={shift.stride()} scale.stride={scale.stride()}"
         )
-    try:
-        eps_fp32 = struct.unpack("f", struct.pack("f", eps))[0]
-    except OverflowError:
-        eps_fp32 = math.inf
-    if not math.isfinite(eps_fp32) or eps_fp32 <= 0:
-        raise ValueError("eps must be finite and positive in FP32")
+    if not (isinstance(eps, (int, float)) and _EPS_FAST_MIN <= eps <= _EPS_FAST_MAX):
+        try:
+            eps_fp32 = struct.unpack("f", struct.pack("f", eps))[0]
+        except OverflowError:
+            eps_fp32 = math.inf
+        if not math.isfinite(eps_fp32) or eps_fp32 <= 0:
+            raise ValueError("eps must be finite and positive in FP32")
 
 
 def rms_norm_indexed_scale_shift(
@@ -143,21 +190,21 @@ def rms_norm_indexed_scale_shift(
     """
     _check_inputs(x, weight, shift, scale, indices, eps)
     if x.device.type == "npu":
+        device_index = _resolve_device_index(x.device)
         native = getattr(torch.ops.mindiesd, "eagle_rms_norm_indexed_scale_shift", None)
         # A5 can also return an empty output when neither backend is installed.
-        if native is not None or (x.shape[0] == 0 and not _HAS_TRITON):
-            with torch.npu.device(x.device):
-                if torch.npu.get_device_name(x.device).lower().startswith("ascend950"):
-                    if x.shape[0] == 0:
-                        return x.new_empty(x.shape)
-                    return native(
-                        x,
-                        weight.contiguous(),
-                        shift.contiguous(),
-                        scale.contiguous(),
-                        indices.contiguous(),
-                        eps,
-                    )
+        if (native is not None or (x.shape[0] == 0 and not _HAS_TRITON)) and _is_ascend950_device(device_index):
+            if x.shape[0] == 0:
+                return x.new_empty(x.shape)
+            with _npu_device_context(device_index):
+                return native(
+                    x,
+                    weight.contiguous(),
+                    shift.contiguous(),
+                    scale.contiguous(),
+                    indices.contiguous(),
+                    eps,
+                )
     return _triton_rms_norm_indexed_scale_shift(x, weight, shift, scale, indices, eps)
 
 
@@ -171,7 +218,7 @@ def _triton_rms_norm_indexed_scale_shift(x, weight, shift, scale, indices, eps):
     output = torch.empty(x.shape, dtype=x.dtype, device=x.device)
     if rows:
         # Triton obtains the launch device and stream from the current context.
-        with torch.npu.device(x.device):
+        with _npu_device_context(_resolve_device_index(x.device)):
             grid_size = min(_get_num_vector_cores(x.device), rows)
             _rms_norm_indexed_scale_shift_kernel[(grid_size,)](  # pylint: disable=possibly-used-before-assignment
                 rows=rows,
@@ -188,7 +235,6 @@ def _triton_rms_norm_indexed_scale_shift(x, weight, shift, scale, indices, eps):
                 indices_ptr=indices,
                 stride_indices=indices.stride(0),
                 output_ptr=output,
-                num_warps=8,
             )
     return output
 
