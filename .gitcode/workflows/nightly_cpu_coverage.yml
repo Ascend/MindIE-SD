@@ -79,7 +79,7 @@ jobs:
           python3 .gitcode/workflows/collect_cpu_coverage.py --repo "$PWD" --output "$output_root"
           export CPU_COVERAGE_OUTPUT="$output_root"
           python3 - <<'PY'
-          import json, os, shutil
+          import json, os, shutil, time
           from pathlib import Path
           paths = list(Path(os.environ['CPU_COVERAGE_OUTPUT']).glob('*/evidence/metadata.json'))
           assert len(paths) == 1, paths
@@ -90,6 +90,7 @@ jobs:
           assert metadata['targets'] and metadata['executed_tests'] > 0
           assert not metadata['sources_changed_during_run']
           assert all(t['target'].endswith('.py') and '::' not in t['target'] for t in metadata['targets'])
+          metadata['created_at'] = int(time.time())
           metadata['baseline_branch'] = os.environ['BASELINE_BRANCH']
           metadata['precision_repo'] = os.environ['PRECISION_REPO']
           shutil.copy2(result / 'coverage.tar', 'release/coverage.tar')

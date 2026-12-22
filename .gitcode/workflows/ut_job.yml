@@ -9,6 +9,17 @@ on:
       pr_id:
         required: true
         type: string
+      base_branch:
+        required: true
+        type: string
+      selection_ready:
+        required: false
+        type: string
+        default: 'no'
+      precision_mode:
+        required: false
+        type: string
+        default: 'shadow'
       runs_on_arch:
         required: true
         type: string
@@ -17,7 +28,12 @@ jobs:
   JOB_Compile:
     name: Test
     select: selected_by_default
-    needs: [ ]
+    permissions:
+      repository: read
+      action: read
+    defaults:
+      run:
+        shell: bash
     runs-on: [ self-hosted, default, arm, cpu=32 ]
     container:
       image: ${{ inputs.CP_DOCKER_IMG }}
@@ -26,9 +42,25 @@ jobs:
         uses: checkout
         with:
           repository: ${{atomgit.repositoryurl}}
+          fetch-depth: 2
           ref: refs/merge-requests/${{ inputs.pr_id }}/merge
 
+      - name: Download CPU recommendation
+        id: selection
+        if: ${{ inputs.base_branch == 'dev' && inputs.precision_mode != 'off' && inputs.selection_ready == 'yes' }}
+        continue-on-error: true
+        uses: download-artifact
+        with:
+          name: precise-selection
+          path: cpu-selection/
+
       - name: Execute_shell
+        id: execute
+        env:
+          PR_NUMBER: ${{ inputs.pr_id }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          PRECISION_TEST_MODE: ${{ inputs.precision_mode }}
+          SELECTION_DOWNLOAD: ${{ steps.selection.outcome }}
         run: |-
           WORKSPACE=${{atomgit.workspace}}
           python_3rdparty_path=/opt/buildtools/python-3.11.4/lib/python3.11/site-packages
@@ -65,6 +97,24 @@ jobs:
               export LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/$(uname -i)-linux/lib64:$LD_LIBRARY_PATH
 
               set -eo pipefail
-              cd "${WORKSPACE}/tests"
-              bash run_UT_test.sh 2>&1 | tee build.log
+              if [ "$BASE_BRANCH" = dev ]; then
+                  cd "${WORKSPACE}"
+                  export MINDIE_TEST_RESULTS="$WORKSPACE/ut-results"
+                  mkdir -p "$MINDIE_TEST_RESULTS"
+                  echo 'evidence_ready=yes' >> "$ATOMGIT_OUTPUT"
+                  python3 -B -m unittest discover -b -s .gitcode/ci -p test_cpu_plan.py
+                  python3 .gitcode/ci/cpu_plan.py 2>&1 | tee ut-results/build.log
+              else
+                  cd "${WORKSPACE}/tests"
+                  bash run_UT_test.sh 2>&1 | tee build.log
+              fi
           fi
+
+      - name: Save CPU UT evidence
+        if: ${{ always() && steps.execute.outputs.evidence_ready == 'yes' }}
+        continue-on-error: true
+        uses: upload-artifact
+        with:
+          name: cpu-ut-evidence
+          path: ut-results/
+          overwrite: true

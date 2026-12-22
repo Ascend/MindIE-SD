@@ -12,6 +12,8 @@ on:
 env:
   pr_id: ${{ atomgit.event.pull_request.number }}
   owner_name: Ascend
+  # Unset defaults to shadow. Only enforce may reduce the CPU suite.
+  PRECISION_TEST_MODE: ${{ vars.PRECISION_TEST_MODE }}
 
 
 stages:
@@ -19,6 +21,15 @@ stages:
     name: CodeCheck
     select: selected_by_default
     jobs:
+
+      Precision_CPU:
+        name: CPU precision recommendation
+        needs: [ Detect_file_changes ]
+        if: ${{ atomgit.event.pull_request.base.ref == 'dev' && env.PRECISION_TEST_MODE != 'off' && jobs.Detect_file_changes.outputs.need_build == 'yes' }}
+        uses: .gitcode/workflows/precise_select.yml
+        with:
+          pr_number: "${{ atomgit.event.pull_request.number }}"
+          base_branch: "${{ atomgit.event.pull_request.base.ref }}"
 
       pre-commit:
         name: pre-commit
@@ -180,18 +191,12 @@ stages:
           CP_DOCKER_IMG: "swr.cn-north-4.myhuaweicloud.com/inference/ascend_mindie_ubuntu_aarch64:20260908_ubuntu24_3.2.0_cann9.1.0_torch2.9.0_py311"
           runs_on_arch: "arm"
           pr_id: "${{ atomgit.event.pull_request.number }}"
+          base_branch: "${{ atomgit.event.pull_request.base.ref }}"
+          precision_mode: "${{ env.PRECISION_TEST_MODE }}"
+          selection_ready: "${{ jobs.Precision_CPU.outputs.selection_ready }}"
 
 post:
   jobs:
-    Precision_shadow:
-      name: CPU precision shadow
-      select: always
-      if: ${{ atomgit.event.pull_request.base.ref == 'dev' }}
-      uses: .gitcode/workflows/precise_select.yml
-      with:
-        pr_number: "${{ atomgit.event.pull_request.number }}"
-        base_branch: "${{ atomgit.event.pull_request.base.ref }}"
-
     query_pipeline:
       permissions:
           repository: read
@@ -202,13 +207,35 @@ post:
       container:
         image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/common:latest
       steps:
+        # Use the pinned reporter in isolation. Do not check out PR code with the label token.
+        - name: Checkout the shared pipeline reporter
+          uses: checkout
+          with:
+            repository: https://gitcode.com/cann/.gitcode.git
+            ref: 689551d6b29a77d8c2a005b8f1b3883db24820ef
+            persist-credentials: false
         - name: query_pipeline
           id: query_pipeline
-          uses: cann/.gitcode/actions/query-pipeline@689551d6b29a77d8c2a005b8f1b3883db24820ef
-          with:
-            owner: ${{ env.owner_name }}
-            repo: ${{ atomgit.event.repository.name }}
-            run_id: ${{ atomgit.workflow_run_id }}
-            token: ${{ secrets.GIT_TOKEN }}
-            pr_number: ${{ atomgit.event.pull_request.number }}
-            apply_label: 'true'
+          env:
+            OWNER: ${{ env.owner_name }}
+            REPO: ${{ atomgit.event.repository.name }}
+            RUN_ID: ${{ atomgit.workflow_run_id }}
+            PR_NUMBER: ${{ atomgit.event.pull_request.number }}
+            GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+          run: |
+            python3 -I - <<'PY'
+            import os, runpy
+            reporter = runpy.run_path('actions/query-pipeline/dist/query_pipeline.py')
+            owner, repo, token = os.environ['OWNER'], os.environ['REPO'], os.environ['GIT_TOKEN']
+            args = (owner, repo, os.environ['RUN_ID'], token)
+            detail = reporter['query_run_detail'](*args)
+            reporter['print_run_detail'](detail)
+            jobs = reporter['print_jobs'](reporter['query_jobs'](*args), detail)
+            if not jobs:
+                raise RuntimeError('Cannot determine PR job results')
+            # GitCode reports a failed optional child even after a successful CPU fallback.
+            if any(j['identifier'] == 'UT_linux_arm_0' and j['status'] == 'COMPLETED' for j in jobs):
+                jobs = [j for j in jobs if not (
+                    j['identifier'] == 'Precision_CPU_0' and j['status'] in reporter['FAILED_STATUSES'])]
+            reporter['apply_label_by_jobs'](owner, repo, os.environ['PR_NUMBER'], jobs, token)
+            PY
