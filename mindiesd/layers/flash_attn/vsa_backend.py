@@ -77,15 +77,24 @@ def unquantized_tile_attention(query, key, value, mask, sizes, scale, *, block_s
     return correct_padding(out, lse, mask, sizes, block_size, block_size).to(query.dtype)
 
 
-def correct_padding(out, lse, mask, sizes, block_size, kv_block):
+def padding_correction(lse, mask, sizes, block_size, kv_block):
     # Zero K/V padding contributes exp(0) to the denominator and zero to the numerator.
     padded_keys = (mask * (kv_block - sizes)).sum(-1).repeat_interleave(block_size, dim=-1).unsqueeze(-1)
     fraction_valid = 1 - padded_keys * torch.exp(-lse.float())
     valid_query = (torch.arange(block_size, device=sizes.device) < sizes[:, None]).flatten()
     normalizable = valid_query[None, None, :, None] & torch.isfinite(fraction_valid) & (fraction_valid > 0)
     denominator = torch.where(normalizable, fraction_valid, 1.0)
+    return denominator, normalizable
+
+
+def apply_padding_correction(out, denominator, normalizable):
     corrected = torch.where(normalizable, out.float() / denominator, 0.0)
     return corrected.to(out.dtype).transpose(1, 2).contiguous()
+
+
+def correct_padding(out, lse, mask, sizes, block_size, kv_block):
+    denominator, normalizable = padding_correction(lse, mask, sizes, block_size, kv_block)
+    return apply_padding_correction(out, denominator, normalizable)
 
 
 def prepare_paged(q, k, v, lut, query_block, key_block):

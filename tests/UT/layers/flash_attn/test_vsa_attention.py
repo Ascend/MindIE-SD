@@ -7,6 +7,9 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
+# pylint: disable=redefined-outer-name  # pytest fixtures are requested by parameter name.
+
+import contextlib
 import importlib
 from unittest.mock import patch
 
@@ -14,6 +17,8 @@ import pytest
 import torch
 
 vsa = importlib.import_module("mindiesd.layers.flash_attn.vsa_tile_attention")
+vsa_backend = importlib.import_module("mindiesd.layers.flash_attn.vsa_backend")
+post = importlib.import_module("mindiesd.layers.flash_attn._vsa_post_triton")
 
 
 @pytest.mark.parametrize("tile_shape", [(4, 4, 4), (4, 4, 8)])
@@ -179,3 +184,126 @@ def test_bsa_keep_budget(sparsity, expected):
         )
     assert dispatch.call_args.kwargs["keep_blocks"] == (expected,)
     assert dispatch.call_args.kwargs["gate_compress"] is None
+
+
+class _PostKernelRecorder:
+    def __init__(self):
+        self.calls = []
+
+    def __getitem__(self, grid):
+        def launch(fine, denominator, normalizable, coarse, gate, output, rows, *, APPLY_PADDING_CORRECTION):
+            self.calls.append((grid, rows, APPLY_PADDING_CORRECTION))
+            if APPLY_PADDING_CORRECTION:
+                corrected = torch.where(normalizable, fine.float() / denominator, 0).to(output.dtype)
+                fine = corrected.transpose(1, 2)
+            output.copy_(fine + coarse.repeat_interleave(128, dim=1) * gate)
+
+        return launch
+
+
+@pytest.fixture
+def fuse_boundary(monkeypatch):
+    recorder = _PostKernelRecorder()
+    monkeypatch.setattr(post, "_TRITON_ON_ASCEND", True)
+    monkeypatch.setattr(post, "_is_npu_device", lambda _tensor: True)
+    monkeypatch.setattr(post, "_same_device", lambda _left, _right: True)
+    monkeypatch.setattr(post, "is_a5_device", lambda: True)
+    monkeypatch.setattr(post, "get_vectorcore_num", lambda: 4)
+    monkeypatch.setattr(post, "_fused_vsa_post", recorder, raising=False)
+    monkeypatch.setattr(post.torch, "is_grad_enabled", lambda: True)
+    monkeypatch.setattr(post.torch.compiler, "is_compiling", lambda: False)
+    monkeypatch.setattr(post.torch.npu, "device", lambda *_: contextlib.nullcontext(), raising=False)
+    monkeypatch.setattr(post.torch.npu, "is_current_stream_capturing", lambda: False, raising=False)
+    monkeypatch.setattr(post.torch_npu, "get_npu_format", lambda _tensor: 0, raising=False)
+    return recorder
+
+
+@pytest.mark.parametrize("route", ["default", "fused", "fallback"])
+def test_qbsa_post_preserves_source_order(monkeypatch, fuse_boundary, route):
+    x = torch.linspace(0.0, 1.0, 160, dtype=torch.bfloat16).view(1, 160, 1, 1)
+    x = x.expand(-1, -1, -1, 128).contiguous()
+    gate = x + 0.25
+
+    def qbsa(query, *_):
+        out = query.transpose(1, 2).contiguous()
+        lse = torch.full_like(out[..., :1], float("inf"), dtype=torch.float32)
+        lse[:, :, :2] = float("nan")
+        return out, lse
+
+    def run(fuse_post):
+        return vsa.vsa_attention(
+            x,
+            x,
+            x,
+            prefix_segments=(),
+            video_regions=((0, (4, 4, 10)),),
+            tile_shape=(4, 4, 8),
+            sparsity=0.5,
+            scale=1.0,
+            gate_compress=gate,
+            fuse_post=fuse_post,
+        )
+
+    padding_calls = []
+    compute_padding = vsa_backend.padding_correction
+
+    def counted_padding(*args):
+        padding_calls.append(1)
+        return compute_padding(*args)
+
+    can_fuse = vsa.can_fuse_vsa_post
+    with patch.object(vsa, "_run_eagle_qbsa", side_effect=qbsa) as raw:
+        expected = run(False)
+        raw.reset_mock()
+        if route == "fallback":
+            monkeypatch.setattr(post.torch_npu, "get_npu_format", lambda _tensor: 99, raising=False)
+        with (
+            patch.object(vsa, "can_fuse_vsa_post", wraps=can_fuse) as can_fuse_spy,
+            patch.object(vsa, "_padding_correction", side_effect=counted_padding),
+            patch.object(vsa_backend, "padding_correction", side_effect=counted_padding),
+        ):
+            actual = run(route != "default")
+        raw.assert_called_once()
+    assert can_fuse_spy.call_count == int(route != "default")
+    assert len(padding_calls) == 1
+    if route == "fused":
+        assert fuse_boundary.calls == [((4,), 256, True)]
+    else:
+        assert fuse_boundary.calls == []
+    assert actual.is_contiguous()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_fuse_post_skips_64_token(fuse_boundary):
+    x = torch.ones(1, 64, 1, 8, dtype=torch.bfloat16)
+    gate = torch.full_like(x, 0.5)
+
+    def qbsa(query, *_):
+        out = query.transpose(1, 2).contiguous()
+        return out, torch.full_like(out[..., :1], float("inf"), dtype=torch.float32)
+
+    def run(fuse_post):
+        return vsa.vsa_attention(
+            x,
+            x,
+            x,
+            prefix_segments=(),
+            video_regions=((0, (4, 4, 4)),),
+            tile_shape=(4, 4, 4),
+            sparsity=0.5,
+            scale=1.0,
+            gate_compress=gate,
+            fuse_post=fuse_post,
+        )
+
+    with patch.object(vsa, "_run_eagle_qbsa", side_effect=qbsa):
+        expected = run(False)
+    can_fuse = vsa.can_fuse_vsa_post
+    with (
+        patch.object(vsa, "_run_eagle_qbsa", side_effect=qbsa),
+        patch.object(vsa, "can_fuse_vsa_post", wraps=can_fuse) as can_fuse_spy,
+    ):
+        actual = run(True)
+    can_fuse_spy.assert_not_called()
+    assert fuse_boundary.calls == []
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

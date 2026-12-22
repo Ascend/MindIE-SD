@@ -16,13 +16,18 @@ from decimal import Decimal
 import torch
 import torch_npu
 
+from ._vsa_post_triton import can_fuse_vsa_post, fused_vsa_post
 from .sparse_flash_attn_rf_v3 import _eagle_qbsa_quant_qkv
 from .vsa_backend import (
+    apply_padding_correction as _apply_padding_correction,
     correct_padding as _correct_padding,
+    padding_correction as _padding_correction,
     unquantized_tile_attention as _unquantized_tile_attention,
     tile_scores,
     select_tiles,
 )
+
+_EAGLE_KV_BLOCK_SIZE = 128
 
 
 def quantized_vsa_tile_attention(
@@ -48,9 +53,14 @@ def quantized_vsa_tile_attention(
     """
     if block_size not in (64, 128):
         raise ValueError("VSA block_size must be 64 or 128")
+    out, lse = _run_eagle_qbsa(query, key, value, mask, sizes, scale, block_size)
+    return _correct_padding(out, lse, mask, sizes, block_size, _EAGLE_KV_BLOCK_SIZE)
+
+
+def _run_eagle_qbsa(query, key, value, mask, sizes, scale, block_size):
     # Eagle QBSA requires KV multiples of 128. Give every logical tile its
     # own physical KV block so independent TopK decisions are preserved.
-    kv_block = 128
+    kv_block = _EAGLE_KV_BLOCK_SIZE
     if block_size != kv_block:
 
         def pad_kv(x):
@@ -60,7 +70,7 @@ def quantized_vsa_tile_attention(
         key, value = pad_kv(key), pad_kv(value)
     query, key, value = (tensor.transpose(1, 2).contiguous() for tensor in (query, key, value))
     qi, ki, vi, qs, ks, vs = _eagle_qbsa_quant_qkv(query, key, value, block_size_q=64, layout="BNSD")
-    out, lse = torch.ops.mindiesd.eagle_quant_block_sparse_attention(
+    return torch.ops.mindiesd.eagle_quant_block_sparse_attention(
         query=qi,
         key=ki,
         value=vi.view(torch.int8),
@@ -82,7 +92,6 @@ def quantized_vsa_tile_attention(
         value_dtype=torch_npu.float8_e4m3fn,
         output_dtype=torch.bfloat16,
     )
-    return _correct_padding(out, lse, mask, sizes, block_size, kv_block)
 
 
 def _mean_pool_tiles(x: torch.Tensor, sizes: torch.Tensor) -> torch.Tensor:
@@ -108,6 +117,7 @@ def vsa_region_attention(
     gate_compress: torch.Tensor | None = None,
     precision: str = "mix",
     bsa_backend: str = "cann",
+    fuse_post: bool = False,
 ) -> torch.Tensor:
     """Run packed VSA on BF16 BSND tensors.
 
@@ -157,11 +167,28 @@ def vsa_region_attention(
         mask[..., prefix_blocks:, :].scatter_(-1, indices, True)
     mask[..., :prefix_blocks] = True
     mask[..., :prefix_blocks, :] = True
-    output = fine_attention(q, k, v, mask, tile_sizes, scale)
+    use_fused_post = (
+        fuse_post
+        and precision == "mix"
+        and block_size == _EAGLE_KV_BLOCK_SIZE
+        and gate_compress is not None
+        and can_fuse_vsa_post(query, key, value, gate_compress)
+    )
+    if use_fused_post:
+        output, lse = _run_eagle_qbsa(q, k, v, mask, tile_sizes, scale, block_size)
+    else:
+        output = fine_attention(q, k, v, mask, tile_sizes, scale)
     if gate_compress is not None:
-        gate = pack(gate_compress).reshape(query.shape[0], blocks, block_size, *query.shape[2:])
+        gate = pack(gate_compress)
         coarse = torch.matmul(torch.softmax(scores, dim=-1), _mean_pool_tiles(v, tile_sizes))
         coarse = coarse.permute(0, 2, 1, 3).to(output.dtype)
+        if use_fused_post:
+            denominator, normalizable = _padding_correction(lse, mask, tile_sizes, block_size, _EAGLE_KV_BLOCK_SIZE)
+            fused = fused_vsa_post(output, denominator, normalizable, coarse, gate)
+            if fused is not None:
+                return fused[:, inverse].contiguous()
+            output = _apply_padding_correction(output, denominator, normalizable)
+        gate = gate.reshape(query.shape[0], blocks, block_size, *query.shape[2:])
         output = (output.reshape_as(gate) + coarse.unsqueeze(2) * gate).reshape_as(output)
     return output[:, inverse].contiguous()
 
@@ -239,6 +266,7 @@ def vsa_attention(
     gate_compress: torch.Tensor | None = None,
     precision: str = "mix",
     bsa_backend: str = "cann",
+    fuse_post: bool = False,
 ) -> torch.Tensor:
     """Apply VSA to packed BSND tensors with a projected compression gate.
 
@@ -253,6 +281,9 @@ def vsa_attention(
     backend. Only fine attention changes precision. The compatibility default
     mix always uses EagleQBSA (INT8 Q/K, FP8 V), regardless of bsa_backend.
     All paths require a kernel with softmax LSE output for padding correction.
+    Set fuse_post=True to try experimental post fusion for eager Ascend 950
+    BF16 inputs with one batch, one head, D=128, 128-token tiles and mix precision.
+    Fusion is disabled by default.
     """
     if tile_shape not in ((4, 4, 4), (4, 4, 8)):
         raise ValueError("Unsupported VSA tile_shape, expected (4, 4, 4) or (4, 4, 8)")
@@ -306,6 +337,7 @@ def vsa_attention(
         keep_blocks=keep_blocks,
         scale=scale,
         gate_compress=gate_compress if mode == "vsa" else None,
+        fuse_post=fuse_post,
     )
 
 
@@ -323,6 +355,7 @@ def fasth3_ref2va_attention(
     gate_compress: torch.Tensor | None = None,
     precision: str = "mix",
     bsa_backend: str = "cann",
+    fuse_post: bool = False,
 ) -> torch.Tensor:
     """Apply attention with the 128-token FastH3 Ref2VA tile shape."""
     return vsa_attention(
@@ -339,4 +372,5 @@ def fasth3_ref2va_attention(
         gate_compress=gate_compress,
         precision=precision,
         bsa_backend=bsa_backend,
+        fuse_post=fuse_post,
     )
