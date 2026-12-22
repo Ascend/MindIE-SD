@@ -31,7 +31,7 @@
 
 ## 🚀 简介
 
-**MindIE SD**（Mind Inference Engine Stable Diffusion）是 MindIE 的视图生成推理模型套件，它的目标是为稳定扩散（**Stable Diffusion**, SD）系列大模型提供在昇腾硬件及其软件栈上的端到端推理解决方案。该软件系统内部集成了各功能模块，并对外提供统一的编程接口。
+**MindIE SD**（Mind Inference Engine Stable Diffusion）是 MindIE 的视图生成推理模型套件，它的目标是为稳定扩散（**Stable Diffusion**，SD）系列大模型提供在昇腾硬件及其软件栈上的端到端推理解决方案。该软件系统内部集成了各功能模块，并对外提供统一的编程接口。
 
 支持的模型及特性叠加情况请参见[模型/框架支持矩阵](docs/zh/features/supported_matrix.md)。
 
@@ -52,8 +52,8 @@
 - 02/2026: 新增稀疏注意力算子与 Dynamic EPLB 🧩
 - 01/2026: 新增内存优化能力与服务化样例 💾
 - 12/31/2025: MindIE SD提供稀疏Attention计算能力 ⚡
-- 12/25/2025：vLLM Omni x MindIE SD 实现 Qwen-Image-Edit-2511 / Qwen-Image-Layered 昇腾原生高性能推理 🚀
-- 11/30/2025：MindIE SD 正式宣布开源并面向公众开放！🎉
+- 12/25/2025: vLLM-Omni x MindIE SD 实现 Qwen-Image-Edit-2511 / Qwen-Image-Layered 昇腾原生高性能推理 🚀
+- 11/30/2025: MindIE SD 正式宣布开源并面向公众开放 🎉
 
 ## 📦 安装指南
 
@@ -83,7 +83,7 @@ MindIE SD 架构和关键特性详见[架构介绍](docs/zh/architecture.md)。
 
 以下项目已集成MindIE SD作为多模态推理后端：
 
-- [vLLM Omni](https://github.com/vllm-project/vllm-omni)
+- [vLLM-Omni](https://github.com/vllm-project/vllm-omni)
 - [Cache-DiT](https://github.com/vipshop/cache-dit)
 - [Lightx2v](https://github.com/ModelTC/lightx2v)
 - [SGLang](https://github.com/sgl-project/sglang)
@@ -98,7 +98,7 @@ MindIE SD 架构和关键特性详见[架构介绍](docs/zh/architecture.md)。
   - `sigmoid_mul_dynamic_mx_quant` 复用 CANN [Sigmoid](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/activation/sigmoid) 的向量计算和 [DynamicMxQuant](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/quant/dynamic_mx_quant) 的分组最大值归约、两种共享 scale 算法与 E4M3FN 量化，在 UB 内完成 FP32 或 BF16 门控乘法。
   - `EagleQuantBlockSparseAttention` 基于 CANN [BlockSparseAttention](https://gitcode.com/cann/ops-transformer/tree/master/attention/block_sparse_attention) 开发混合精度块稀疏注意力。
   - `quant_four_over_six_a5` 基于 CANN [动态 MX 量化](https://gitcode.com/cann/ops-nn/tree/master/quant/dynamic_mx_quant) 基础代码开发 Four Over Six 量化扩展。
-  - `eagle_quant_batch_matmul_swiglu` 基于 CANN [QuantBatchMatmulV3](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/matmul/quant_batch_matmul_v3) 的量化矩阵乘实现，参考 [SwiGlu](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/activation/swi_glu) 的门控计算，在同一算子内完成 INT8 矩阵乘、FP32 反量化和 SwiGLU 激活。
+  - `eagle_quant_batch_matmul_swiglu` 基于 CANN [QuantBatchMatmulV3](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/matmul/quant_batch_matmul_v3) 的量化矩阵乘实现，参考 [SwiGLU](https://gitcode.com/cann/ops-nn/tree/a5a8fbf3e02d7632ffa2c56b29e8755f1aa62720/activation/swi_glu) 的门控计算，在同一算子内完成 INT8 矩阵乘、FP32 反量化和 SwiGLU 激活。
   - [EagleHadamardQuant](https://gitcode.com/gcw_t2Nl6ebF/MindIE-SD_Hadamard/tree/f06dbfa2407e1981189a96dcfe5b9c8d713b0548/csrc/ops/eagle_hadamard_quant)融合了 [MatMul](https://gitcode.com/cann/ops-nn/tree/master/matmul/mat_mul_v3) 和 [DynamicMxQuant](https://gitcode.com/cann/ops-nn/tree/master/quant/dynamic_mx_quant)，分别对应旋转矩阵乘和动态 MX 量化。参考 CANN [RotateQuant](https://gitcode.com/cann/ops-nn/tree/366f71944fbe6788139af2d4ac6242cf529b0eb7/matmul/rotate_quant) 的分块调度、Cube 矩阵乘和 Vector 量化流程。
 
 感谢以下贡献者在相关 CANN 算子上的工作：[cardiac_index](https://gitcode.com/cardiac_index)、[XiyueL](https://gitcode.com/XiyueL)、[jiang-lirui](https://gitcode.com/jiang-lirui)、[monologue815](https://gitcode.com/monologue815)、[chenyizhou](https://gitcode.com/chenyizhou)、[liwenguihw](https://gitcode.com/liwenguihw)、[wmg1](https://gitcode.com/wmg1)、[liyuanqiang](https://gitcode.com/liyuanqiang)、[llqx-1](https://gitcode.com/llqx-1)、[wuyi_huawei](https://gitcode.com/wuyi_huawei)、[merlinsantosh](https://gitcode.com/merlinsantosh)、[lhlll](https://gitcode.com/lhlll)、[pingchuantang](https://gitcode.com/pingchuantang)、[F0rty-tw0](https://gitcode.com/F0rty-tw0)、[pyq17870581669](https://gitcode.com/pyq17870581669)、[luo-yong-qing](https://gitcode.com/luo-yong-qing)、[ji-jun1](https://gitcode.com/ji-jun1)、[wangpengbo26](https://gitcode.com/wangpengbo26)。
@@ -181,7 +181,7 @@ MindIE SD 架构和关键特性详见[架构介绍](docs/zh/architecture.md)。
 
 欢迎通过 [GitCode Issues](https://gitcode.com/Ascend/MindIE-SD/issues) 直接参与讨论与反馈。
 
-为了更便捷地交流并获得更快的响应，我们建立了 MindIE SD 微信交流群。您可以扫描左侧的微信群二维码加入交流群；若群二维码已失效，请扫描右侧的个人微信二维码，添加好友后由其邀请您加入交流群。
+为了更便捷地交流并获得更快的响应，我们建立了 MindIE SD 微信交流群。可以扫描左侧的微信群二维码加入交流群；若群二维码已失效，请扫描右侧的个人微信二维码，添加好友后由其邀请加入交流群。
 
 <div align="center">
 

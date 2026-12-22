@@ -6,7 +6,7 @@
 
 ### 安全须知
 
-使用MindIE时，为保证安全，用户应根据自身业务，审视整个系统的网络安全加固措施，按照所在组织的安全策略进行相关配置，包括但不局限于软件版本、口令复杂度要求、安全配置（协议、加密套件、密钥长度等），权限配置、防火墙设置等。关于更多安全声明与建议可参考[昇腾社区MindIE安全管理与加固](https://www.hiascend.com/document/detail/zh/mindie/22RC1/envdeployment/instg/mindie_instg_0041.html)，以社区最新版本为准。
+使用MindIE时，为保证安全，用户应根据自身业务，审视整个系统的网络安全加固措施，按照所在组织的安全策略进行相关配置，包括但不局限于软件版本、口令复杂度要求、安全配置（协议、加密套件、密钥长度等）、权限配置、防火墙设置等。关于更多安全声明与建议可参考[昇腾社区MindIE安全管理与加固](https://www.hiascend.com/document/detail/zh/mindie/22RC1/envdeployment/instg/mindie_instg_0041.html)，以社区最新版本为准。
 
 ### 运行环境建议
 
@@ -52,7 +52,7 @@
         GRUB_CMDLINE_LINUX_DEFAULT="kaslr"
         ```
 
-    3. 使用以下命令更新grub配置。
+    3. 使用以下命令更新GRUB配置。
 
         ```shell
         sudo update-grub
@@ -64,7 +64,7 @@
         sudo reboot
         ```
 
-- 为阻止缓冲区溢出攻击，建议使用ASLR技术，通过对堆、栈、共享库映射等线性区布局的随机化，增加攻击者预测目的地址的难度，防止攻击者直接定位攻击代码位置。该技术可作用于堆、栈、内存映射区（mmap基址、shared libraries、vdso页）。
+- 为阻止缓冲区溢出攻击，建议使用ASLR技术，通过对堆、栈、共享库映射等线性区布局的随机化，增加攻击者预测目的地址的难度，防止攻击者直接定位攻击代码位置。该技术可作用于堆、栈、内存映射区（mmap基址、shared libraries、VDSO页）。
     1. 确保当前用户拥有“/proc/sys/kernel/randomize_va_space”文件的写权限。
     2. 开启缓冲区溢出安全保护。
 
@@ -132,13 +132,13 @@
 | 维护升级文件目录                  |   770（rwxrwx---）    |
 | 业务数据文件                      |   640（rw-r-----）    |
 | 业务数据文件目录                  |   750（rwxr-x---）      |
-| 密钥组件、私钥、证书、密文文件目录    |  700（rwx-----）      |
+| 密钥组件、私钥、证书、密文文件目录    |  700（rwx------）      |
 | 密钥组件、私钥、证书、加密密文        | 600（rw-------）      |
 | 加解密接口、加解密脚本            |   500（r-x------）        |
 
 #### B-集合通信加固
 
-编译和支持安装TLS的PyTorch的操作步骤如下。
+编译支持安装TLS的PyTorch的操作步骤如下：
 
 - 步骤1 编译PyTorch
 
@@ -196,7 +196,7 @@
     export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
     ```
 
-- 步骤4 开启GLOO TLS
+- 步骤4 开启Gloo TLS
 
     ```shell
     export GLOO_DEVICE_TRANSPORT=TCP_TLS

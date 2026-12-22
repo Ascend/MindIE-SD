@@ -1,4 +1,4 @@
-# QuantBatchMatmulV3 + SwiGLU + DynamicMxQuant
+# 量化矩阵乘、SwiGLU 与动态 MX 量化融合算子
 
 CATLASS Python-DSL 融合算子（Ascend 950PR&950DT系列产品 / DAV_3510）：MXFP8/MXFP4 输入的量化
 matmul，接 SwiGLU，再输出 Dynamic MX 量化的 MXFP8/MXFP4。

@@ -62,7 +62,7 @@ Trace handler 在 `profiling/` 下按次建立采集子目录，分析文件位�
 |------|---------|
 | FA | Flash Attention, SDPA, attention_forward, fused_attn_score |
 | MatMul | Linear, MatMul, GEMM, DequantGEMM |
-| Vector | 激活函数 (GELU/SiLU/ReLU)，Norm (LayerNorm/RMSNorm)，element-wise (Mul/Add/Div) |
+| Vector | 激活函数 (GELU/SiLU/ReLU)、Norm (LayerNorm/RMSNorm)、element-wise (Mul/Add/Div) |
 | Comm | HCCL: all_gather, all_reduce, reduce_scatter, broadcast |
 
 **瓶颈判定**：结合以下维度定位优化方向。

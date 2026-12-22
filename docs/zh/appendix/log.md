@@ -102,7 +102,7 @@ cat mindie-sd_123_20241008020600.log
 
 通过环境变量"MINDIE\_LOG\_LEVEL"设置各组件日志级别，日志级别默认为"info"。
 
-设置某个组件日志级别的具体格式为：*组件名称*:  *日志级别*。
+设置某个组件日志级别的具体格式为：*组件名称*: *日志级别*。
 
 - 日志级别有以下选项：[critical, error, warn, info, debug]，null 表示关闭对应组件日志。
 - 组件名称有以下选项：[motor, server, llm, llmmodels, sd]。
@@ -152,7 +152,7 @@ export MINDIE_LOG_TO_STDOUT="true"
 
 通过环境变量"MINDIE\_LOG\_PATH"设置MindIE各组件日志的落盘路径，默认的落盘根目录为"~/mindie/log"，实际日志文件统一写入其下的"debug"子目录（即默认为"~/mindie/log/debug"）。
 
-设置日志落盘路径的格式为：*组件名称*:  *路径*。
+设置日志落盘路径的格式为：*组件名称*: *路径*。
 
 - 若路径开头为"/"，则表明该路径为绝对路径，日志写入该路径下的"debug"子目录。
 - 若路径开头无"/"，则表明该路径为相对路径，相对于默认根目录"~/mindie/log"，日志写入拼接路径下的"debug"子目录。

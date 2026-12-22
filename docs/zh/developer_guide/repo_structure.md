@@ -46,22 +46,22 @@
 
 | 路径 | 说明 |
 |------|------|
-|docs/zh/| 中文文档 |
-|docs/en/| 英文文档 |
-|docs/zh/developer_guide/| 开发者指南（本文所在目录） |
-|docs/zh/features/| 加速特性说明 |
-|contributing\.md| 贡献流程与治理规则 |
+|[docs/zh/](../../../docs/zh/)| 中文文档 |
+|[docs/en/](../../../docs/en/)| 英文文档 |
+|[docs/zh/developer_guide/](../../../docs/zh/developer_guide/)| 开发者指南（本文所在目录） |
+|[docs/zh/features/](../../../docs/zh/features/)| 加速特性说明 |
+|[contributing.md](../../../contributing.md)| 贡献流程与治理规则 |
 
 ## 关键配置文件
 
 | 文件 | 说明 |
 |------|------|
-| setup\.py / pyproject.toml | Python 包构建与分发 |
-|version\.py| 版本号定义 |
-|requirements.txt| 核心依赖 |
-|requirements-test.txt| 测试依赖 |
-|requirements-lint.txt| Lint 依赖 |
-|.pre-commit-config.yaml| Pre-commit hook 配置 |
-|.clang-format| C++ 代码格式 |
-|.coveragerc| 覆盖率配置 |
-|.readthedocs.yaml| Read the Docs 构建 |
+| [setup.py](../../../setup.py) / [pyproject.toml](../../../pyproject.toml) | Python 包构建与分发 |
+|[version.py](../../../version.py)| 版本号定义 |
+|[requirements.txt](../../../requirements.txt)| 核心依赖 |
+|[requirements-test.txt](../../../requirements-test.txt)| 测试依赖 |
+|[requirements-lint.txt](../../../requirements-lint.txt)| Lint 依赖 |
+|[.pre-commit-config.yaml](../../../.pre-commit-config.yaml)| Pre-commit hook 配置 |
+|[.clang-format](../../../.clang-format)| C++ 代码格式 |
+|[.coveragerc](../../../.coveragerc)| 覆盖率配置 |
+|[.readthedocs.yaml](../../../.readthedocs.yaml)| Read the Docs 构建 |

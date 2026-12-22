@@ -1,4 +1,4 @@
-# QuantBatchMatmulV3 + SwiGLU + DynamicMxQuant
+# Quantized Matmul, SwiGLU, and Dynamic MX Quantization Fused Operator
 
 CATLASS Python-DSL fused operator (950PR&950DT products / DAV_3510): a quantized matmul
 with MXFP8/MXFP4 inputs, followed by SwiGLU and Dynamic MX quantization to

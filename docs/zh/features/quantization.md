@@ -25,7 +25,7 @@ MindIE SD 提供两类量化能力，分别作用于模型的不同部分：
 
 ### 技术特点
 
-本仓库通过 `quantize` 接口统一处理 Linear 量化，支持以下算法。
+本仓库通过 `quantize` 接口统一处理 Linear 量化，支持以下算法：
 
 **权重量化**（仅量化权重，激活值保持原始精度）：
 
@@ -161,7 +161,7 @@ for i, timestep in enumerate(timesteps):
 
 #### 量化权重文件命名
 
-量化权重和描述符文件由 msmodelslim 工具导出，命名规则如下：
+量化权重和描述符文件由 msModelSlim 工具导出，命名规则如下：
 
 - 权重文件：`quant_model_weight_{quant_algo.lower()}_{rank}.safetensors`
 - 描述符文件：`quant_model_description_{quant_algo.lower()}_{rank}.json`
@@ -295,13 +295,13 @@ MXFP4 FA 子模块支持 FLOAT、FP8 和 MXFP4 时间步路径；Linear/MM 则�
 - 硬件要求：上述四种 FA 量化算法仅支持 Ascend 950PR/950DT 系列产品。`MXFP4_FOUROVERSIX_DYNAMIC` 的 Q/K 量化依赖该系列的 `quant_four_over_six_a5` 算子。
 - Q/K/V 输入布局支持 `BNSD` 和 `BSND`。
 - K/V 头数可以少于 Q（GQA，Grouped Query Attention，分组查询注意力）。`FP8RotateQuantFA` 按 K 的头数向 FIA 传入 `num_key_value_heads`。
-- 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msmodelslim 预先导出，详情请参见msmodelslim工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。
+- 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msModelSlim 预先导出，详情请参见 msModelSlim 工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。
 
 ## quant_four_over_six_a5的自动选路
 
 `quant_four_over_six_a5` 在 Ascend 950 / arch35 上将原 fused 与 D4NORM 稀疏实现合并为单一算子。量化算法参数固定为 `scale_alg=2`；Host Tiling 依据输入元素总数 `elements = rows × cols` 自动选择 TilingKey，Python/aclnn 层不再暴露 `impl_mode` 或 `path_mode`，调用方也无法强制指定路径。
 
-| 条件 | 实现 | tilingKey |
+| 条件 | 实现 | TilingKey |
 | --- | --- | --- |
 | `elements < 1,310,720` | fused | 12 |
 | `elements ≥ 1,310,720` | D4NORM 稀疏 | 13 |

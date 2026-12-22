@@ -1,10 +1,10 @@
 # FA_Power_Cap技术
 
-多模态视频生成的时长越来越长，分辨率越来越高，整体趋势往长时长的高清视频生成演进，序列长度可能达到兆级以上。随着序列长度的增长，FA的耗时占比也会越来越大，AI处理器功耗也会随之上升。如果长序列负载所需的功耗超过PCIe板卡的TDP(Thermal Design Power)功耗上限，功耗保护机制PMC(Power Management Controller)可能触发降频从而降低功耗，将平均功耗控制在PCIE板卡的TDP功耗以内。本文面向长时长的高清视频生成，提供`FA_Power_Cap`技术降低整网平均功耗，提升整网性能。
+多模态视频生成的时长越来越长，分辨率越来越高，整体趋势往长时长的高清视频生成演进，序列长度可能达到兆级以上。随着序列长度的增长，FA的耗时占比也会越来越大，AI处理器功耗也会随之上升。如果长序列负载所需的功耗超过PCIe板卡的TDP(Thermal Design Power)功耗上限，功耗保护机制PMC(Power Management Controller)可能触发降频从而降低功耗，将平均功耗控制在PCIe板卡的TDP功耗以内。本文面向长时长的高清视频生成，提供`FA_Power_Cap`技术降低整网平均功耗，提升整网性能。
 
 ## 功能概述
 
-`FA_Power_Cap`技术通过将FA算子适当切分，并将FA执行前的通信插入到切分后的FA之间，撑大FA与FA的间隙，打断AI处理器的持续高密计算，让AI处理器计算一段时间，能稍微休息一下再继续执行高密计算，这种切分FA算子并重排FA与通信的执行顺序的技术能降低整网平均功耗，提升整网性能。
+`FA_Power_Cap`技术通过将FA算子适当切分，并将FA执行前的通信插入到切分后的FA之间，撑大FA与FA的间隙，打断AI处理器的持续高密计算，让AI处理器计算一段时间，能短暂空闲后再继续执行高密计算，这种切分FA算子并重排FA与通信的执行顺序的技术能降低整网平均功耗，提升整网性能。
 
 本文以[MindIE/Wan2.2](https://modelers.cn/models/MindIE/Wan2.2)的`t2v-A14B`任务为例。以下文件路径和启动参数对应模型仓提交`e52d830`。
 
@@ -34,7 +34,7 @@
 
 ## 第一步：给generate.py增加comm_type参数
 
-在Wan模型仓的`generate.py`中，找到argparse参数定义位置，增加：
+在Wan模型仓的`generate.py`中，定位到argparse参数定义位置，增加：
 
 ```python
 parser.add_argument(
@@ -318,8 +318,8 @@ COMM_TYPE=2 bash infer_t2v.sh
 - 对于`comm_type=1/2`，确认head总数能被`ulysses_size`整除，且每个rank分得的head数是10的正整数倍。
 - 确认attention层的`self.comm_type`来自`args.comm_type`。
 - 确认命令行里出现`--comm_type 0/1/2`。
-- 用相同prompt、seed、分辨率和步数分别跑三种模式，对比输出视频是否正常。
-- 用耗时日志、MSPTI kernel日志和HCCL日志观察`AlltoAll`与FA是否按预期被切分。
+- 用相同prompt、seed、分辨率和步数分别运行三种模式，对比输出视频是否正常。
+- 用耗时日志、msPTI kernel日志和HCCL日志观察`AlltoAll`与FA是否按预期被切分。
 
 ## 收益参考
 

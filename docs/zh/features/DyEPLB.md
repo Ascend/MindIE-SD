@@ -40,9 +40,9 @@
    | max_move | `5` | EX 模式下最大移动专家数量 |
    | redundant | `0` | 冗余专家数 |
    | mode | `"A2A"` | A2A / AG / EX |
-   | `--host` | `localhost` | EPLB 调度器的监听地址。多机部署时配置为 worker 可访问的本机地址。 |
-   | `--port` | `50001` | EPLB 调度器监听的 TCP 端口。 |
-   | auth_key | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥 |
+   | host | `localhost` | EPLB 调度器的监听地址。多机部署时配置为 worker 可访问的本机地址。 |
+   | port | `50001` | EPLB 调度器监听的 TCP 端口。 |
+   | auth_key | 自动生成随机密钥 | 优先使用 `--auth_key`，其次使用 `EPLB_AUTH_KEY`，两者均未设置时自动生成随机密钥。 |
 
    worker 的 `ip` 应指向调度器的监听地址，`port` 应与调度器的 `--port` 一致。连接方向和认证信息见[通信矩阵](../appendix/communication_matrix.md)。
 
@@ -147,7 +147,7 @@ from mindiesd.eplb.task_manager import construct_expert_info_transfer_pool
 |------|------|------|--------|------|
 |module| `Module` | 是 | - | 初始化后的 model |
 |rank_in_group| `int` | 是 | - | EP 通信组内编号 |
-|device| `int` | 是 | - | rank 对应的 device 编号 |
-|ip| `str` | 是 | - | 与服务端 ip 一致 |
+|device| `int` | 是 | - | Rank 对应的 device 编号 |
+|ip| `str` | 是 | - | 与服务端 IP 一致 |
 |port| `int` | 是 | - | 与服务端 port 一致 |
 |auth_key| `str` | 否 | 见说明 | 依次使用显式密钥、`EPLB_AUTH_KEY` 环境变量、自动生成的随机密钥。独立启动的 worker 与调度器须配置相同的非空密钥。 |

@@ -41,7 +41,7 @@ For supported models and feature stacking, see [Model/Framework Support](docs/en
 - 11/11/2026: Completed [MiniMax-H3-Image Day0 inference adaptation on Ascend](examples/minimax-h3-image/infer.md) 🚀
 - 09/23/2026: [MXAttention paper](docs/tech_report/MXAttention.pdf) has been submitted to ICLR ([arXiv:2607.24377](https://arxiv.org/abs/2607.24377)) 📄
 - 09/20/2026: Completed [high-performance Qwen-Image-2.1 inference adaptation and optimization on Ascend](examples/qwen-image-2.1/infer.md) 🚀
-- 09/04/2026: MindIE SD supports the Lightx2v framework to accelerate MiniMax H3 on 950PR&950DT products
+- 09/04/2026: MindIE SD supports the Lightx2v framework to accelerate MiniMax-H3 on 950PR&950DT products
 - 08/03/2026: Completed [high-performance MiniMax-H3 inference adaptation and optimization on Huawei Ascend](examples/minimax-h3/infer.md) 🚀
 - 07/2026: [RotateAttention](docs/tech_report/RotateAttention.pdf) was accepted to ECCV 2026 🏆
 - 06/2026: Enhanced low-precision inference, multimodal MoE, sparse attention, and the deployment ecosystem ⚡
@@ -52,8 +52,8 @@ For supported models and feature stacking, see [Model/Framework Support](docs/en
 - 02/2026: Added sparse attention operators and Dynamic EPLB 🧩
 - 01/2026: Added memory optimization capabilities and serving examples 💾
 - 12/31/2025: MindIE SD provides sparse Attention computation capability ⚡
-- 12/25/2025: vLLM Omni x MindIE SD achieves native high-performance Ascend inference for Qwen-Image-Edit-2511 / Qwen-Image-Layered 🚀
-- 11/30/2025: MindIE SD officially open-sourced and available to the public! 🎉
+- 12/25/2025: vLLM-Omni x MindIE SD achieves native high-performance Ascend inference for Qwen-Image-Edit-2511 / Qwen-Image-Layered 🚀
+- 11/30/2025: MindIE SD officially open-sourced and available to the public 🎉
 
 ## 📦 Installation Guide
 
@@ -83,7 +83,7 @@ For details about the MindIE SD architecture and key features, see [Architecture
 
 The following projects have integrated MindIE SD as a multimodal inference backend:
 
-- [vLLM Omni](https://github.com/vllm-project/vllm-omni)
+- [vLLM-Omni](https://github.com/vllm-project/vllm-omni)
 - [Cache-DiT](https://github.com/vipshop/cache-dit)
 - [Lightx2v](https://github.com/ModelTC/lightx2v)
 - [SGLang](https://github.com/sgl-project/sglang)

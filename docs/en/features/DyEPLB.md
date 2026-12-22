@@ -40,9 +40,9 @@ This solution dynamically adjusts expert weights on Ranks based on load informat
    | max_move | `5` | Maximum number of experts to move in EX mode |
    | redundant | `0` | Number of redundant experts |
    | mode | `"A2A"` | A2A / AG / EX |
-   | `--host` | `localhost` | EPLB scheduler listening address. In a multi-host deployment, use a local address reachable by workers. |
-   | `--port` | `50001` | TCP port on which the EPLB scheduler listens. |
-   | auth_key | Auto-generated random key | Uses `--auth_key`, then `EPLB_AUTH_KEY`, and generates a random key if neither is provided |
+   | host | `localhost` | EPLB scheduler listening address. In a multi-host deployment, use a local address reachable by workers. |
+   | port | `50001` | TCP port on which the EPLB scheduler listens. |
+   | auth_key | Auto-generated random key | Uses `--auth_key`, then `EPLB_AUTH_KEY`, and generates a random key if neither is provided. |
 
    Set the worker's `ip` to the scheduler's listening address and its `port` to the scheduler's `--port`. See the [communication matrix](../appendix/communication_matrix.md) for connection direction and authentication details.
 

@@ -161,7 +161,7 @@ On the model side, call `TimestepManager.set_timestep_idx(i)` before each denois
 
 #### Quantized Weight File Naming
 
-Quantized weights and descriptor files are exported by the msmodelslim tool with the following naming convention:
+Quantized weights and descriptor files are exported by the msModelSlim tool with the following naming convention:
 
 - Weight file: `quant_model_weight_{quant_algo.lower()}_{rank}.safetensors`
 - Descriptor file: `quant_model_description_{quant_algo.lower()}_{rank}.json`
@@ -297,13 +297,13 @@ The MXFP4 FA submodule supports FLOAT, FP8 and MXFP4 timestep paths; Linear/MM c
 - Hardware requirement: All four FA quantization algorithms require Ascend 950PR/950DT products. The Q/K path in `MXFP4_FOUROVERSIX_DYNAMIC` uses the `quant_four_over_six_a5` operator on these devices.
 - Q/K/V input layout supports both `BNSD` and `BSND`.
 - K/V may have fewer heads than Q (GQA, Grouped Query Attention). `FP8RotateQuantFA` passes `num_key_value_heads` from the K head count.
-- Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msmodelslim model compression tool; see the msmodelslim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.
+- Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msModelSlim model compression tool; see the msModelSlim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.
 
 ## Automatic Path Selection in `quant_four_over_six_a5`
 
-`quant_four_over_six_a5` merges the former fused and D4NORM sparse implementations into a single operator on Ascend 950 / arch35. The quantization algorithm is fixed at `scale_alg=2`; host tiling selects the tilingKey automatically from the total element count `elements = rows × cols`. The Python/aclnn layer no longer exposes `impl_mode` or `path_mode`, and callers cannot force a path.
+`quant_four_over_six_a5` merges the former fused and D4NORM sparse implementations into a single operator on Ascend 950 / arch35. The quantization algorithm is fixed at `scale_alg=2`; host tiling selects the TilingKey automatically from the total element count `elements = rows × cols`. The Python/aclnn layer no longer exposes `impl_mode` or `path_mode`, and callers cannot force a path.
 
-| Condition | Implementation | tilingKey |
+| Condition | Implementation | TilingKey |
 | --- | --- | --- |
 | `elements < 1,310,720` | fused | 12 |
 | `elements ≥ 1,310,720` | D4NORM sparse | 13 |

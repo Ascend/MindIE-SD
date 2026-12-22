@@ -319,7 +319,7 @@ COMM_TYPE=2 bash infer_t2v.sh
 - Confirm the attention layer gets `self.comm_type` from `args.comm_type`.
 - Confirm the runtime command contains `--comm_type 0/1/2`.
 - Run all three modes with the same prompt, seed, resolution, and step count, then check that generated videos are valid.
-- Compare latency logs, MSPTI kernel logs, and HCCL logs to verify that `AlltoAll` and FA are chunked as expected.
+- Compare latency logs, msPTI kernel logs, and HCCL logs to verify that `AlltoAll` and FA are chunked as expected.
 
 ## Benefit Reference
 
