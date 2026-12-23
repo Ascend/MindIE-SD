@@ -16,6 +16,7 @@ from typing import Dict, Optional
 import contextvars
 
 import torch
+import torch_npu
 from inspect import signature, Parameter
 from torch import distributed as dist
 from ..utils import ParametersInvalid, ConfigError
@@ -88,6 +89,80 @@ def get_mxfp4_quant_kwargs(quant_config=None):
         'scale_alg': quant_config.mxfp4_scale_alg,
         'dst_type_max': getattr(quant_config, 'mxfp4_dst_type_max', MXFP4_DST_TYPE_MAX_C7),
     }
+
+
+def get_dynamic_hi_f4_quant():
+    r"""
+    Return the dynamic HiFloat4 quantization op from the cann_ops_nn package.
+
+    Newer CANN relocates the hif4 ops into ``cann_ops_nn``: importing ``cann_ops_nn.ops``
+    registers them under ``torch.ops.cann_ops_nn`` (no ``npu_`` prefix).
+    """
+    try:
+        import cann_ops_nn.ops  # noqa: F401  Lazy import: provided only by newer CANN, registers torch.ops namespace.
+
+        return torch.ops.cann_ops_nn.dynamic_hi_f4_quant
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(
+            "dynamic_hi_f4_quant requires the cann_ops_nn package with the hif4 operator registered. "
+            "Please install or upgrade CANN (ops-nn) to a version that provides cann_ops_nn."
+        ) from exc
+
+
+def get_quant_flash_attn_ops():
+    r"""Return the ``(metadata, main)`` ops of the QFA package (``cann_ops_transformer``, else the old ``npu_ops_transformer``)."""
+    last_error = None
+    for package_name in ("cann_ops_transformer", "npu_ops_transformer"):
+        try:
+            __import__(package_name)
+            ops = getattr(torch.ops, package_name)
+            return ops.quant_flash_attn_metadata, ops.quant_flash_attn
+        except (ImportError, AttributeError) as exc:
+            last_error = exc
+    raise RuntimeError(
+        "QFA hif4 operator requires the cann_ops_transformer package (or legacy npu_ops_transformer) "
+        "with quant_flash_attn_metadata and quant_flash_attn registered. "
+        "Please install or upgrade the matching ops-transformer package."
+    ) from last_error
+
+
+def ensure_hif4_linear_available(feature: str) -> None:
+    r"""
+    Check that the torch_npu runtime exposes every symbol the W4A4_HIFP4 linear path needs.
+
+    The check reads attributes at call time (instead of freezing module-level constants at
+    import time) so that CPU test environments and patch.object-based mocks stay effective.
+
+    Args:
+        feature: Feature name used in the error message.
+    """
+    required_symbols = ('hifloat4_x2', 'hifloat4_scale', 'npu_quant_matmul')
+    missing_symbols = [symbol for symbol in required_symbols if getattr(torch_npu, symbol, None) is None]
+    if missing_symbols:
+        raise RuntimeError(
+            f"{feature} requires a newer torch_npu runtime. Missing symbols: {', '.join(missing_symbols)}. "
+            "Please upgrade CANN/torch_npu or disable W4A4_HIFP4 quantization."
+        )
+    get_dynamic_hi_f4_quant()
+
+
+def ensure_hif4_fa_available(feature: str) -> None:
+    r"""Check that the runtime exposes every symbol the HIF4 FA path needs (QFA quant_mode=10)."""
+    required_symbols = ('hifloat4_x2',)
+    missing_symbols = [symbol for symbol in required_symbols if getattr(torch_npu, symbol, None) is None]
+    if missing_symbols:
+        raise RuntimeError(
+            f"{feature} requires a newer torch_npu runtime. Missing symbols: {', '.join(missing_symbols)}. "
+            "Please upgrade CANN/torch_npu or disable HIF4 FA quantization."
+        )
+    get_dynamic_hi_f4_quant()
+    try:
+        get_quant_flash_attn_ops()
+    except (ImportError, AttributeError, RuntimeError) as exc:
+        raise RuntimeError(
+            f"{feature} requires the cann_ops_transformer (or npu_ops_transformer) QFA operator (quant_mode=10). "
+            "Please install the matching ops-transformer package or disable HIF4 FA quantization."
+        ) from exc
 
 
 class OnlineFARotWeights:

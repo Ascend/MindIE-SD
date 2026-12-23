@@ -51,6 +51,7 @@ MindIE SD 提供两类量化能力，分别作用于模型的不同部分：
 | W4A4_MXFP4_SVD | 逐层 | 当前入口不支持 |
 | W4A4_MXFP4_DUALSCALE | 逐层 | MXFP4 双尺度量化 |
 | W4A4_MXFP4_DYNAMIC | 逐 token + 逐通道 | MXFP4 动态量化 |
+| W4A4_HIFP4 | 逐 token + 逐通道（block 64） | HiFloat4 动态量化 |
 | W4A4_MXFP4_FOUROVERSIX_DYNAMIC | 逐 token + 逐通道 | MXFP4 量化，激活走 `quant_four_over_six_a5`（4/6 自适应） |
 
 ### 量化方案推荐
@@ -148,7 +149,7 @@ for i, timestep in enumerate(timesteps):
     noise_pred = model(latents, timestep, encoder_hidden_states)
 ```
 
-模型侧需要在每个 denoise step 前设置 `TimestepManager.set_timestep_idx(i)`。这和 Wan2.2 `wan/text2video.py` 中按 step 遍历 `timesteps` 的使用方式一致，但本仓的策略语义不同：这里的 Linear 是 `W4A4` 与 `W4A8` 切换，不是原有动静态量化切换。Linear/MM 回退只切换激活值量化精度，权重仍保持 MXFP4。
+模型侧需要在每个 denoise step 前设置 `TimestepManager.set_timestep_idx(i)`。这和 Wan2.2 `wan/text2video.py` 中按 step 遍历 `timesteps` 的使用方式一致，但本仓的策略语义不同：这里的 Linear 是 `W4A4` 与 `W4A8` 切换，不是原有动静态量化切换。Linear/MM 回退只切换激活值量化精度，权重仍保持 MXFP4。该切换仅适用于 MXFP4 权重；`W4A4_HIFP4` 不接入 `w4a4_linear` 时间步策略。
 
 #### 4/6 自适应激活量化（fouroversix）
 
@@ -167,6 +168,13 @@ for i, timestep in enumerate(timesteps):
 - 描述符文件：`quant_model_description_{quant_algo.lower()}_{rank}.json`
 
 单卡量化时 `rank` 为 0，多卡并行时各 rank 分别对应其编号。
+
+HiFloat4（`W4A4_HIFP4`）量化说明：
+
+- 量化 block 固定为 64，`in_features` 必须可被 64 整除；scale 为 float32 张量。
+- 描述符与权重文件命名直接沿用 modelslim 的 `W4A4_HIFP4` 拼写（如 `quant_model_description_w4a4_hifp4_0.json`、`quant_model_weight_w4a4_hifp4_0.safetensors`），框架枚举与其一致，不做其他拼写映射。
+- HIFP4 ckpt 不导出 Linear 层 bias 张量（描述文件中 HIFP4 层无 `.bias` 条目）；`quantize` 自动回退浮点模型原始 bias。`npu_quant_matmul` 的 hif4 路径不支持 bias 传参，bias 在 matmul 之后外部加回。
+- 仅支持离线 ckpt 路径（不支持在线量化）；`w4a4_linear` 时间步的 `W4A4`/`W4A8` 切换属 MXFP4 语义，不适用于该算法。
 
 #### 量化描述文件校验
 

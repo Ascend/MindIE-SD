@@ -51,6 +51,7 @@ This repository handles Linear quantization through `quantize`. The table lists 
 | W4A4_MXFP4_SVD | Per-layer | Unsupported by the current entry point |
 | W4A4_MXFP4_DUALSCALE | Per-layer | MXFP4 dual-scale quantization |
 | W4A4_MXFP4_DYNAMIC | Per-token + per-channel | MXFP4 dynamic quantization |
+| W4A4_HIFP4 | Per-token + per-channel (block 64) | HiFloat4 dynamic quantization |
 | W4A4_MXFP4_FOUROVERSIX_DYNAMIC | Per-token + per-channel | MXFP4 quantization with activations via `quant_four_over_six_a5` (4/6 adaptive) |
 
 ### Quantization Recommendations
@@ -148,7 +149,7 @@ for i, timestep in enumerate(timesteps):
     noise_pred = model(latents, timestep, encoder_hidden_states)
 ```
 
-On the model side, call `TimestepManager.set_timestep_idx(i)` before each denoise step. This matches how Wan2.2 `wan/text2video.py` iterates over `timesteps` step by step, but the policy semantics in this repository differ: here Linear switches between `W4A4` and `W4A8` rather than between dynamic and static quantization. The Linear/MM fallback switches only the activation quantization precision, while the weights stay in MXFP4.
+On the model side, call `TimestepManager.set_timestep_idx(i)` before each denoise step. This matches how Wan2.2 `wan/text2video.py` iterates over `timesteps` step by step, but the policy semantics in this repository differ: here Linear switches between `W4A4` and `W4A8` rather than between dynamic and static quantization. The Linear/MM fallback switches only the activation quantization precision, while the weights stay in MXFP4. This switch applies only to MXFP4 weights; `W4A4_HIFP4` does not use the `w4a4_linear` timestep policy.
 
 #### 4/6 Adaptive Activation Quantization (fouroversix)
 
@@ -167,6 +168,13 @@ Quantized weights and descriptor files are exported by the msModelSlim tool with
 - Descriptor file: `quant_model_description_{quant_algo.lower()}_{rank}.json`
 
 For single-card quantization, `rank` is 0. For multi-card parallelism, each rank corresponds to its respective number.
+
+Notes on HiFloat4 (`W4A4_HIFP4`) quantization:
+
+- The quantization block size is fixed at 64, so `in_features` must be divisible by 64; scales are float32 tensors.
+- Descriptors and weight files exported by modelslim use the `W4A4_HIFP4` spelling (for example `quant_model_description_w4a4_hifp4_0.json` and `quant_model_weight_w4a4_hifp4_0.safetensors`); the framework enum uses that same spelling directly, with no alias mapping.
+- HiFloat4 checkpoints do not export Linear-layer bias tensors (HIFP4 layers have no `.bias` entries in the descriptor); `quantize` automatically falls back to the floating-point model's original bias. The hif4 path of `npu_quant_matmul` does not accept a bias argument, so the bias is added externally after the matmul.
+- Only the offline checkpoint path is supported (no online quantization). The `W4A4`/`W4A8` timestep switching of the `w4a4_linear` target is an MXFP4-only semantic and does not apply to this algorithm.
 
 #### Quantization Descriptor Validation
 

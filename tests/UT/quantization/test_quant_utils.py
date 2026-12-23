@@ -11,7 +11,8 @@
 # See the Mulan PSL v2 for more details.
 import contextlib
 from contextvars import ContextVar
-import os
+import sys
+import types
 from unittest import mock
 import unittest
 from unittest.mock import MagicMock, patch
@@ -31,6 +32,7 @@ from mindiesd.quantization.utils import (
     match_layer_pattern,
     match_layer_patterns,
 )
+from mindiesd.quantization import utils as quant_utils
 from mindiesd.quantization.config import QuantConfig
 
 
@@ -253,6 +255,162 @@ class TestMXFP4QuantKwargs(unittest.TestCase):
     def test_get_mxfp4_quant_kwargs_empty_without_scale_alg(self):
         cfg = QuantConfig(mxfp4_dst_type_max=7.25)
         self.assertEqual(get_mxfp4_quant_kwargs(cfg), {})
+
+
+class TestGetQuantFlashAttnOps(unittest.TestCase):
+    @staticmethod
+    def _namespace(name):
+        return types.SimpleNamespace(quant_flash_attn_metadata=f'{name}-metadata', quant_flash_attn=f'{name}-main')
+
+    @staticmethod
+    def _ops():
+        return types.SimpleNamespace(
+            cann_ops_transformer=TestGetQuantFlashAttnOps._namespace('cann'),
+            npu_ops_transformer=TestGetQuantFlashAttnOps._namespace('npu'),
+        )
+
+    def test_prefers_cann_ops_transformer(self):
+        modules = {'cann_ops_transformer': types.ModuleType('cann_ops_transformer')}
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(quant_utils.torch, 'ops', self._ops()):
+            self.assertEqual(quant_utils.get_quant_flash_attn_ops(), ('cann-metadata', 'cann-main'))
+
+    def test_falls_back_to_npu_ops_transformer(self):
+        # Setting sys.modules entries to None makes import raise ImportError, simulating a missing new package.
+        modules = {'cann_ops_transformer': None, 'npu_ops_transformer': types.ModuleType('npu_ops_transformer')}
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(quant_utils.torch, 'ops', self._ops()):
+            self.assertEqual(quant_utils.get_quant_flash_attn_ops(), ('npu-metadata', 'npu-main'))
+
+    def test_raises_when_both_packages_missing(self):
+        with mock.patch.dict(sys.modules, {'cann_ops_transformer': None, 'npu_ops_transformer': None}):
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.get_quant_flash_attn_ops()
+        self.assertIsInstance(ctx.exception.__cause__, ImportError)
+        self.assertIn('cann_ops_transformer', str(ctx.exception))
+
+    def test_raises_when_operator_attributes_missing(self):
+        modules = {
+            'cann_ops_transformer': types.ModuleType('cann_ops_transformer'),
+            'npu_ops_transformer': types.ModuleType('npu_ops_transformer'),
+        }
+        ops = types.SimpleNamespace(
+            cann_ops_transformer=types.SimpleNamespace(),
+            npu_ops_transformer=types.SimpleNamespace(),
+        )
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(quant_utils.torch, 'ops', ops):
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.get_quant_flash_attn_ops()
+        self.assertIsInstance(ctx.exception.__cause__, AttributeError)
+        self.assertIn('quant_flash_attn_metadata', str(ctx.exception))
+
+
+class TestGetDynamicHiF4Quant(unittest.TestCase):
+    def test_raises_when_package_missing(self):
+        with mock.patch.dict(sys.modules, {'cann_ops_nn': None, 'cann_ops_nn.ops': None}):
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.get_dynamic_hi_f4_quant()
+        self.assertIsInstance(ctx.exception.__cause__, ImportError)
+        self.assertIn('cann_ops_nn', str(ctx.exception))
+
+    def test_raises_when_operator_attribute_missing(self):
+        package = types.ModuleType('cann_ops_nn')
+        package.__path__ = []
+        modules = {'cann_ops_nn': package, 'cann_ops_nn.ops': types.ModuleType('cann_ops_nn.ops')}
+        ops = types.SimpleNamespace(cann_ops_nn=types.SimpleNamespace())
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(quant_utils.torch, 'ops', ops):
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.get_dynamic_hi_f4_quant()
+        self.assertIsInstance(ctx.exception.__cause__, AttributeError)
+        self.assertIn('dynamic_hi_f4_quant', str(ctx.exception))
+
+
+class TestEnsureHif4LinearAvailable(unittest.TestCase):
+    @staticmethod
+    def _patch_runtime_symbols(stack):
+        for symbol in ('hifloat4_x2', 'hifloat4_scale', 'npu_quant_matmul'):
+            stack.enter_context(mock.patch.object(quant_utils.torch_npu, symbol, symbol, create=True))
+
+    def test_passes_when_runtime_ready(self):
+        with contextlib.ExitStack() as stack:
+            self._patch_runtime_symbols(stack)
+            dynamic_quant = stack.enter_context(mock.patch.object(quant_utils, 'get_dynamic_hi_f4_quant'))
+            quant_utils.ensure_hif4_linear_available('W4A4 HIF4')
+        dynamic_quant.assert_called_once_with()
+
+    def test_raises_when_symbol_missing(self):
+        with contextlib.ExitStack() as stack:
+            self._patch_runtime_symbols(stack)
+            stack.enter_context(mock.patch.object(quant_utils.torch_npu, 'hifloat4_scale', None, create=True))
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.ensure_hif4_linear_available('W4A4 HIF4')
+        self.assertIn('hifloat4_scale', str(ctx.exception))
+
+    def test_raises_when_dynamic_package_missing(self):
+        with contextlib.ExitStack() as stack:
+            self._patch_runtime_symbols(stack)
+            stack.enter_context(mock.patch.dict(sys.modules, {'cann_ops_nn': None, 'cann_ops_nn.ops': None}))
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.ensure_hif4_linear_available('W4A4 HIF4')
+        self.assertIsInstance(ctx.exception.__cause__, ImportError)
+        self.assertIn('cann_ops_nn', str(ctx.exception))
+
+
+class TestEnsureHif4FaAvailable(unittest.TestCase):
+    r"""HIF4 FA runtime checks: report errors at graph-rewrite time when the dtype tag or QFA ops are missing."""
+
+    @staticmethod
+    def _patch_runtime_ready(stack):
+        stack.enter_context(mock.patch.object(quant_utils.torch_npu, 'hifloat4_x2', 'HIF4_X2_DTYPE', create=True))
+        dynamic_quant = stack.enter_context(mock.patch.object(quant_utils, 'get_dynamic_hi_f4_quant'))
+        qfa_ops = stack.enter_context(
+            mock.patch.object(quant_utils, 'get_quant_flash_attn_ops', return_value=('meta', 'main'))
+        )
+        return dynamic_quant, qfa_ops
+
+    def test_passes_when_runtime_ready(self):
+        with contextlib.ExitStack() as stack:
+            dynamic_quant, qfa_ops = self._patch_runtime_ready(stack)
+            quant_utils.ensure_hif4_fa_available('HIF4 FA')
+        dynamic_quant.assert_called_once_with()
+        qfa_ops.assert_called_once_with()
+
+    def test_raises_when_hif4_dtype_missing(self):
+        with contextlib.ExitStack() as stack:
+            dynamic_quant, _ = self._patch_runtime_ready(stack)
+            stack.enter_context(mock.patch.object(quant_utils.torch_npu, 'hifloat4_x2', None, create=True))
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.ensure_hif4_fa_available('HIF4 FA')
+        self.assertIn('hifloat4_x2', str(ctx.exception))
+        dynamic_quant.assert_not_called()
+
+    def test_raises_when_qfa_package_import_fails(self):
+        with contextlib.ExitStack() as stack:
+            self._patch_runtime_ready(stack)
+            stack.enter_context(
+                mock.patch.object(quant_utils, 'get_quant_flash_attn_ops', side_effect=ImportError('no cann'))
+            )
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.ensure_hif4_fa_available('HIF4 FA')
+        self.assertIn('cann_ops_transformer', str(ctx.exception))
+
+    def test_raises_when_qfa_attribute_missing(self):
+        with contextlib.ExitStack() as stack:
+            self._patch_runtime_ready(stack)
+            stack.enter_context(
+                mock.patch.object(
+                    quant_utils, 'get_quant_flash_attn_ops', side_effect=AttributeError('no quant_flash_attn')
+                )
+            )
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.ensure_hif4_fa_available('HIF4 FA')
+        self.assertIn('quant_mode=10', str(ctx.exception))
+
+    def test_raises_when_dynamic_package_missing(self):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(quant_utils.torch_npu, 'hifloat4_x2', 'HIF4_X2_DTYPE', create=True))
+            stack.enter_context(mock.patch.dict(sys.modules, {'cann_ops_nn': None, 'cann_ops_nn.ops': None}))
+            with self.assertRaises(RuntimeError) as ctx:
+                quant_utils.ensure_hif4_fa_available('HIF4 FA')
+        self.assertIn('cann_ops_nn', str(ctx.exception))
 
 
 if __name__ == '__main__':

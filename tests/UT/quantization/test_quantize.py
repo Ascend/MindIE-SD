@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 import json
 import torch
+import torch_npu
 from torch import nn
 from mindiesd.quantization.config import QuantConfig, LayerQuantConfig, OnlineQuantConfig
 from mindiesd.quantization.layer import (
@@ -28,6 +29,7 @@ from mindiesd.quantization.layer import (
     W4A4QuantLinear,
     W4A4MXFP4FourOverSixQuantLinear,
     W4A4MXFP4QuantLinear,
+    W4A4HIF4QuantLinear,
 )
 from mindiesd.quantization.mode import FP8FAMode, QuantAlgorithm
 from mindiesd.quantization.quantize import smooth_quantize_w8a8, smooth_quantize, quantize
@@ -138,6 +140,14 @@ class TestSmoothQuantize(unittest.TestCase):
             "0.weight_scale": torch.ones(out_features_w4a4, out_features_w4a4, dtype=torch.uint8),
             "0.bias": torch.ones(out_features_w4a4, dtype=torch.float32),
         }
+        # HiF4: K=128 (divisible by 64), weight is K-packed (N, K/2) uint8, scale is (N, K/64) float32.
+        in_features_hif4 = 128
+        out_features_hif4 = 8
+        self.weights7 = {
+            "0.weight": torch.ones(out_features_hif4, in_features_hif4 // 2, dtype=torch.uint8),
+            "0.weight_scale": torch.ones(out_features_hif4, in_features_hif4 // 64, dtype=torch.float32),
+            "0.bias": torch.ones(out_features_hif4, dtype=torch.float32),
+        }
 
     def test_smooth_quantize_w8a8_with_linear(self):
         layer = nn.Linear(10, 10)
@@ -234,6 +244,66 @@ class TestSmoothQuantize(unittest.TestCase):
         cfg = QuantConfig(quant_algo=QuantAlgorithm.W4A4_MXFP4_FOUROVERSIX_DYNAMIC)
         with self.assertRaises(ParametersInvalid):
             smooth_quantize_w8a8("0", layer, cfg, create_mock_handler(weights))
+
+    @mock.patch('mindiesd.quantization.utils.get_dynamic_hi_f4_quant')
+    @mock.patch.object(torch_npu, 'hifloat4_scale', 'HIF4_SCALE_DTYPE', create=True)
+    @mock.patch.object(torch_npu, 'hifloat4_x2', 'HIF4_X2_DTYPE', create=True)
+    def test_smooth_quantize_w4a4_hif4_with_linear(self, _mock_quant):
+        # HiF4 construction uses no NPU compute ops and needs no A5 device gate; stub only the HiF4 symbols to remove the CANN version dependency.
+        layer = nn.Linear(128, 8)
+        cfg = QuantConfig(quant_algo=QuantAlgorithm.W4A4_HIFP4)
+        quant_layer, is_modified = smooth_quantize_w8a8("0", layer, cfg, create_mock_handler(self.weights7))
+        self.assertIsInstance(quant_layer, W4A4HIF4QuantLinear)
+        self.assertTrue(is_modified)
+        # Weight keeps the original contiguous checkpoint layout ((N, K/2) uint8, (N, K/64) float32, no pad/reshape).
+        self.assertEqual(tuple(quant_layer.weight.shape), (8, 64))
+        self.assertEqual(quant_layer.weight.dtype, torch.uint8)
+        self.assertEqual(tuple(quant_layer.weight_scale.shape), (8, 2))
+        self.assertEqual(quant_layer.weight_scale.dtype, torch.float32)
+
+    @mock.patch('mindiesd.quantization.utils.get_dynamic_hi_f4_quant')
+    @mock.patch.object(torch_npu, 'hifloat4_scale', 'HIF4_SCALE_DTYPE', create=True)
+    @mock.patch.object(torch_npu, 'hifloat4_x2', 'HIF4_X2_DTYPE', create=True)
+    def test_smooth_quantize_w4a4_hif4_bias_fallback(self, _mock_quant):
+        # HIFP4 checkpoints do not export bias: dispatch injects the original float layer bias, and the quant layer registers it as fallback.
+        weights_no_bias = {k: v for k, v in self.weights7.items() if k != "0.bias"}
+        layer = nn.Linear(128, 8)
+        original_bias = layer.bias.data.clone()
+        cfg = QuantConfig(quant_algo=QuantAlgorithm.W4A4_HIFP4)
+        quant_layer, is_modified = smooth_quantize_w8a8("0", layer, cfg, create_mock_handler(weights_no_bias))
+        self.assertIsInstance(quant_layer, W4A4HIF4QuantLinear)
+        self.assertTrue(is_modified)
+        # Fallback bias is registered as a buffer and equals the original float layer bias (checkpoint bias still takes precedence).
+        self.assertTrue(torch.equal(quant_layer.bias, original_bias))
+        self.assertIn("bias", dict(quant_layer.named_buffers()))
+
+    @mock.patch('mindiesd.quantization.utils.get_dynamic_hi_f4_quant')
+    @mock.patch.object(torch_npu, 'hifloat4_scale', 'HIF4_SCALE_DTYPE', create=True)
+    @mock.patch.object(torch_npu, 'hifloat4_x2', 'HIF4_X2_DTYPE', create=True)
+    def test_smooth_quantize_w4a4_hif4_layout_failure_preserves_layer(self, _mock_quant):
+        invalid_weights = {
+            "0.weight": torch.ones(8, 48, dtype=torch.uint8),
+            "0.weight_scale": torch.ones(8, 1, dtype=torch.float32),
+            "0.bias": torch.ones(8, dtype=torch.float32),
+        }
+        layer = nn.Linear(96, 8)
+        original_weight, original_bias = layer.weight, layer.bias
+        cfg = QuantConfig(quant_algo=QuantAlgorithm.W4A4_HIFP4)
+        with self.assertRaises(ParametersInvalid):
+            smooth_quantize_w8a8("0", layer, cfg, create_mock_handler(invalid_weights))
+        self.assertIs(layer.weight, original_weight)
+        self.assertIs(layer.bias, original_bias)
+
+    @mock.patch.object(torch_npu, 'hifloat4_scale', None, create=True)
+    @mock.patch.object(torch_npu, 'hifloat4_x2', 'HIF4_X2_DTYPE', create=True)
+    def test_smooth_quantize_w4a4_hif4_runtime_failure_preserves_layer(self):
+        layer = nn.Linear(128, 8)
+        original_weight, original_bias = layer.weight, layer.bias
+        cfg = QuantConfig(quant_algo=QuantAlgorithm.W4A4_HIFP4)
+        with self.assertRaisesRegex(RuntimeError, "hifloat4_scale"):
+            smooth_quantize_w8a8("0", layer, cfg, create_mock_handler(self.weights7))
+        self.assertIs(layer.weight, original_weight)
+        self.assertIs(layer.bias, original_bias)
 
     def test_smooth_quantize_with_supported_algo(self):
         layer = nn.Linear(10, 10)
@@ -721,6 +791,50 @@ class TestGetCfgAndWeights(unittest.TestCase):
         mock_safe_open1.assert_called_once()
         mock_check_safety.assert_called()
         mock_safe_open0.assert_called_once()
+
+    @mock.patch("mindiesd.utils.file_utils.safe_open")
+    @mock.patch("mindiesd.utils.file_utils.check_file_safety")
+    @mock.patch("safetensors.safe_open")
+    def test_get_cfg_and_weights_w4a4_hifp4(self, mock_st_open, mock_check_safety, mock_des_open):
+        # Use the modelslim enum spelling W4A4_HIFP4 directly without alias mapping; the weight filename uses the same spelling.
+        mock_file = mock.MagicMock()
+        mock_file.read.return_value = json.dumps(
+            {
+                "model_quant_type": "W4A4_HIFP4",
+                "layer1": "W4A4_HIFP4",
+                "layer2": "FLOAT",
+                # FA quant_type marker matches the descriptor enum and directly creates HIF4QuantFA.
+                "layer3": "HIFP4_DYNAMIC",
+            }
+        )
+        mock_des_open.return_value.__enter__.return_value = mock_file
+
+        cfg, _ = get_cfg_and_weights("path/to/quant_model_description_w4a4_hifp4.json")
+
+        self.assertEqual(cfg.quant_algo, QuantAlgorithm.W4A4_HIFP4)
+        self.assertEqual(cfg.exclude_layers, tuple(["layer2"]))
+        self.assertEqual(cfg.quantized_layers["layer1"].quant_algo, QuantAlgorithm.W4A4_HIFP4)
+        self.assertNotIn("layer2", cfg.quantized_layers)
+        self.assertEqual(cfg.quantized_layers["layer3"].quant_algo, QuantAlgorithm.HIFP4_DYNAMIC)
+        self.assertNotIn("layer3", cfg.exclude_layers)
+
+        # Weight filename uses the original descriptor string (quant_model_weight_w4a4_hifp4.safetensors).
+        weight_path = mock_st_open.call_args[0][0]
+        self.assertEqual(os.path.basename(weight_path), "quant_model_weight_w4a4_hifp4.safetensors")
+        mock_check_safety.assert_called()
+
+    @mock.patch("mindiesd.utils.file_utils.safe_open")
+    @mock.patch("mindiesd.utils.file_utils.check_file_safety")
+    @mock.patch("safetensors.safe_open")
+    def test_get_cfg_and_weights_rejects_legacy_hif4_spelling(self, mock_st_open, mock_check_safety, mock_des_open):
+        # Legacy spelling W4A4_HIF4 is neither aliased nor silently ignored: descriptor validation raises ParametersInvalid.
+        mock_file = mock.MagicMock()
+        mock_file.read.return_value = json.dumps({"model_quant_type": "W4A4_HIFP4", "layer1": "W4A4_HIF4"})
+        mock_des_open.return_value.__enter__.return_value = mock_file
+
+        with self.assertRaisesRegex(ParametersInvalid, "layer1.*QuantAlgorithm"):
+            get_cfg_and_weights("path/to/quant_model_description_w4a4_hifp4.json")
+        mock_st_open.assert_not_called()
 
 
 if __name__ == '__main__':

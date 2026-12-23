@@ -42,6 +42,7 @@ from .layer import (
     MXFP4QuantFA,
     W8A8MXFP8QuantLinear,
     W4A4MXFP4QuantLinear,
+    W4A4HIF4QuantLinear,
     W8A8OnlineQuantLinear,
     W8A8MXFP8OnlineQuantLinear,
     W4A4MXFP4FourOverSixOnlineQuantLinear,
@@ -116,6 +117,8 @@ def smooth_quantize_w8a8(name, layer, cfg, quant_weights, **kwargs):
         quant_candidates = OrderedDict([(nn.Linear, W4A4MXFP4DualQuantLinear)])
     elif cfg.quant_algo == QuantAlgorithm.W4A4_MXFP4_DYNAMIC:
         quant_candidates = OrderedDict([(nn.Linear, W4A4MXFP4QuantLinear)])
+    elif cfg.quant_algo == QuantAlgorithm.W4A4_HIFP4:
+        quant_candidates = OrderedDict([(nn.Linear, W4A4HIF4QuantLinear)])
     elif cfg.quant_algo == QuantAlgorithm.W4A4_MXFP4_FOUROVERSIX_DYNAMIC:
         quant_candidates = OrderedDict([(nn.Linear, W4A4MXFP4FourOverSixQuantLinear)])
     elif cfg.quant_algo == QuantAlgorithm.W4A4_MXFP4_SVD:
@@ -143,6 +146,8 @@ def smooth_quantize_w8a8(name, layer, cfg, quant_weights, **kwargs):
         QuantAlgorithm.W4A4_DYNAMIC,
         QuantAlgorithm.W4A4_MXFP4_DUALSCALE,
         QuantAlgorithm.W4A4_MXFP4_DYNAMIC,
+        QuantAlgorithm.W4A4_HIFP4,
+        QuantAlgorithm.W4A8_HIFP4_MXFP8,
         QuantAlgorithm.W4A4_MXFP4_FOUROVERSIX_DYNAMIC,
     ]:
         init_params['is_dynamic'] = True
@@ -154,17 +159,28 @@ def smooth_quantize_w8a8(name, layer, cfg, quant_weights, **kwargs):
         init_params['mul_scale'] = get_quant_weight(quant_weights, f'{name}.div.mul_scale')
         init_params['prefix'] = f'{name}.linear'
 
+    if (
+        cfg.quant_algo
+        in (
+            QuantAlgorithm.W4A4_HIFP4,
+            QuantAlgorithm.W4A8_HIFP4_MXFP8,
+        )
+        and init_params['bias']
+    ):
+        # HIFP4 checkpoints do not export bias; capture the float layer bias before deletion for fallback.
+        init_params['bias_fallback'] = layer.bias.data
+
+    quant_layer = quant_cls(**init_params, **kwargs)
+
     del layer.weight
     if hasattr(layer, 'bias'):
         del layer.bias
-
-    quant_layer = quant_cls(**init_params, **kwargs)
 
     return quant_layer, True
 
 
 def smooth_quantize(name, layer, cfg, quant_weights, **kwargs):
-    if cfg.quant_algo in W8A8_LIST or cfg.quant_algo in W4A4_LIST:
+    if cfg.quant_algo in W8A8_LIST or cfg.quant_algo in W4A4_LIST or cfg.quant_algo == QuantAlgorithm.W4A8_HIFP4_MXFP8:
         return smooth_quantize_w8a8(name, layer, cfg, quant_weights, **kwargs)
     return layer, False
 

@@ -32,6 +32,12 @@ class TestQuantConfig(unittest.TestCase):
         config = QuantConfig.parse_from_dict(config_dict)
         self.assertEqual(config.quant_algo, QuantAlgorithm.W8A8)
 
+    def test_quant_algo_hifp4_spelling(self):
+        config = QuantConfig(quant_algo="w4a4_hifp4")
+        self.assertEqual(config.quant_algo, QuantAlgorithm.W4A4_HIFP4)
+        with self.assertRaises(ValueError):
+            QuantConfig(quant_algo="W4A4_HIF4")
+
     def test_layer_quantization_mode(self):
         # Test when quant_algo is valid
         config = QuantConfig(quant_algo=QuantAlgorithm.W8A8)
@@ -175,6 +181,14 @@ class TestOnlineQuantConfig(unittest.TestCase):
                 quant_type=QuantAlgorithm.W4A4_MXFP4_DYNAMIC,
                 fallback_timesteps=[1],
             )
+
+    def test_rejects_hif4_quant_type(self):
+        # W4A4_HIFP4 only supports the modelslim offline checkpoint path: it is rejected by the online whitelist,
+        # which pins this natural isolation behavior as a contract (both raw spelling and enum input are covered).
+        with self.assertRaises(ModelInitError):
+            OnlineQuantConfig(quant_type="W4A4_HIFP4")
+        with self.assertRaises(ModelInitError):
+            OnlineQuantConfig(quant_type=QuantAlgorithm.W4A4_HIFP4)
 
     def test_reject_invalid_online_quant_config_values(self):
         invalid_configs = [

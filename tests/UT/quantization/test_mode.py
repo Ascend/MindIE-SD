@@ -40,6 +40,9 @@ class TestQuantization(unittest.TestCase):
         self.assertEqual(QuantAlgorithm.W8A8_MXFP8, 'W8A8_MXFP8')
         self.assertEqual(QuantAlgorithm.W4A4_MXFP4_FOUROVERSIX_DYNAMIC, 'W4A4_MXFP4_FOUROVERSIX')
         self.assertEqual(QuantAlgorithm.MXFP4_FOUROVERSIX_DYNAMIC, 'MXFP4_FOUROVERSIX_DYNAMIC')
+        self.assertEqual(QuantAlgorithm.W4A4_HIFP4, 'W4A4_HIFP4')
+        self.assertIn(QuantAlgorithm.W4A4_HIFP4, W4A4_LIST)
+        self.assertEqual(QuantAlgorithm.HIFP4_DYNAMIC, 'HIFP4_DYNAMIC')
 
     def test_quant_mode_descriptor(self):
         desc = QuantModeDescriptor()
@@ -97,6 +100,20 @@ class TestQuantization(unittest.TestCase):
         fa_mode = QuantMode.from_quant_algo(QuantAlgorithm.MXFP4_FOUROVERSIX_DYNAMIC)
         self.assertTrue(fa_mode.contains_fa_quantization())
         self.assertFalse(fa_mode.contains_activation_and_weight_quant())
+
+    def test_quant_mode_from_quant_algo_w4a4_hif4(self):
+        # Use the modelslim enum spelling W4A4_HIFP4 directly without alias mapping.
+        mode = QuantMode.from_quant_algo(QuantAlgorithm.W4A4_HIFP4)
+        expected = QuantFlag.INT8_WEIGHTS | QuantFlag.ACTIVATION | QuantFlag.PER_CHANNEL | QuantFlag.PER_TOKEN
+        self.assertEqual(mode.flag, expected)
+        self.assertTrue(mode.contains_activation_and_weight_quant())
+        self.assertTrue(mode.contains_per_channel_scale())
+
+    def test_quant_mode_from_quant_algo_hif4_dynamic(self):
+        mode = QuantMode.from_quant_algo(QuantAlgorithm.HIFP4_DYNAMIC)
+        self.assertEqual(mode.flag, QuantFlag.FA_QUANT)
+        self.assertTrue(mode.contains_fa_quantization())
+        self.assertFalse(mode.contains_activation_and_weight_quant())
 
     def test_quant_mode_is_int8_weight_only(self):
         mode = QuantMode(QuantFlag.INT8_WEIGHTS)

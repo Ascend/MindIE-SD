@@ -26,13 +26,16 @@ from ..layers._custom_ops import quant_four_over_six_a5
 from .config import QuantConfig, TimestepPolicyConfig
 from .mode import FP8FAMode, normalize_fp8_fa_mode
 from .utils import get_mxfp4_quant_kwargs, get_quant_weight, TimestepManager
+from .utils import ensure_hif4_linear_available, get_dynamic_hi_f4_quant
 from ..utils import ParametersInvalid
+from ..utils.logs.logging import logger
 
 
 MXFP4_GROUP_SIZES_W4A4 = [1, 1, 32]
 MXFP4_GROUP_SIZES_W4A8 = [0, 0, 32]
 MXFP4_SCALE_ALG_C7 = 2
 MXFP4_DST_TYPE_MAX_C7 = 7.25
+HIF4_GROUP_SIZES = [1, 1, 64]  # HiFloat4 quantization block is fixed to 64 (shared by activation and weight ops).
 
 
 def _prepare_mxfp4_weight(weight, use_nz=False):
@@ -729,6 +732,112 @@ class W4A4MXFP4QuantLinear(W8A8QuantBaseLinear):
         weight = get_quant_weight(weights, f'{prefix}.weight')
         weight = _prepare_mxfp4_weight(weight, kwargs.get('use_nz', False))
         self.register_buffer("weight", weight, persistent=False)
+
+
+_HIF4_NZ_WARNING_SHOWN = False
+
+
+class W4A4HIF4QuantLinear(W8A8QuantBaseLinear):
+    r"""
+    W4A4 HiFloat4 dynamic quantized linear layer (modelslim offline checkpoint path).
+
+    Key differences from W4A4MXFP4QuantLinear:
+    - Weight dtype tag is torch_npu.hifloat4_x2 (underlying uint8, 2 fp4 values per byte, packed along K);
+    - Scale is a float32 tensor tagged torch_npu.hifloat4_scale with trailing dim 1 (unlike MXFP4's ALIGN 2 trailing dim,
+      and no odd-column pad/reshape);
+    - Quantization block is fixed to 64 (activation dynamic_hi_f4_quant hardcodes it; weight scale shape must be K/64);
+    - Does not use the timestep policy or W4A8 branch (W4A4/W4A8 switching on w4a4_linear is MXFP4 semantics).
+    """
+
+    def __init__(self, in_features, out_features, bias=True, weights=None, prefix=None, **kwargs):
+        # HIFP4 checkpoints do not export a bias tensor (no .bias entry in the descriptor): fall back to the original float layer bias when missing.
+        bias_fallback = kwargs.pop('bias_fallback', None)
+        use_bias_fallback = bias and bias_fallback is not None and not _has_quant_weight(weights, f'{prefix}.bias')
+        if use_bias_fallback:
+            bias = False
+        super().__init__(in_features, out_features, bias, weights, prefix, **kwargs)
+        if use_bias_fallback:
+            del self.bias
+            self.register_buffer("bias", bias_fallback, persistent=False)
+
+        ensure_hif4_linear_available("W4A4_HIFP4 linear quantization")
+
+        # NZ layout is not part of the HiF4 operator contract (callers may hardcode use_nz=True); warn once and ignore.
+        global _HIF4_NZ_WARNING_SHOWN
+        if kwargs.get('use_nz', False) and not _HIF4_NZ_WARNING_SHOWN:
+            logger.warning("W4A4_HIFP4 requires ND layout, NZ format ignored.")
+            _HIF4_NZ_WARNING_SHOWN = True
+
+        self.is_dynamic = True
+        self._init_dynamic_quant_param(prefix, weights, **kwargs)
+
+    def _validate_hif4_weight_layout(self, prefix, weight, weight_scale):
+        r"""Infer and strictly validate block=64 from checkpoint shapes instead of reading group_size from the descriptor."""
+        in_features = self.input_feature
+        out_features = self.output_feature
+        if in_features % 64 != 0:
+            raise ParametersInvalid(
+                f"Layer '{prefix}' with in_features={in_features} cannot use W4A4_HIFP4: "
+                f"hifloat4 group size is fixed to 64; in_features must be divisible by 64."
+            )
+        expected_weight_shape = (out_features, in_features // 2)
+        expected_scale_shape = (out_features, in_features // 64)
+        if weight.dtype != torch.uint8 or tuple(weight.shape) != expected_weight_shape:
+            raise ParametersInvalid(
+                f"Layer '{prefix}' (in_features={in_features}, out_features={out_features}) W4A4_HIFP4 weight "
+                f"mismatch: expected shape {expected_weight_shape} with dtype torch.uint8, "
+                f"but got shape {tuple(weight.shape)} with dtype {weight.dtype}."
+            )
+        if weight_scale.dtype != torch.float32 or tuple(weight_scale.shape) != expected_scale_shape:
+            raise ParametersInvalid(
+                f"Layer '{prefix}' (in_features={in_features}, out_features={out_features}) W4A4_HIFP4 "
+                f"weight_scale mismatch: expected shape {expected_scale_shape} with dtype torch.float32, "
+                f"but got shape {tuple(weight_scale.shape)} with dtype {weight_scale.dtype}. "
+                f"hifloat4 group size is fixed to 64; in_features must be divisible by 64."
+            )
+
+    def _init_dynamic_quant_param(self, prefix=None, weights=None, **kwargs):
+        weight = get_quant_weight(weights, f'{prefix}.weight')
+        weight_scale = get_quant_weight(weights, f'{prefix}.weight_scale')
+        self._validate_hif4_weight_layout(prefix, weight, weight_scale)
+        # Keep the original contiguous checkpoint layout ((N, K/2) packed along K, (N, K/64) float32); transpose views in forward;
+        # No pad/reshape/dtype cast/NZ format cast.
+        self.register_buffer("weight", weight, persistent=False)
+        self.register_buffer("weight_scale", weight_scale, persistent=False)
+
+    def quant_matmul(self, x):
+        if x.dtype != self.dtype:
+            x = x.to(self.dtype)
+
+        if self.mul_scale is not None:
+            x = x * self.mul_scale
+
+        # Dedicated dynamic quantization op (do not use npu_dynamic_mx_quant(dst_type=hifloat4): that signature depends on
+        # aclnnDynamicMxQuantV3, which is not widely released in firmware); its return already has the expected trailing dim-1 float32 scale.
+        quantized_x, pertoken_scale = get_dynamic_hi_f4_quant()(x, axis=-1)
+
+        # x2 and scale must keep transposed views with matching transpose flags (do not make contiguous): aclnnQuantMatmulV5's
+        # host stride validation requires scale and x2 to share the same layout; contiguous layout triggers
+        # "Input x2 tensor and scale tensor's transpose are not same" (without MXFP4's fc2 contiguous special case).
+        x2 = self.weight.transpose(0, 1)
+        weight_scale = self.weight_scale.transpose(0, 1).unsqueeze(-1)
+        # The HiF4 path operator does not accept bias; add it back outside the operator.
+        output = torch_npu.npu_quant_matmul(
+            quantized_x,
+            x2,
+            weight_scale,
+            scale_dtype=torch_npu.hifloat4_scale,
+            pertoken_scale=pertoken_scale,
+            pertoken_scale_dtype=torch_npu.hifloat4_scale,
+            bias=None,
+            output_dtype=self.dtype,
+            x1_dtype=torch_npu.hifloat4_x2,
+            x2_dtype=torch_npu.hifloat4_x2,
+            group_sizes=HIF4_GROUP_SIZES,
+        )
+        if self.bias is not None:
+            output = output + self.bias.to(output.dtype)
+        return output
 
 
 class W4A4MXFP4FourOverSixQuantLinear(W4A4MXFP4QuantLinear):
