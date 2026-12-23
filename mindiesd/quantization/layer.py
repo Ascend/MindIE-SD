@@ -859,6 +859,144 @@ class W4A4MXFP4FourOverSixQuantLinear(W4A4MXFP4QuantLinear):
         return _four_over_six_quant(x)
 
 
+class W4A8HIF4MXFP8QuantLinear(W8A8QuantBaseLinear):
+    """MXFP8 activations and preprocessed HiFloat4 weights with native quant matmul."""
+
+    def __init__(self, in_features, out_features, bias=True, weights=None, prefix=None, **kwargs):
+        weight = get_quant_weight(weights, f"{prefix}.weight")
+        weight_scale = get_quant_weight(weights, f"{prefix}.weight_scale")
+        if self._validate_weight_layout(weight, weight_scale) != (in_features, out_features):
+            raise ParametersInvalid(f"Layer '{prefix}' W4A8_HIFP4_MXFP8 weight dimensions mismatch.")
+
+        bias_fallback = kwargs.pop("bias_fallback", None)
+        use_fallback = bias and not _has_quant_weight(weights, f"{prefix}.bias")
+        if use_fallback and bias_fallback is None:
+            raise ParametersInvalid(f"Layer '{prefix}' requires checkpoint bias or bias_fallback.")
+        super().__init__(in_features, out_features, bias and not use_fallback, weights, prefix, **kwargs)
+        if self.dtype not in (torch.float16, torch.bfloat16):
+            raise ParametersInvalid("W4A8_HIFP4_MXFP8 requires float16 or bfloat16 output dtype.")
+        if use_fallback:
+            del self.bias
+            self.register_buffer("bias", bias_fallback, persistent=False)
+        self.is_dynamic = True
+        # Keep ND checkpoint data on CPU outside Module._apply. NZ outputs cannot be
+        # copied back to CPU, and packed FP32 scale words must never be dtype-cast.
+        weight = weight.detach().contiguous()
+        weight_scale = weight_scale.detach().contiguous()
+        # FSDP1 may replace buffer.data directly. Share CPU storage, not the Tensor
+        # object, so moving the registered buffer does not move the CPU backup.
+        self.register_buffer("weight", weight, persistent=False)
+        self.register_buffer("weight_scale", weight_scale, persistent=False)
+        # self.bias stays in checkpoint layout for the next expert reload.
+        self._matmul_bias = None
+        if weight.device.type == "npu":
+            self._prepare_on_device(weight, weight_scale, weight.device, self.dtype)
+        else:
+            self._cpu_weight = weight.detach()
+            self._cpu_weight_scale = weight_scale.detach()
+
+    def quant_matmul(self, x):
+        if self.weight.device.type != "npu":
+            raise ParametersInvalid("Move the W4A8_HIFP4_MXFP8 layer to NPU before forward.")
+        if x.ndim == 0 or x.shape[-1] != self.input_feature:
+            raise ParametersInvalid("W4A8_HIFP4_MXFP8 input last dimension must match in_features.")
+        # FSDP may run forward immediately after moving/broadcasting raw buffers.
+        if self.weight_scale.ndim == 2:
+            self._prepare_on_device(self.weight, self.weight_scale, self.weight.device, self.dtype)
+        shape = (*x.shape[:-1], self.output_feature)
+        x = x.to(self.dtype).reshape(-1, self.input_feature)
+        if self.mul_scale is not None:
+            x = x * self.mul_scale.to(x.dtype)
+        quantized, input_scale = torch_npu.npu_dynamic_mx_quant(x, dst_type=torch.float8_e4m3fn)
+        # Omit group_sizes: PTA selects the fixed MXFP8/HiFloat4 groups (32/64).
+        output = torch_npu.npu_quant_matmul(
+            quantized,
+            self.weight,
+            self.weight_scale,
+            offset=None,
+            bias=self._matmul_bias,
+            pertoken_scale=input_scale,
+            x2_dtype=torch_npu.hifloat4_x2,
+            pertoken_scale_dtype=torch_npu.float8_e8m0fnu,
+            scale_dtype=torch_npu.hifloat4_scale,
+            output_dtype=self.dtype,
+            y_scale=None,
+        )
+        return output.reshape(shape)
+
+    # pylint: disable=attribute-defined-outside-init
+    def _apply(self, fn, recurse=True):
+        # Probe a normal ND tensor; never pass the NZ weight or packed scale to fn.
+        target = fn(torch.empty(0, device=self.weight.device, dtype=self.dtype))
+        if target.device.type not in ("cpu", "npu"):
+            raise ParametersInvalid("W4A8_HIFP4_MXFP8 supports CPU storage and NPU execution.")
+        if target.dtype not in (torch.float16, torch.bfloat16):
+            raise ParametersInvalid("W4A8_HIFP4_MXFP8 requires float16 or bfloat16 output dtype.")
+        weight, weight_scale = self.weight, self.weight_scale
+        bias, mul_scale = self.bias, self.mul_scale
+        self.weight = self.weight_scale = None
+        try:
+            super()._apply(fn, recurse=recurse)
+            self.weight, self.weight_scale = weight, weight_scale
+            # Raw checkpoint scale is [N, K/64]; preprocess returns [K/64, N, 1].
+            # Use the buffer FSDP synchronized, including on a same-device .to().
+            if target.device.type == "cpu":
+                if weight_scale.ndim == 2:
+                    self._cpu_weight, self._cpu_weight_scale = (weight.detach().cpu(), weight_scale.detach().cpu())
+                self.weight = self._cpu_weight.detach()
+                self.weight_scale = self._cpu_weight_scale.detach()
+                self._matmul_bias = None
+            elif weight_scale.ndim == 2:
+                self._prepare_on_device(weight, weight_scale, target.device, target.dtype)
+            elif target.device != weight.device or (bias is not None and target.dtype != self.dtype):
+                self._prepare_on_device(self._cpu_weight, self._cpu_weight_scale, target.device, target.dtype)
+        except BaseException:
+            # A failed preprocess must leave the old weight and its bias usable together.
+            self.bias, self.mul_scale = bias, mul_scale
+            self.weight, self.weight_scale = weight, weight_scale
+            raise
+        self.dtype = target.dtype
+        return self
+
+    def _prepare_on_device(self, weight, weight_scale, device, dtype):
+        # On the FSDP path these buffers already hold rank 0's broadcast data.
+        # cpu() shares storage for an ordinary CPU checkpoint.
+        cpu_weight, cpu_scale = weight.detach().cpu(), weight_scale.detach().cpu()
+        weight = weight.to(device=device)
+        weight_scale = weight_scale.to(device=device)
+        bias = self.bias
+        if bias is not None:
+            # WeightNz expects [1, N], and preprocess preserves the bias shape.
+            if bias.ndim == 1:
+                bias = bias.unsqueeze(0)
+            bias = bias.to(device=device, dtype=dtype).contiguous()
+        weight, weight_scale, _, out_bias = torch_npu.npu_weight_quant_preprocess(
+            weight.contiguous().transpose(-2, -1),
+            weight_scale.contiguous().unsqueeze(-1).transpose(-3, -2),
+            x_dtype=torch.float8_e4m3fn,
+            weight_dtype=torch_npu.hifloat4_x2,
+            weight_scale_dtype=torch_npu.hifloat4_scale,
+            bias=bias,
+            x_scale_dtype=torch_npu.float8_e8m0fnu,
+            k_group_size=-1,
+        )
+        self._cpu_weight, self._cpu_weight_scale = cpu_weight, cpu_scale
+        self.weight, self.weight_scale, self._matmul_bias = weight, weight_scale, out_bias
+
+    @staticmethod
+    def _validate_weight_layout(weight, scale):
+        if weight.ndim != 2 or weight.dtype != torch.uint8:
+            raise ValueError("HiFloat4 weight must be uint8 [N, K/2].")
+        rows, packed_k = weight.shape
+        if rows <= 0 or packed_k <= 0 or packed_k % 32:
+            raise ValueError("HiFloat4 weight must be nonempty with K divisible by 64.")
+        if scale.dtype != torch.float32 or tuple(scale.shape) != (rows, packed_k // 32):
+            raise ValueError("HiFloat4 weight_scale must be packed float32 [N, K/64].")
+        if scale.device != weight.device:
+            raise ValueError("HiFloat4 weight and weight_scale must be on the same device.")
+        return packed_k * 2, rows
+
+
 class _OnlineQuantLinearBase(nn.Module):
     def __init__(self, original_linear, dtype=torch.bfloat16):
         super().__init__()

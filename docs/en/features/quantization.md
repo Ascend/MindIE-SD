@@ -53,6 +53,7 @@ This repository handles Linear quantization through `quantize`. The table lists 
 | W4A4_MXFP4_DYNAMIC | Per-token + per-channel | MXFP4 dynamic quantization |
 | W4A4_HIFP4 | Per-token + per-channel (block 64) | HiFloat4 dynamic quantization |
 | W4A4_MXFP4_FOUROVERSIX_DYNAMIC | Per-token + per-channel | MXFP4 quantization with activations via `quant_four_over_six_a5` (4/6 adaptive) |
+| W4A8_HIFP4_MXFP8 | Weight block 64, activation block 32 | HiFloat4 + MXFP8 |
 
 ### Quantization Recommendations
 

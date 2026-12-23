@@ -48,6 +48,7 @@ from .layer import (
     W4A4MXFP4FourOverSixOnlineQuantLinear,
     W4A4MXFP4OnlineQuantLinear,
     W4A4MXFP4DualOnlineQuantLinear,
+    W4A8HIF4MXFP8QuantLinear,
 )
 from ..utils import ParametersInvalid, ConfigError
 from ..utils import file_utils
@@ -121,6 +122,8 @@ def smooth_quantize_w8a8(name, layer, cfg, quant_weights, **kwargs):
         quant_candidates = OrderedDict([(nn.Linear, W4A4HIF4QuantLinear)])
     elif cfg.quant_algo == QuantAlgorithm.W4A4_MXFP4_FOUROVERSIX_DYNAMIC:
         quant_candidates = OrderedDict([(nn.Linear, W4A4MXFP4FourOverSixQuantLinear)])
+    elif cfg.quant_algo == QuantAlgorithm.W4A8_HIFP4_MXFP8:
+        quant_candidates = OrderedDict([(nn.Linear, W4A8HIF4MXFP8QuantLinear)])
     elif cfg.quant_algo == QuantAlgorithm.W4A4_MXFP4_SVD:
         raise ParametersInvalid("SVD Quant algorithm not supported!")
     else:

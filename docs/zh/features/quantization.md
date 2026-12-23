@@ -53,6 +53,7 @@ MindIE SD 提供两类量化能力，分别作用于模型的不同部分：
 | W4A4_MXFP4_DYNAMIC | 逐 token + 逐通道 | MXFP4 动态量化 |
 | W4A4_HIFP4 | 逐 token + 逐通道（block 64） | HiFloat4 动态量化 |
 | W4A4_MXFP4_FOUROVERSIX_DYNAMIC | 逐 token + 逐通道 | MXFP4 量化，激活走 `quant_four_over_six_a5`（4/6 自适应） |
+| W4A8_HIFP4_MXFP8 | 权重 block 64、激活 block 32 | HiFloat4 + MXFP8 |
 
 ### 量化方案推荐
 
