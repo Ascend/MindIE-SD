@@ -223,6 +223,7 @@ class Language:
     rsqrt = staticmethod(torch.rsqrt)
     sqrt = staticmethod(torch.sqrt)
     exp = staticmethod(torch.exp)
+    log = staticmethod(torch.log)
     exp2 = staticmethod(torch.exp2)
     where = staticmethod(torch.where)
 

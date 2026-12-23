@@ -114,9 +114,10 @@ class RingStrategy:
 
     expected_max_reductions = 1
 
-    def __init__(self, plan, quantizer, state, transport):
+    def __init__(self, plan, quantizer, state, transport, *, merge_backend=None):
         cfg = plan.config
         self.transport = transport
+        self._merge_partial = merge_backend if merge_backend is not None else merge_partial
         self.quantizer = quantizer
         self.group = state.cp_group
         self.phase = cfg.cp_rank
@@ -172,7 +173,7 @@ class RingStrategy:
             if step == 0:
                 result, lse = partial, norm
             else:
-                result, lse = merge_partial(result, lse, partial, norm)
+                result, lse = self._merge_partial(result, lse, partial, norm)
             if step < self.hops_per_head:
                 self._wait_receive(requests)
                 packet = incoming

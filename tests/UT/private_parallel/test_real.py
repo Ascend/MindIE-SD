@@ -333,8 +333,8 @@ class TestAttention(unittest.TestCase):
             return torch.cat([self.quantize_mix_block(b) for b in blocks(x, 64)]).transpose(0, 1)
 
         qp, kp = (torch.stack([b.mean(0) for b in blocks(t, 128)]).bfloat16().transpose(0, 1) for t in (q, k))
-        prob = ((qp @ kp.transpose(-1, -2)) * (128**-0.5)).softmax(-1)
-        mask = prob >= prob.topk(2, dim=-1).values[..., -1:]
+        block_scores = (qp @ kp.transpose(-1, -2)) * (128**-0.5)
+        mask = block_scores >= block_scores.topk(2, dim=-1).values[..., -1:]
         mask[:, [0, -1], :] = True
         mask[:, :, [0, -1]] = True
         scores = quant(q) @ quant(k).transpose(-1, -2) * (128**-0.5)

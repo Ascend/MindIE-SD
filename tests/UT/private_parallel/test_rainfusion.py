@@ -73,6 +73,16 @@ class TestRainFusion(unittest.TestCase):
         self.assertEqual(query.values[:, 0].tolist(), [1, 3])
         self.assertEqual(key.values[:, 0].tolist(), [-1, -3])
 
+    def test_score_threshold_preserves_ties_and_protection_when_probabilities_underflow(self):
+        # Top two scores set the cutoff at 4. BF16 softmax would round all but the first probability to zero.
+        q = SimpleNamespace(values=torch.ones(1, 1, dtype=torch.bfloat16))
+        k = SimpleNamespace(values=torch.tensor([[200], [4], [4], [3], [-1]], dtype=torch.bfloat16))
+        protected = torch.tensor([[[[False, False, False, False, True]]]])
+
+        mask = pkg.consumer._rf_mask(q, k, protected, sparsity=0.6, scale=1.0)
+
+        torch.testing.assert_close(mask, torch.tensor([[[[1, 1, 1, 0, 1]]]], dtype=torch.int8))
+
     def test_protection_matches_reordered_video_and_dense_rows(self):
         # Original offsets are not RF positions. Include a nonzero H3 prefix and a mixed inter-clip block.
         for spans in (((1232, (107, 24, 42)),), ((128, (3, 8, 8)), (384, (2, 8, 8)))):

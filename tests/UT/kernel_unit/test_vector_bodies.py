@@ -15,11 +15,36 @@
 from collections import Counter
 import importlib
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from UT.kernel_unit.triton_cpu import install
+
+
+def test_ring_merge(monkeypatch):
+    from mindiesd._parallel import _layers, cp_strategy
+    from mindiesd.layers import _attention_merge_triton as kernel, triton_utils
+    from mindiesd.utils import get_platform
+
+    npu = SimpleNamespace(type="npu")
+    assert _layers.resolve_ring_merge(torch.device("cpu")) is None
+    monkeypatch.setattr(get_platform, "is_a5_device", lambda: True)
+    monkeypatch.setattr(triton_utils, "_TRITON_ON_ASCEND", False)
+    assert _layers.resolve_ring_merge(npu) is None
+    monkeypatch.setattr(triton_utils, "_TRITON_ON_ASCEND", True)
+    merge = _layers.resolve_ring_merge(npu)
+    assert merge is kernel.merge_attention_partials
+    monkeypatch.setattr(get_platform, "is_a5_device", lambda: False)
+    assert _layers.resolve_ring_merge(npu) is None
+
+    # Row 33 starts a second tile. Vary both coordinates so a wrong address changes O.
+    install(monkeypatch, kernel)
+    rows = torch.arange(33).view(1, 1, 33, 1)
+    x = (rows + torch.arange(128)).bfloat16()
+    args = (x, rows.float() / 16, x + 32, torch.zeros_like(rows, dtype=torch.float32))
+    torch.testing.assert_close(merge(*args), cp_strategy.merge_partial(*args))
 
 
 @pytest.mark.parametrize("width,act", [(128, 0), (129, 1), (63, 2)])

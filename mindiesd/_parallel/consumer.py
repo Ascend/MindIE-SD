@@ -105,10 +105,10 @@ def _rf_mask(q, k, protected, sparsity, *, scale):
     query = q.values[None, :, None, :]
     key = k.values[None, :, None, :]
     scores = torch.einsum("blnd,bsnd->bnls", query, key) * scale
-    probs = torch.softmax(scores, dim=-1)
+    # Rank scores directly. A softmax cutoff that underflows to zero would select every block.
     count = max(1, ceil(key.size(1) * (1 - sparsity)))
-    threshold = probs.topk(count, dim=-1).values[..., -1:]
-    return ((probs >= threshold) | protected).to(torch.int8)
+    threshold = scores.topk(count, dim=-1).values[..., -1:]
+    return ((scores >= threshold) | protected).to(torch.int8)
 
 
 class RainFusionConsumer:

@@ -55,6 +55,22 @@ def eqbsa(q, kv, mask, *, scale, inner_precise, fmt: QuantizationFormat):
     )
 
 
+def resolve_ring_merge(device):
+    """Return the optional A5 backend for the D=128 contract checked at the DSA entry."""
+    if device.type != "npu":
+        return None
+
+    from mindiesd.layers.triton_utils import _TRITON_ON_ASCEND
+    from mindiesd.utils.get_platform import is_a5_device
+
+    if not _TRITON_ON_ASCEND or not is_a5_device():
+        return None
+
+    from mindiesd.layers._attention_merge_triton import merge_attention_partials
+
+    return merge_attention_partials
+
+
 @lru_cache(maxsize=8)
 def hadamard_rotation(device, dtype, dim):
     """Return the shared Q/K rotation for this device, input dtype and head width."""

@@ -71,7 +71,13 @@ def build_chain(config, state, *, device):
     )
     quantizer = quantizer_cls(plan)
     strategy = (
-        strategy_cls(plan, quantizer, state, transport)
+        strategy_cls(
+            plan,
+            quantizer,
+            state,
+            transport,
+            merge_backend=_layers.resolve_ring_merge(device),
+        )
         if strategy_cls is RingStrategy
         else strategy_cls(plan, quantizer)
     )
