@@ -32,9 +32,15 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     sys.exit("需要 python >= 3.11（tomllib 标准库）")
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import seam_check
+
+def _load_seam_check():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import seam_check as seam_check_module
+
+    return seam_check_module
+
+
+seam_check = _load_seam_check()
 
 VALID_KIND = {"optimization", "smoke", "control"}
 VALID_PURPOSE = {"closed_loop", "frontier", "evidence", "blocker_probe"}

@@ -296,11 +296,6 @@ def main(argv: list[str] | None = None) -> int:
         f"fixed_overhead={result['fixed_overhead_us']:.1f}us  floor={result['noise_floor_pct']:.1f}%  -> {out}"
     )
     return 0
-    print(
-        f"perf_probe: bw={result['bw_gbps']:.1f} GB/s  tflops_bf16={result['tflops_bf16']:.1f}  "
-        f"fixed_overhead={result['fixed_overhead_us']:.1f}us  floor={result['noise_floor_pct']:.1f}%  -> {out}"
-    )
-    return 0
 
 
 if __name__ == "__main__":

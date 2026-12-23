@@ -850,14 +850,7 @@ def detect_fusion_opportunities(kernels: list[KernelInfo]) -> list[dict[str, Any
 
             skip = False
             for j, (actual_role, expected) in enumerate(zip(window_roles, pat)):
-                if (
-                    expected == _ROLE_MATMUL
-                    and actual_role != _ROLE_MATMUL
-                    or expected == _ROLE_ATTENTION
-                    and actual_role != _ROLE_ATTENTION
-                    or expected == _ROLE_NORM
-                    and actual_role != _ROLE_NORM
-                ):
+                if expected in (_ROLE_MATMUL, _ROLE_ATTENTION, _ROLE_NORM) and actual_role != expected:
                     skip = True
                 elif expected == _ROLE_ELEMENTWISE:
                     if actual_role != _ROLE_ELEMENTWISE:

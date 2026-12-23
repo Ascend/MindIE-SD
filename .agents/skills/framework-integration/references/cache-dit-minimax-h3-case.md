@@ -236,7 +236,7 @@ CRLF（上传后 `sed -i 's/\r$//'`）；嵌套引号吞参数（上传脚本执
   broadcast / reduce_scatter），逐 op 记录 stage / op / shape / dtype / tensor_bytes / world / step。
 - **阶段打标锚点**：DiT = `MiniMaxH3DiTModel.forward` + `MiniMaxH3TokenRefiner.forward`（denoise 步）；
   VAE = `MiniMaxH3VideoVAE.decode_latent` / `MiniMaxH3AudioVAE.decode_latent`；
-  ⚠️ text encoder 实际入口是 **`encode_ids` / `encode_prompt`（不是 `forward`）**——锚错方法会把 TE 通信
+  ⚠️ text encoder 实际入口是 **`encode_ids` / `encode_prompt`（不是 `forward`）**——锚错方法会把 text encoder 通信
   落入 other（本案例按 hidden `(1,*,5120)` all_reduce/broadcast 归位，重跑时应锚 `encode_ids`）。
 - **钩子时机**：`torch.distributed` 在 `torch` 包导入期间就被加载 → 独立 meta-finder 拦截不稳；
   可靠做法 = meta-finder 拦 **`torch` 根导入**，加载完成后强制 `import torch.distributed` 再 wrap；
@@ -257,7 +257,7 @@ CRLF（上传后 `sed -i 's/\r$//'`）；嵌套引号吞参数（上传脚本执
 （原始读数见 `{run_results_dir}/archive/cache-dit-minimax-h3-case.md`）
 
 - **结论**：通信绝对主体 = DiT Ulysses a2a（每步上百次量级、载荷数十 GB/步量级）；
-  TE TP all_reduce 量小但频率高（约百次/encode 量级，同 prompt 可缓存省）；VAE video all_gather 为
+  text encoder TP all_reduce 量小但频率高（约百次/encode 量级，同 prompt 可缓存省）；VAE video all_gather 为
   GB 量级/请求；audio 无并行通信。优化指向 = DiT a2a 通信掩盖（现状 Overlapped=0）+ HCCL 带宽/拓扑核验
   （方法见 `dit-parallel-opt/references/ascend-topology-bandwidth-diag.md`）。
 - 口径注：`tensor_bytes` = op 本 rank 载荷；`moved~` 为估算（a2a / allreduce / broadcast ≈ ×(w−1)/w、

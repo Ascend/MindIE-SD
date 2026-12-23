@@ -225,7 +225,10 @@ def _selftest(base=None):
     root = Path(base or Path(__file__).resolve().parents[1]) / ".collect_profile_selftest"
     if root.exists():
         for item in sorted(root.rglob("*"), reverse=True):
-            item.unlink() if item.is_file() else item.rmdir()
+            if item.is_file():
+                item.unlink()
+            else:
+                item.rmdir()
     root.mkdir(parents=True, exist_ok=True)
 
     good = "Name,Duration(us),Task Type\nk1,10.0,AI_CORE\n"
@@ -284,7 +287,10 @@ def _selftest(base=None):
         return 0
     finally:
         for item in sorted(root.rglob("*"), reverse=True):
-            item.unlink() if item.is_file() else item.rmdir()
+            if item.is_file():
+                item.unlink()
+            else:
+                item.rmdir()
         root.rmdir()
 
 

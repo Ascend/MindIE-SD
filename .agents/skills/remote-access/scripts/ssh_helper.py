@@ -23,6 +23,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import getpass
 import os
 import shlex
@@ -60,14 +61,12 @@ def run(ssh, cmd, timeout=600):
     chunks = {"out": [], "err": []}
 
     def _pump(src, key):
-        try:
+        with contextlib.suppress(Exception):
             while True:
                 chunk = src.read(4096)
                 if not chunk:
                     break
                 chunks[key].append(chunk)
-        except Exception:  # noqa: BLE001, S110 - channel EOF/超时边缘，忽略
-            pass
 
     t_out = threading.Thread(target=_pump, args=(stdout, "out"))
     t_err = threading.Thread(target=_pump, args=(stderr, "err"))

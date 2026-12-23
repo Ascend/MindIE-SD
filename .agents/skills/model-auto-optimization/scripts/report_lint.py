@@ -215,7 +215,7 @@ def switch_tokens(text: str) -> list[str]:
                 break
             segs.append(text[p:q])
             k = q
-        token = ""
+        matched = ""
         if len(segs) >= _SWITCH_MIN_SEGS:
             full = "_".join(segs)
             if not any(full.startswith(prefix) for prefix in SWITCH_FAMILY_PREFIXES):
@@ -225,11 +225,11 @@ def switch_tokens(text: str) -> list[str]:
                 # 族前缀式 token 后面跟扩展名 ⇒ 文件名证据指针，不是开关引用
                 i += len(full)
                 continue
-            token = full
-        if token:
-            if token not in out:
-                out.append(token)
-            i += len(token)
+            matched = full
+        if matched:
+            if matched not in out:
+                out.append(matched)
+            i += len(matched)
         else:
             i = j
     return out
@@ -361,6 +361,11 @@ def check_body_switches(text: str) -> list[str]:
 # ---------------------------------------------------------------- 主表结构与可读性
 
 
+def _strip_md(val: str) -> str:
+    out = val.replace("**", "").replace("`", "").replace("≈", "").replace("×", "")
+    return out.replace("\u3000", " ").strip()
+
+
 def check_table(text: str) -> tuple[list[str], list[str]]:
     """主表结构 + 可读性检查，返回 (errors, warns)。"""
     errors: list[str] = []
@@ -426,10 +431,6 @@ def check_table(text: str) -> tuple[list[str], list[str]]:
 
         # 单值契约：e2e 只允许 数值 或 数值[估算…]；首步/步数/加速比只允许纯数值或 数值[估算…]
         # （同屏对比的单位/百分比一律进「说明」列 —— overview-report.md §2 单位契约）
-        def _strip_md(val: str) -> str:
-            out = val.replace("**", "").replace("`", "").replace("≈", "").replace("×", "")
-            return out.replace("\u3000", " ").strip()
-
         def _single_value(col_name: str, val: str, rn: int, ft: str) -> None:
             core = _strip_md(val)
             m = re.fullmatch(r"([\d.,]+)\s*(\[[^\[\]]*\])?", core)

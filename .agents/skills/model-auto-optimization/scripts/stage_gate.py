@@ -444,7 +444,6 @@ def _run_close_tools(run_dir: Path) -> list[str]:
     """
     import os
     import subprocess
-    import sys
 
     def run_tool(cmd: list[str]) -> subprocess.CompletedProcess:
         """跑子工具；两侧都钉 UTF-8，保证中文诊断文本可读、不抛解码异常。

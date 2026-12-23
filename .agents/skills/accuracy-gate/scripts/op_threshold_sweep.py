@@ -42,9 +42,17 @@ except ImportError as exc:  # pragma: no cover
 TOL = 1e-3
 
 
+def _upsample_nearest(x):
+    return torch.nn.Upsample(scale_factor=2)(x)
+
+
+def _upsample_nearest_explicit(x):
+    return torch.nn.Upsample(scale_factor=2, mode="nearest")(x)
+
+
 OPS = {
-    "upsample_nearest": lambda x: torch.nn.Upsample(scale_factor=2)(x),
-    "upsample_nearest_explicit": lambda x: torch.nn.Upsample(scale_factor=2, mode="nearest")(x),
+    "upsample_nearest": _upsample_nearest,
+    "upsample_nearest_explicit": _upsample_nearest_explicit,
     "interpolate_nearest": lambda x: F.interpolate(x, scale_factor=2, mode="nearest"),
     "interpolate_nearest_exact": lambda x: F.interpolate(x, scale_factor=2, mode="nearest-exact"),
     "interpolate_size": lambda x: F.interpolate(x, size=(x.shape[-2] * 2, x.shape[-1] * 2), mode="nearest"),

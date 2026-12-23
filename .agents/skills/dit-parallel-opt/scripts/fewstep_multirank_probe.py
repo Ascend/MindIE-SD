@@ -91,6 +91,13 @@ CONTRACT_PATTERNS = (
 STEP_TIERS = ("few", "anchor")
 
 
+def _resolve_executable(name: str) -> str:
+    path = shutil.which(name)
+    if not path:
+        raise FileNotFoundError(f"{name} not found in PATH")
+    return os.path.abspath(path)
+
+
 def kill_tree(pid: int | None) -> None:
     """Kill a process and its descendants only -- never a blanket pattern match.
 
@@ -100,7 +107,8 @@ def kill_tree(pid: int | None) -> None:
     if not pid:
         return
     with contextlib.suppress(OSError):
-        out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False).stdout
+        pgrep = _resolve_executable("pgrep")
+        out = subprocess.run([pgrep, "-P", str(pid)], capture_output=True, text=True, check=False).stdout
         for child in out.split():
             kill_tree(int(child))
     with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -172,8 +180,9 @@ def wait_health(port: int, log_path: str, timeout_s: int) -> int:
     """Return startup wall time in seconds, or -1 when the service never came up."""
     t0 = time.time()
     while time.time() - t0 < timeout_s:
+        curl = _resolve_executable("curl")
         code = subprocess.run(
-            ["curl", "-s", "-m", "8", "-o", "/dev/null", "-w", "%{http_code}", f"http://127.0.0.1:{port}/health"],
+            [curl, "-s", "-m", "8", "-o", "/dev/null", "-w", "%{http_code}", f"http://127.0.0.1:{port}/health"],
             capture_output=True,
             text=True,
             check=False,
@@ -188,6 +197,7 @@ def wait_health(port: int, log_path: str, timeout_s: int) -> int:
 
 def post_video(args: argparse.Namespace, steps: int, out_mp4: str) -> dict:
     extra_params = f'{{"task":"t2va","duration":{args.duration},"audio_flow_shift":{args.audio_flow_shift}}}'
+    curl = _resolve_executable("curl")
     form = [
         "-F",
         f"prompt={args.prompt}",
@@ -209,7 +219,7 @@ def post_video(args: argparse.Namespace, steps: int, out_mp4: str) -> dict:
         f"extra_params={extra_params}",
     ]
     cmd = [
-        "curl",
+        curl,
         "-sS",
         "--max-time",
         str(args.request_timeout),
@@ -452,7 +462,7 @@ def parse_config_spec(spec: str) -> dict:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
     ap.add_argument(
         "--config",
         action="append",

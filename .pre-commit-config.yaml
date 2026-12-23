@@ -1,10 +1,11 @@
 minimum_pre_commit_version: 4.0.0
-exclude: '^\.agents/|^LICENSES/|\.(html|csv|svg)$'
 
 default_stages: [pre-commit]
 ci:
   autofix_prs: false
   autoupdate_schedule: monthly
+
+exclude: ^LICENSES/|\.(html|csv|svg)$
 
 repos:
   # pre-commit 基础检查
@@ -142,8 +143,9 @@ repos:
       - id: collect-profile-selftest
         name: profiling-collect collect_profile gate wiring selftest (zero SSH)
         entry: python .agents/skills/profiling-collect/scripts/collect_profile.py --selftest
-        language: system
-        files: ^\.agents/skills/profiling-collect/scripts/collect_profile\.py$
+        language: python
+        additional_dependencies: ["paramiko==5.1.0"]
+        files: ^\.agents/skills/profiling-collect/scripts/(collect_profile|check_output)\.py$
         pass_filenames: false
 
   # C++ 核心检查

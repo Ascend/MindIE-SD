@@ -494,68 +494,74 @@ def audit_numeric(tables, report_base, cli_base, out, notes, skips):
                     )
 
         i_up = col_index(hdr, "相对上一行")
-        if i_up is not None:
-            # 被比较的指标列：优先显式 e2e 列；否则取「相对上一行」左侧最近的数值列（推断须显式说明）
-            i_val = i_e2e if i_e2e is not None else (i_up - 1 if i_up > 0 else None)
-            if i_val is None:
-                notes.append(f"表 L{start}：有「相对上一行」但无法确定被比较列（跳过 N4）")
-            else:
-                if i_e2e is None:
-                    notes.append(
-                        f"表 L{start}：N4 的被比较列按「相对上一行」左侧列推断 = 第 {i_val + 1} 列"
-                        f"「{hdr[i_val] if i_val < len(hdr) else '?'}」"
+        if i_up is None:
+            continue
+        # 被比较的指标列：优先显式 e2e 列；否则取「相对上一行」左侧最近的数值列（推断须显式说明）
+        i_val = i_e2e if i_e2e is not None else (i_up - 1 if i_up > 0 else None)
+        if i_val is None:
+            notes.append(f"表 L{start}：有「相对上一行」但无法确定被比较列（跳过 N4）")
+            continue
+        if i_e2e is None:
+            notes.append(
+                f"表 L{start}：N4 的被比较列按「相对上一行」左侧列推断 = 第 {i_val + 1} 列"
+                f"「{hdr[i_val] if i_val < len(hdr) else '?'}」"
+            )
+        prev = first = None
+        for ln, c in rows:
+            if max(i_up, i_val) >= len(c):
+                continue
+            e = lead_num(c[i_val])
+            cell = c[i_up]
+            if e is None:
+                continue
+            if first is None:
+                first = e
+            refs = []
+            for m in PCT.finditer(cell):
+                refs.append(
+                    (
+                        "pct",
+                        float(m.group(0).replace("−", "-").rstrip("% ").strip()),
+                        "行 0" if re.search(r"行\s*0", cell) else "上一行",
                     )
-                prev = first = None
-                for ln, c in rows:
-                    if max(i_up, i_val) >= len(c):
-                        continue
-                    e = lead_num(c[i_val])
-                    cell = c[i_up]
-                    if e is None:
-                        continue
-                    if first is None:
-                        first = e
-                    refs = []
-                    for m in PCT.finditer(cell):
-                        refs.append(
-                            (
-                                "pct",
-                                float(m.group(0).replace("−", "-").rstrip("% ").strip()),
-                                "行 0" if re.search(r"行\s*0", cell) else "上一行",
-                            )
-                        )
-                    for m in MULT.finditer(cell):
-                        refs.append(
-                            (
-                                "mult",
-                                float(NUM.search(m.group(0)).group(0)),
-                                "行 0" if re.search(r"行\s*0", cell) else "上一行",
-                            )
-                        )
-                    if prev is not None and refs:
-                        ok = False
-                        for kind, v, ref in refs:
-                            b = first if ref == "行 0" else prev
-                            if not b:
-                                continue
-                            if kind == "pct" and abs(v - (e / b - 1) * 100) <= max(0.6, abs((e / b - 1) * 100) * 0.05):
-                                ok = True
-                            if kind == "mult" and near(v, b / e, f"{v:.2f}", rel=0.03):
-                                ok = True
-                        if not ok:
-                            out.append(
-                                Finding(
-                                    "error",
-                                    f"L{ln} 表(L{start}) 列「相对上一行」",
-                                    cell,
-                                    f"{((e / prev - 1) * 100):+.1f}%（上一行 {prev:.3f}）或 "
-                                    f"{(((e / first - 1) * 100) if first else 0.0):+.1f}%（行 0 {(first or 0.0):.3f}）",
-                                    "§7：先判百分比/倍数与参照行（上一行 or 行 0）",
-                                )
-                            )
-                    elif prev is None and refs:
-                        notes.append(f"表 L{start} 行 L{ln}：有「相对上一行」但本行是首行（参照在本表之外，跳过）")
-                    prev = e
+                )
+            for m in MULT.finditer(cell):
+                refs.append(
+                    (
+                        "mult",
+                        float(NUM.search(m.group(0)).group(0)),
+                        "行 0" if re.search(r"行\s*0", cell) else "上一行",
+                    )
+                )
+            if prev is None:
+                if refs:
+                    notes.append(f"表 L{start} 行 L{ln}：有「相对上一行」但本行是首行（参照在本表之外，跳过）")
+                prev = e
+                continue
+            if not refs:
+                prev = e
+                continue
+            ok = False
+            for kind, v, ref in refs:
+                b = first if ref == "行 0" else prev
+                if not b:
+                    continue
+                if kind == "pct" and abs(v - (e / b - 1) * 100) <= max(0.6, abs((e / b - 1) * 100) * 0.05):
+                    ok = True
+                if kind == "mult" and near(v, b / e, f"{v:.2f}", rel=0.03):
+                    ok = True
+            if not ok:
+                out.append(
+                    Finding(
+                        "error",
+                        f"L{ln} 表(L{start}) 列「相对上一行」",
+                        cell,
+                        f"{((e / prev - 1) * 100):+.1f}%（上一行 {prev:.3f}）或 "
+                        f"{(((e / first - 1) * 100) if first else 0.0):+.1f}%（行 0 {(first or 0.0):.3f}）",
+                        "§7：先判百分比/倍数与参照行（上一行 or 行 0）",
+                    )
+                )
+            prev = e
 
 
 def audit_cross_table(tables, out, notes):
@@ -637,22 +643,24 @@ def audit_text(text: str, only: str = "all", cli_base=None):
             f"有 {pipes} 行竖线但没有任何合法表格（表头 + 分隔行）——无法审计。依据：report-contract "
             "§6/§7（分隔行缺失 → 整表不渲染）。请确认路径，或补上分隔行。"
         )
-    main = next((t for t in tables if any("优化类型" in x for x in t[1]) and any("特性名" in x for x in t[1])), None)
+    main_table = next(
+        (t for t in tables if any("优化类型" in x for x in t[1]) and any("特性名" in x for x in t[1])), None
+    )
     report_base = None
     head_warns = []
-    if main is None:
+    if main_table is None:
         head_warns.append(
             "未找到含「优化类型 | 特性名」的主表：按通用表格审计继续（细分报表属正常），报告级基线不可用。"
         )
     else:
-        br = baseline_row(main[3], col_index(main[1], "优化类型"), col_index(main[1], "e2e"))
+        br = baseline_row(main_table[3], col_index(main_table[1], "优化类型"), col_index(main_table[1], "e2e"))
         report_base = br[1] if br else None
         if report_base is None:
-            head_warns.append(f"主表(L{main[0]}) 无「基线」行 → 报告级基线缺失；各表需自备基线行或 --baseline。")
+            head_warns.append(f"主表(L{main_table[0]}) 无「基线」行 → 报告级基线缺失；各表需自备基线行或 --baseline。")
     out, notes, skips = [], [], []
     if only in ("structure", "all"):
         audit_structure(lines, tables, orphans, out)
-        if main is not None:
+        if main_table is not None:
             # S5 只对「主表报告」判——非报告类 md（无 优化类型+特性名 表）不在此范围
             for msg in required_section_heading_hits(lines)[0]:
                 out.append(Finding("error", "报表章节（S5）", "缺少/次序错", msg, "§2.8 必带详情节与附录"))

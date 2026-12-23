@@ -96,7 +96,8 @@ def _demo_pair(shape):
         bt, c, h, w = flat.shape
         return flat.view(n, bt // n, c, h, w)
 
-    is_mem = lambda b: isinstance(b, sd._MemBlock)
+    def is_mem(b):
+        return isinstance(b, sd._MemBlock)
 
     def whole(x):
         with torch.no_grad():

@@ -54,9 +54,9 @@ def _to_gray_frames(arr: np.ndarray) -> np.ndarray:
         a = a[0]
     if a.ndim == 4:
         # (C,T,H,W) / (T,C,H,W) / (T,H,W,C)
-        if a.shape[0] <= 4 and a.shape[1] > 4:  # (C,T,H,W)
+        if a.shape[0] <= 4 < a.shape[1]:  # (C,T,H,W)
             a = np.transpose(a, (1, 2, 3, 0))  # -> (T,H,W,C)
-        elif a.shape[1] <= 4 and a.shape[0] > 4:  # (T,C,H,W)
+        elif a.shape[1] <= 4 < a.shape[0]:  # (T,C,H,W)
             a = np.transpose(a, (0, 2, 3, 1))  # -> (T,H,W,C)
         if a.ndim == 4:  # (T,H,W,C)
             a = a[..., :3].mean(-1)

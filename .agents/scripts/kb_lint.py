@@ -82,17 +82,12 @@ RULES: dict[str, tuple[str, str]] = {
 ORDER = list(RULES)
 
 # ---------------------------------------------------------------- 常量
-
 REF_EXTS = (".md", ".py", ".sh", ".ps1", ".json", ".toml", ".yaml", ".yml", ".txt")
-
 KEBAB_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
-
 # 含这些字符的 token 一律视为占位符/模式/外部坐标，不做解析
 SKIP_CHARS = set("{}<>*|$\\\"'…@")
-
 # 运行期产物与仓内简写坐标：不在本仓树内（或真源在别处），不该被解析。
 # 每条都要写清豁免理由；新增条目须同时在此注释与 README §7 说明。
 IGNORE_PREFIXES = (

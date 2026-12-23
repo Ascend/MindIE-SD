@@ -47,9 +47,9 @@ from torch._inductor.pattern_matcher import (
 LEVEL_BUILDERS = None
 
 
-def register_levels():
+def register_levels(builder):
     passes = []
-    for name, pat in LEVEL_BUILDERS():
+    for name, pat in builder():
         p = PatternMatcherPass(pass_name=f"inc_{name}")
         pm.GraphPatternEntry(pattern=pat, extra_check=lambda m: True, handler=lambda m, *a, **k: None).register(
             p.patterns
@@ -79,7 +79,7 @@ def main():
     if LEVEL_BUILDERS is None:
         print("LEVEL_BUILDERS 为空：先按文件头注释填入渐进链与模型构建段。")
         return
-    _install_hook(register_levels())
+    _install_hook(register_levels(LEVEL_BUILDERS))
     # --- 在此替换为模型构建 + compile + 前向 ---
     print("ISOLATE_TEMPLATE_DONE")
 

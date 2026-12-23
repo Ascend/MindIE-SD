@@ -183,7 +183,7 @@ def check_pair(
 
 def auto_pairs(tree: ast.AST) -> list[str]:
     """单文件模式：找出「本文件既定义、又被调用」的名字（排除自身定义行）。"""
-    defs = {n for n in _collect_defs(tree)}
+    defs = set(_collect_defs(tree))
     called = {name for _, name, _, _, _ in _calls_in_file(tree)}
     return sorted(defs & called)
 

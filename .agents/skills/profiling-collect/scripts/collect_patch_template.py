@@ -40,11 +40,18 @@ os.environ.setdefault("PYTORCH_NPU_ALLOC_CONF", "expandable_segments:True")
 PROF_OUT = os.environ.get("H3_CANN_PROF_OUT", "<model_dir>/h3_cann_prof")
 WARMUP = int(os.environ.get("H3_WARMUP_STEPS", "5"))
 
+
 # 这三行必须留在上面的 os.environ.setdefault 之后：NPU 侧环境变量需在 torch/torch_npu
-# 初始化前生效，提前 import 会改变执行顺序，故就地抑制 E402。
-import torch
-import torch.distributed as dist
-import torch_npu
+# 初始化前生效，提前 import 会改变执行顺序。
+def _load_backends():
+    import torch as torch_module
+    import torch.distributed as dist_module
+    import torch_npu as torch_npu_module
+
+    return torch_module, dist_module, torch_npu_module
+
+
+torch, dist, torch_npu = _load_backends()
 
 # ── 框架适配区 ────────────────────────────────────────────────
 # 把下面两行替换为实际框架的顶层推理类与方法：
