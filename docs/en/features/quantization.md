@@ -206,7 +206,7 @@ FA (Flash Attention) quantization applies low-bit processing to Q/K/V activation
 
 ### FA Technical Features
 
-This repository provides FA quantization via the `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, `MXFP4_DYNAMIC`, and `MXFP4_FOUROVERSIX_DYNAMIC` algorithms, with a three-step processing flow:
+This repository provides FA quantization via the `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, `MXFP4_DYNAMIC`, `MXFP4_FOUROVERSIX_DYNAMIC` and `HIFP4_DYNAMIC` algorithms, with a three-step processing flow:
 
 #### Rotate
 
@@ -230,7 +230,7 @@ outputs dequantized back to original precision. `FP8RotateQuantFA` selects the q
 
 Later features should be added as new enum members instead of unbound quant switches.
 
-In addition to `FP8_DYNAMIC` and `MXFP4_DYNAMIC`, `MXFP4_FOUROVERSIX_DYNAMIC` replaces the Q/K activation quantization of MXFP4 FA with `quant_four_over_six_a5` (4/6 adaptive). The operator only supports the tail axis, while `quant_flash_attn` requires V to be block-quantized along the sequence axis, so V still goes through `npu_dynamic_mx_quant`.
+In addition to `FP8_DYNAMIC` and `MXFP4_DYNAMIC`, `MXFP4_FOUROVERSIX_DYNAMIC` replaces the Q/K activation quantization of MXFP4 FA with `quant_four_over_six_a5` (4/6 adaptive). The operator only supports the tail axis, while `quant_flash_attn` requires V to be block-quantized along the sequence axis, so V still goes through `npu_dynamic_mx_quant`. `HIFP4_DYNAMIC` quantizes Q/K/V to HiFloat4 and runs the QFA hif4 path (`quant_mode=10`) from `cann_ops_transformer`.
 
 ### FA Selection and Tool Algorithms
 
@@ -301,12 +301,15 @@ The MXFP4 FA submodule supports FLOAT, FP8 and MXFP4 timestep paths; Linear/MM c
 
 `mxfp4_scale_alg` in `QuantConfig` is passed through to the dynamic MX quantization path to align with the C7 inference parameters of CANN `aclnnDynamicQuantV2`; when it is not set, the legacy interface default is preserved. For the related API, see the CANN [`aclnnDynamicQuantV2` documentation](https://gitcode.com/cann/ops-nn/blob/master/quant/dynamic_quant_v2/docs/aclnnDynamicQuantV2.md). For how the model side sets the timestep, see the [Wan2.2 text-to-video inference loop](https://modelers.cn/models/MindIE/Wan2.2/blob/main/wan/text2video.py).
 
+HIF4 FA (`HIFP4_DYNAMIC`, triggered when the descriptor's `blocks.N.self_attn.quant_type` is `HIFP4_DYNAMIC`): Q/K are dynamically quantized along head_dim and V along the sequence axis in blocks of 64 via `torch.ops.cann_ops_nn.dynamic_hi_f4_quant`, then fed into the `quant_flash_attn` operator of `cann_ops_transformer` with `quant_mode=10` (`A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16`); the BF16 output is cast back to the input dtype. QFA hif4 only accepts BNSD input with no mask (`mask_mode=0`) and `head_dim=128` (nonzero `mask_mode` or non-None mask arguments are explicitly rejected), so `BSND` inputs are transposed internally. Descale scales are 4D (`(B,N,S,D/64)` for Q/K and `(B,N,D,ceil(S/64))` for V). The V quantization op requires the sequence length to be a multiple of 64, so the sequence is zero-padded before quantizing and cropped back afterwards; descale blocks stay `ceil(S/64)` because padding does not change the per-block amax. Rotation matrices `q_rot`/`k_rot` are optional and applied before quantization when present.
+
 #### Notes
 
-- Hardware requirement: All four FA quantization algorithms require Ascend 950PR/950DT products. The Q/K path in `MXFP4_FOUROVERSIX_DYNAMIC` uses the `quant_four_over_six_a5` operator on these devices.
+- Hardware requirement: The `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, `MXFP4_DYNAMIC` and `MXFP4_FOUROVERSIX_DYNAMIC` FA quantization algorithms are supported only on Ascend 950PR/950DT products; the Q/K path in `MXFP4_FOUROVERSIX_DYNAMIC` uses the `quant_four_over_six_a5` operator on these devices. `HIFP4_DYNAMIC` (QFA `quant_mode=10`) requires the new architecture (Ascend 950/960, `DAV_9201`).
 - Q/K/V input layout supports both `BNSD` and `BSND`.
 - K/V may have fewer heads than Q (GQA, Grouped Query Attention). `FP8RotateQuantFA` passes `num_key_value_heads` from the K head count.
 - Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msModelSlim model compression tool; see the msModelSlim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.
+- `HIFP4_DYNAMIC` requires the `cann_ops_transformer` package (QFA; older releases name it `npu_ops_transformer`, which is used automatically as a fallback) and only supports BNSD with `mask_mode=0` and `head_dim=128` (QFA HiF4 currently supports only D=128; other head dims fail before calling the operator); its forward always falls back to eager (`torch._dynamo.disable`).
 
 ## Automatic Path Selection in `quant_four_over_six_a5`
 

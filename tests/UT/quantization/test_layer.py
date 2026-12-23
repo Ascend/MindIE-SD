@@ -10,11 +10,13 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 # pylint: disable=no-member,redefined-outer-name,too-many-lines
+import contextlib
 import importlib
+import math
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import torch
 from torch import nn
@@ -33,6 +35,7 @@ from mindiesd.quantization.layer import (
     W4A4MXFP4DualOnlineQuantLinear,
     MXFP4QuantFA,
     MXFP4FourOverSixQuantFA,
+    HIF4QuantFA,
 )
 from mindiesd.quantization.config import QuantConfig, TimestepPolicyConfig
 from mindiesd.quantization.mode import FP8FAMode, QuantAlgorithm
@@ -716,6 +719,206 @@ class TestMXFP4FourOverSixQuantFA(unittest.TestCase):
         self.assertEqual(output.shape, (self.B, self.N, self.S, self.D))
         mock_four_over_six.assert_not_called()
         self.assertEqual(mock_dynamic_mx_quant.call_count, 3)
+
+
+class TestHIF4QuantFA(unittest.TestCase):
+    r"""Pure mock unit tests for HIF4QuantFA (CPU-runnable; no cann_ops_nn / cann_ops_transformer needed).
+
+    All QFA HiF4 contracts are stubbed: dynamic_hi_f4_quant (cann_ops_nn) returns contract shapes per axis
+    (axis=-1: (...,D/2)uint8+(...,D/64,1)f32; axis=-2: (...,D/2)uint8+(...,ceil(S/64),D,1)f32);
+    quant_flash_attn_metadata / quant_flash_attn (cann_ops_transformer, quant_mode=10) return (B,N,S,D) based on q shape.
+    """
+
+    B = 2
+    N = 4
+    N_KV = 2
+    S = 192
+    D = 128
+
+    @staticmethod
+    def _mock_hi_f4_quant(x, axis=-1):
+        # Fill scale with arange to verify ds_v transpose mapping values.
+        shape = x.shape
+        quantized = torch.zeros(*shape[:-1], shape[-1] // 2, dtype=torch.uint8)
+        if axis == -1:
+            scale_shape = (*shape[:-1], (shape[-1] + 63) // 64, 1)
+        else:
+            scale_shape = (*shape[:-2], (shape[-2] + 63) // 64, shape[-1], 1)
+        scale = torch.arange(math.prod(scale_shape), dtype=torch.float32).reshape(scale_shape)
+        return quantized, scale
+
+    @staticmethod
+    def _mock_qfa(*args, **kwargs):
+        # QFA always outputs BF16 (packed V last dim expands 2x); verify callers cast back to input dtype without cropping.
+        q, v = args[0], args[2]
+        return (torch.zeros(q.shape[0], q.shape[1], q.shape[2], v.shape[-1] * 2, dtype=torch.bfloat16), None)
+
+    def _make_module(self, weights=None):
+        return HIF4QuantFA(
+            prefix="attn",
+            weights=weights if weights is not None else create_mock_handler({}),
+        )
+
+    def _enter_mocks(self, stack):
+        r"""Stub all HiF4 FA operator dependencies (quant/QFA resolvers patched on utils); return three mocks."""
+        stack.enter_context(patch.object(torch_npu, 'hifloat4_x2', 'HIF4_X2_DTYPE', create=True))
+        mock_quant = MagicMock(side_effect=self._mock_hi_f4_quant)
+        stack.enter_context(patch('mindiesd.quantization.utils.get_dynamic_hi_f4_quant', return_value=mock_quant))
+        mock_metadata = MagicMock(return_value=torch.zeros(2, 4096, dtype=torch.int32))
+        mock_qfa = MagicMock(side_effect=self._mock_qfa)
+        stack.enter_context(
+            patch('mindiesd.quantization.utils.get_quant_flash_attn_ops', return_value=(mock_metadata, mock_qfa))
+        )
+        return mock_quant, mock_metadata, mock_qfa
+
+    def _make_qkv(self, seq_len=None, layout="BNSD"):
+        seq_len = self.S if seq_len is None else seq_len
+        if layout == "BNSD":
+            query = torch.randn(self.B, self.N, seq_len, self.D)
+            kv_shape = (self.B, self.N_KV, seq_len, self.D)
+        else:
+            query = torch.randn(self.B, seq_len, self.N, self.D)
+            kv_shape = (self.B, seq_len, self.N_KV, self.D)
+        return query, torch.randn(*kv_shape), torch.randn(*kv_shape)
+
+    def test_forward_bnsd_contract(self):
+        with contextlib.ExitStack() as stack:
+            mock_quant, mock_metadata, mock_qfa = self._enter_mocks(stack)
+            module = self._make_module()
+            output = module(*self._make_qkv(), layout="BNSD")
+        # QFA always outputs BF16; caller casts back to input dtype (fp32 here).
+        self.assertEqual(tuple(output.shape), (self.B, self.N, self.S, self.D))
+        self.assertEqual(output.dtype, torch.float32)
+        args, kwargs = mock_qfa.call_args
+        q_u8, k_u8, v_u8, ds_q, ds_k, ds_v, quant_mode = args
+        # Quantization inputs: Q/K/V last dims are packed and halved; in GQA, K/V head counts are independent.
+        self.assertEqual(tuple(q_u8.shape), (self.B, self.N, self.S, self.D // 2))
+        self.assertEqual(tuple(k_u8.shape), (self.B, self.N_KV, self.S, self.D // 2))
+        self.assertEqual(tuple(v_u8.shape), (self.B, self.N_KV, self.S, self.D // 2))
+        self.assertEqual(quant_mode, 10)
+        self.assertIs(kwargs['metadata'], mock_metadata.return_value)
+        self.assertEqual(kwargs['mask_mode'], 0)
+        self.assertEqual(kwargs['max_seqlen_q'], self.S)
+        self.assertEqual(kwargs['max_seqlen_kv'], self.S)
+        self.assertEqual(kwargs['layout_q'], 'BNSD')
+        self.assertEqual(kwargs['layout_q_descale'], 'BNSD')
+        self.assertEqual(kwargs['layout_kv'], 'BNSD')
+        self.assertEqual(kwargs['layout_out'], 'BNSD')
+        self.assertAlmostEqual(kwargs['softmax_scale'], self.D**-0.5)
+        # 4D descale: Q (B,N,S,D/64), K (B,N_kv,S,D/64), V (B,N_kv,D,S/64) transposed.
+        self.assertEqual(tuple(ds_q.shape), (self.B, self.N, self.S, self.D // 64))
+        self.assertEqual(tuple(ds_k.shape), (self.B, self.N_KV, self.S, self.D // 64))
+        self.assertEqual(tuple(ds_v.shape), (self.B, self.N_KV, self.D, self.S // 64))
+        v_input = mock_quant.call_args_list[2].args[0]
+        _, v_scale = self._mock_hi_f4_quant(v_input, axis=-2)
+        v_scale = v_scale.squeeze(-1).contiguous()
+        planes = v_scale.view(torch.uint16).reshape(self.B, self.N_KV, v_scale.shape[2], 2, self.D)
+        expected_ds_v = (
+            torch.stack((planes[:, :, :, 0], planes[:, :, :, 1]), dim=-1)
+            .reshape(self.B, self.N_KV, v_scale.shape[2], 2 * self.D)
+            .view(torch.float32)
+            .transpose(-1, -2)
+            .contiguous()
+        )
+        self.assertTrue(torch.equal(ds_v, expected_ds_v))
+        self.assertTrue(ds_v.is_contiguous())
+        # metadata arguments.
+        m_args, m_kwargs = mock_metadata.call_args
+        self.assertEqual(m_args, (self.N, self.N_KV, self.D, 10))
+        self.assertEqual(m_kwargs['batch_size'], self.B)
+        self.assertEqual(m_kwargs['max_seqlen_q'], self.S)
+        self.assertEqual(m_kwargs['max_seqlen_kv'], self.S)
+        self.assertEqual(m_kwargs['mask_mode'], 0)
+
+    def test_forward_keeps_unaligned_seq(self):
+        with contextlib.ExitStack() as stack:
+            mock_quant, mock_metadata, mock_qfa = self._enter_mocks(stack)
+            module = self._make_module()
+            output = module(*self._make_qkv(seq_len=200), layout="BNSD")
+        # V quantization requires S aligned to 64: pad quantization input to 256 and crop back to 200; descale blocks remain ceil(200/64)=4.
+        self.assertEqual(tuple(mock_quant.call_args_list[0].args[0].shape), (self.B, self.N, 200, self.D))
+        self.assertEqual(tuple(mock_quant.call_args_list[2].args[0].shape), (self.B, self.N_KV, 256, self.D))
+        self.assertEqual(tuple(mock_qfa.call_args.args[2].shape), (self.B, self.N_KV, 200, self.D // 2))
+        self.assertEqual(mock_metadata.call_args.kwargs['max_seqlen_q'], 200)
+        self.assertEqual(tuple(mock_qfa.call_args.args[5].shape), (self.B, self.N_KV, self.D, 4))
+        self.assertEqual(tuple(output.shape), (self.B, self.N, 200, self.D))
+
+    def test_forward_bsnd_layout_transposes(self):
+        with contextlib.ExitStack() as stack:
+            mock_quant, _, mock_qfa = self._enter_mocks(stack)
+            module = self._make_module()
+            output = module(*self._make_qkv(layout="BSND"), layout="BSND")
+        self.assertEqual(tuple(output.shape), (self.B, self.S, self.N, self.D))
+        # HiF4 operator only supports BNSD: transpose BSND input before quantization and transpose output back.
+        self.assertEqual(tuple(mock_quant.call_args_list[0].args[0].shape), (self.B, self.N, self.S, self.D))
+        self.assertEqual(mock_qfa.call_args.kwargs['layout_q'], 'BNSD')
+
+    def test_forward_applies_rotation_when_present(self):
+        rot = 2.0 * torch.eye(self.D)
+        with contextlib.ExitStack() as stack:
+            mock_quant, _, _ = self._enter_mocks(stack)
+            module = self._make_module(create_mock_handler({"attn.q_rot": rot, "attn.k_rot": rot}))
+            q, k, v = self._make_qkv()
+            module(q, k, v, layout="BNSD")
+        # q_rot is applied to query before quantization.
+        captured_q = mock_quant.call_args_list[0].args[0]
+        self.assertTrue(torch.equal(captured_q, 2.0 * q))
+
+    def test_init_without_rotation_weights(self):
+        with contextlib.ExitStack() as stack:
+            self._enter_mocks(stack)
+            module = self._make_module()
+        self.assertIsNone(module.q_rot)
+        self.assertIsNone(module.k_rot)
+
+    def test_init_raises_when_hif4_symbol_missing(self):
+        # Missing HiF4 dtype tag in older CANN/torch_npu must fail at graph-rewrite time.
+        with contextlib.ExitStack() as stack:
+            self._enter_mocks(stack)
+            with patch.object(torch_npu, 'hifloat4_x2', None, create=True):
+                with self.assertRaises(RuntimeError) as ctx:
+                    self._make_module()
+        self.assertIn('hifloat4_x2', str(ctx.exception))
+
+    def test_init_raises_when_qfa_missing(self):
+        # Missing cann_ops_transformer QFA operator must fail at graph-rewrite time.
+        with contextlib.ExitStack() as stack:
+            self._enter_mocks(stack)
+            with patch('mindiesd.quantization.utils.get_quant_flash_attn_ops', side_effect=ImportError('no cann')):
+                with self.assertRaises(RuntimeError) as ctx:
+                    self._make_module()
+        self.assertIn('cann_ops_transformer', str(ctx.exception))
+
+    def test_forward_rejects_unsupported_head_dim(self):
+        with contextlib.ExitStack() as stack:
+            self._enter_mocks(stack)
+            module = self._make_module()
+            for head_dim in (64, 96, 192, 256):
+                with self.subTest(head_dim=head_dim):
+                    q = torch.randn(self.B, self.N, self.S, head_dim)
+                    k = torch.randn(self.B, self.N_KV, self.S, head_dim)
+                    v = torch.randn(self.B, self.N_KV, self.S, head_dim)
+                    with self.assertRaisesRegex(ValueError, "head_dim"):
+                        module(q, k, v)
+
+    def test_forward_rejects_mask_requests(self):
+        with contextlib.ExitStack() as stack:
+            self._enter_mocks(stack)
+            module = self._make_module()
+            q, k, v = self._make_qkv()
+            mask_cases = (
+                {"mask_mode": 1},
+                {"mask_mode": 3},
+                {"attn_mask": torch.zeros(self.S, self.S)},
+                {"attention_mask": torch.ones(1, self.S, self.S)},
+                {"mask": torch.ones(1, self.S, self.S)},
+            )
+            for kwargs in mask_cases:
+                with self.subTest(mask=list(kwargs)):
+                    with self.assertRaisesRegex(ValueError, "mask"):
+                        module(q, k, v, **kwargs)
+            output = module(q, k, v, mask_mode=0, attn_mask=None)
+        self.assertEqual(tuple(output.shape), (self.B, self.N, self.S, self.D))
 
 
 if __name__ == '__main__':

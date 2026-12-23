@@ -39,6 +39,7 @@ from .layer import (
     FP8RotateQuantFA,
     MXFP8RotateQuantFA,
     MXFP4FourOverSixQuantFA,
+    HIF4QuantFA,
     MXFP4QuantFA,
     W8A8MXFP8QuantLinear,
     W4A4MXFP4QuantLinear,
@@ -197,6 +198,8 @@ def add_fa_quant(layer, cfg, prefix, quant_weights, **kwargs):
         layer.fa_quant = FP8RotateQuantFA(prefix, quant_weights, **kwargs)
     elif cfg.quant_algo in [QuantAlgorithm.MXFP8_DYNAMIC]:
         layer.fa_quant = MXFP8RotateQuantFA(prefix, quant_weights)
+    elif cfg.quant_algo in [QuantAlgorithm.HIFP4_DYNAMIC]:
+        layer.fa_quant = HIF4QuantFA(prefix, quant_weights, **kwargs)
 
 
 def normalize_quant_config(kwargs):

@@ -206,7 +206,7 @@ FA（Flash Attention）量化针对注意力计算中的 Q/K/V 激活值进行�
 
 ### FA 技术特点
 
-本仓库通过 `FP8_DYNAMIC`、`MXFP8_DYNAMIC`、`MXFP4_DYNAMIC` 和 `MXFP4_FOUROVERSIX_DYNAMIC` 算法提供 FA 量化能力。`FP8_DYNAMIC` 使用 FP8 块量化；`MXFP8_DYNAMIC` 使用 MXFP8 格式全量化；`MXFP4_DYNAMIC` 复用自定义 `quant_flash_attn` AI Core 算子，并支持按时间步在 `MXFP4`、`FP8`、`FLOAT` 间切换。`MXFP4_FOUROVERSIX_DYNAMIC` 在 MXFP4 FA 的基础上，将 Q/K 的激活量化替换为 `quant_four_over_six_a5`（4/6 自适应）；该算子仅支持尾轴，而 `quant_flash_attn` 要求 V 沿序列轴分块量化，因此 V 仍走 `npu_dynamic_mx_quant`。
+本仓库通过 `FP8_DYNAMIC`、`MXFP8_DYNAMIC`、`MXFP4_DYNAMIC`、`MXFP4_FOUROVERSIX_DYNAMIC` 和 `HIFP4_DYNAMIC` 算法提供 FA 量化能力。`FP8_DYNAMIC` 使用 FP8 块量化；`MXFP8_DYNAMIC` 使用 MXFP8 格式全量化；`MXFP4_DYNAMIC` 复用自定义 `quant_flash_attn` AI Core 算子，并支持按时间步在 `MXFP4`、`FP8`、`FLOAT` 间切换。`MXFP4_FOUROVERSIX_DYNAMIC` 在 MXFP4 FA 的基础上，将 Q/K 的激活量化替换为 `quant_four_over_six_a5`（4/6 自适应）；该算子仅支持尾轴，而 `quant_flash_attn` 要求 V 沿序列轴分块量化，因此 V 仍走 `npu_dynamic_mx_quant`。`HIFP4_DYNAMIC` 将 Q/K/V 动态量化为 HiFloat4 后进入 `cann_ops_transformer` 的 QFA hif4 路径（`quant_mode=10`）。
 
 #### 旋转（Rotate）
 
@@ -299,12 +299,15 @@ MXFP4 FA 子模块支持 FLOAT、FP8 和 MXFP4 时间步路径；Linear/MM 则�
 
 `QuantConfig` 中的 `mxfp4_scale_alg` 会透传到动态 MX 量化路径，用于对齐 CANN `aclnnDynamicQuantV2` 的 C7 推理参数；未设置时保持旧接口默认行为。相关接口说明可参考 [CANN aclnnDynamicQuantV2 接口文档](https://gitcode.com/cann/ops-nn/blob/master/quant/dynamic_quant_v2/docs/aclnnDynamicQuantV2.md)。模型侧 timestep 设置方式可参考 [Wan2.2 文本生成视频推理循环](https://modelers.cn/models/MindIE/Wan2.2/blob/main/wan/text2video.py)。
 
+HIF4 FA（`HIFP4_DYNAMIC`，描述文件 `blocks.N.self_attn.quant_type` 为 `HIFP4_DYNAMIC` 时触发）：Q/K 沿 head_dim、V 沿序列维按 64 块经 `torch.ops.cann_ops_nn.dynamic_hi_f4_quant` 动态量化，随后以 `quant_mode=10`（`A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16`）调用 `cann_ops_transformer` 的 `quant_flash_attn`，BF16 输出按输入 dtype 回投。QFA hif4 仅接受 BNSD、`mask_mode=0` 且 `head_dim=128`（非零 `mask_mode` 或非空 mask 参数会被显式拒绝），`BSND` 输入在内部转置。descale 为 4D（Q/K `(B,N,S,D/64)`，V `(B,N,D,ceil(S/64))`）。V 量化算子要求序列长度为 64 的倍数，序列不足时补零量化后再回裁；补零不改变 block amax，故 descale 块数仍为 `ceil(S/64)`。旋转矩阵 `q_rot`/`k_rot` 可选，存在时在量化前应用。
+
 #### 注意事项
 
-- 硬件要求：上述四种 FA 量化算法仅支持 Ascend 950PR/950DT 系列产品。`MXFP4_FOUROVERSIX_DYNAMIC` 的 Q/K 量化依赖该系列的 `quant_four_over_six_a5` 算子。
+- 硬件要求：`FP8_DYNAMIC`、`MXFP8_DYNAMIC`、`MXFP4_DYNAMIC` 和 `MXFP4_FOUROVERSIX_DYNAMIC` 四种 FA 量化算法仅支持 Ascend 950PR/950DT 系列产品，`MXFP4_FOUROVERSIX_DYNAMIC` 的 Q/K 量化依赖该系列的 `quant_four_over_six_a5` 算子。`HIFP4_DYNAMIC`（QFA `quant_mode=10`）需要新架构（Ascend 950/960，`DAV_9201`）。
 - Q/K/V 输入布局支持 `BNSD` 和 `BSND`。
 - K/V 头数可以少于 Q（GQA，Grouped Query Attention，分组查询注意力）。`FP8RotateQuantFA` 按 K 的头数向 FIA 传入 `num_key_value_heads`。
 - 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msModelSlim 预先导出，详情请参见 msModelSlim 工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。
+- `HIFP4_DYNAMIC` 依赖 `cann_ops_transformer` 包的 QFA 算子（旧版本包名为 `npu_ops_transformer`，缺失时自动回退），仅支持 BNSD、`mask_mode=0` 且 `head_dim=128`（QFA HiF4 当前仅支持 D=128，非 128 会在调用算子前报错）；前向固定回退 eager（`torch._dynamo.disable`）。
 
 ## quant_four_over_six_a5的自动选路
 

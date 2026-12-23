@@ -22,7 +22,9 @@ from torch import nn
 from ..layers.flash_attn.quant_attention_mxfp4 import (  # pylint: disable=useless-import-alias
     _reshape_mxfp4_v_scale_for_fa as _reshape_mxfp4_v_scale_for_fa,  # RFv3 compatibility import.
 )
+from ..layers.flash_attn.hif4_attention import hif4_attention
 from ..layers._custom_ops import quant_four_over_six_a5
+from .utils import ensure_hif4_fa_available
 from .config import QuantConfig, TimestepPolicyConfig
 from .mode import FP8FAMode, normalize_fp8_fa_mode
 from .utils import get_mxfp4_quant_kwargs, get_quant_weight, TimestepManager
@@ -531,6 +533,56 @@ class MXFP4QuantFA(nn.Module):
         if strategy == "FP8":
             return self._forward_fp8(query, key, value, **kwargs)
         return self._forward_mxfp4(query, key, value, **kwargs)
+
+
+class HIF4QuantFA(nn.Module):
+    r"""
+    HIF4 FA quantization layer: Q/K/V go through cann_ops_nn dynamic_hi_f4_quant (block 64) and then the QFA HiF4 path.
+
+    Operator contract (ops-transformer quant_flash_attn, quant_mode=10, BNSD/NO_MASK only): Q/K quantize along D (axis=-1),
+    V quantizes along S (axis=-2). Descale is 4D: Q (B,N,S,D/64), K (B,N_kv,S,D/64), V (B,N_kv,D,ceil(S/64)).
+    V quantization requires S aligned to 64; zero-pad when shorter and crop back to the original length. Output is fixed BF16 and cast back to the input dtype.
+    """
+
+    def __init__(self, prefix=None, weights=None, **kwargs):
+        super().__init__()
+        ensure_hif4_fa_available("HIFP4_DYNAMIC FA quantization")
+
+        if _has_quant_weight(weights, f'{prefix}.q_rot'):
+            self.register_buffer("q_rot", get_quant_weight(weights, f'{prefix}.q_rot'), persistent=False)
+        else:
+            self.q_rot = None
+        if _has_quant_weight(weights, f'{prefix}.k_rot'):
+            self.register_buffer("k_rot", get_quant_weight(weights, f'{prefix}.k_rot'), persistent=False)
+        else:
+            self.k_rot = None
+
+    @torch._dynamo.disable
+    def forward(self, query, key, value, **kwargs):
+        mask_mode = kwargs.get("mask_mode", 0)
+        if mask_mode not in (0, None):
+            raise ValueError(f"HIF4 FA only supports mask_mode=0, got mask_mode={mask_mode!r}.")
+        for mask_key in ("attn_mask", "attention_mask", "mask"):
+            if kwargs.get(mask_key) is not None:
+                raise ValueError(f"HIF4 FA does not support {mask_key}.")
+        layout = kwargs.get("layout", "BNSD")
+        if layout == "BSND":
+            query = query.transpose(1, 2)
+            key = key.transpose(1, 2)
+            value = value.transpose(1, 2)
+        elif layout != "BNSD":
+            raise ValueError(f"Unsupported layout: {layout}, expected 'BNSD' or 'BSND'.")
+        output = hif4_attention(
+            query,
+            key,
+            value,
+            q_rot=self.q_rot,
+            k_rot=self.k_rot,
+            softmax_scale=kwargs.get("softmax_scale"),
+        )
+        if layout == "BSND":
+            output = output.transpose(1, 2)
+        return output
 
 
 class MXFP4FourOverSixQuantFA(MXFP4QuantFA):

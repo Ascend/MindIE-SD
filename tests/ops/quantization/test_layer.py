@@ -35,12 +35,13 @@ from mindiesd.quantization.layer import (
     W4A4HIF4QuantLinear,
     MXFP4QuantFA,
     MXFP4FourOverSixQuantFA,
+    HIF4QuantFA,
 )
 from mindiesd.quantization import layer as quant_layer_module
 from mindiesd.quantization.config import QuantConfig, TimestepPolicyConfig
 from mindiesd.quantization.mode import FP8FAMode, QuantAlgorithm
 from mindiesd.utils import ParametersInvalid
-from mindiesd.quantization.utils import TimestepManager
+from mindiesd.quantization.utils import TimestepManager, ensure_hif4_fa_available
 from mindiesd.utils.get_platform import is_a5_device
 
 
@@ -602,6 +603,43 @@ def mock_quant_flash_attn(q, k, v, *args, **kwargs):
     else:
         output = torch.zeros(q.shape[0], q.shape[1], out_s, d)
     return output, torch.zeros(0)
+
+
+@unittest.skipIf(
+    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
+)
+class TestHIF4QuantFAOperator(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if getattr(torch_npu, "hifloat4_x2", None) is None:
+            raise unittest.SkipTest("HiF4 operator test requires torch_npu.hifloat4_x2.")
+        try:
+            ensure_hif4_fa_available("HiF4 operator test")
+        except RuntimeError as exc:
+            raise unittest.SkipTest(str(exc))
+
+    def test_matches_float_attention_reference(self):
+        torch.manual_seed(0)
+        batch, heads, seq_len, head_dim = 1, 2, 192, 128
+        dtype = torch.bfloat16
+        q = torch.randn(batch, heads, seq_len, head_dim, dtype=dtype).npu()
+        k = torch.randn(batch, heads, seq_len, head_dim, dtype=dtype).npu()
+        v = torch.randn(batch, heads, seq_len, head_dim, dtype=dtype).npu()
+        scale = head_dim**-0.5
+        module = HIF4QuantFA(prefix="attn", weights=create_mock_handler({}))
+        output = module(q, k, v, softmax_scale=scale)
+        self.assertEqual(tuple(output.shape), tuple(q.shape))
+        self.assertEqual(output.dtype, dtype)
+        self.assertEqual(output.device, q.device)
+        output_cpu = output.float().cpu()
+        self.assertTrue(torch.isfinite(output_cpu).all().item())
+        q_ref = q.float().cpu()
+        k_ref = k.float().cpu()
+        v_ref = v.float().cpu()
+        scores = torch.matmul(q_ref, k_ref.transpose(-1, -2)) * scale
+        reference = torch.matmul(torch.softmax(scores, dim=-1), v_ref)
+        cosine = torch.nn.functional.cosine_similarity(output_cpu.flatten(), reference.flatten(), dim=0).item()
+        self.assertGreaterEqual(cosine, 0.98)
 
 
 class TestW4A4HIF4QuantLinear(unittest.TestCase):

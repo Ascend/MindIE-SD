@@ -25,6 +25,7 @@ from mindiesd.quantization.layer import (
     FP8RotateQuantFA,
     MXFP8RotateQuantFA,
     MXFP4FourOverSixQuantFA,
+    HIF4QuantFA,
     W8A8MXFP8QuantLinear,
     W4A4QuantLinear,
     W4A4MXFP4FourOverSixQuantLinear,
@@ -761,6 +762,18 @@ class TestAddFAQuant(unittest.TestCase):
         add_fa_quant(layer, cfg, "test_layer", create_mock_handler(self.weights))
         self.assertTrue(hasattr(layer, 'fa_quant'))
         self.assertIsInstance(layer.fa_quant, MXFP4FourOverSixQuantFA)
+
+    @mock.patch('mindiesd.quantization.layer.ensure_hif4_fa_available')
+    def test_add_fa_quant_with_hif4_layer(self, _mock_ensure_available):
+        # Only verify dispatch selection: HiF4 runtime (cann_ops_nn / torch_npu symbols) is outside CPU UT scope.
+        class MockLayer(nn.Module):
+            pass
+
+        layer = MockLayer()
+        cfg = QuantConfig(quant_algo=QuantAlgorithm.HIFP4_DYNAMIC)
+        add_fa_quant(layer, cfg, "test_layer", create_mock_handler(self.weights))
+        self.assertTrue(hasattr(layer, 'fa_quant'))
+        self.assertIsInstance(layer.fa_quant, HIF4QuantFA)
 
 
 class TestGetCfgAndWeights(unittest.TestCase):

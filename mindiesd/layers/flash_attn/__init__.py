@@ -14,6 +14,7 @@ from ...utils.logs.logging import logger
 from .attention_forward import attention_forward
 from ._block_causal import block_causal_attention
 from .quant_flash_attn import quant_attention
+from .hif4_attention import hif4_attention
 from .attention_forward_varlen import attention_forward_varlen
 from .sparse_flash_attn import sparse_attention
 from .vsa_tile_attention import (
@@ -40,6 +41,7 @@ __all__ = [
     "attention_forward",
     "block_causal_attention",
     "quant_attention",
+    "hif4_attention",
     "attention_forward_varlen",
     "sparse_attention",
     "quantized_vsa_tile_attention",

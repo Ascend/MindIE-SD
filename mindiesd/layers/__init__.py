@@ -13,6 +13,7 @@
 from .flash_attn.attention_forward import attention_forward
 from .flash_attn._block_causal import block_causal_attention
 from .flash_attn.quant_flash_attn import quant_attention
+from .flash_attn.hif4_attention import hif4_attention
 from .flash_attn.attention_forward_varlen import attention_forward_varlen
 from .flash_attn.sparse_flash_attn import sparse_attention
 from .flash_attn.sol_attn import sol_attn
@@ -54,6 +55,7 @@ __all__ = [
     "attention_forward",
     "block_causal_attention",
     "quant_attention",
+    "hif4_attention",
     "attention_forward_varlen",
     "dist_group_norm",
     "fast_layernorm",
