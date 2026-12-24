@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # coding=utf-8
-# Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
@@ -271,9 +271,17 @@ def init_share_memory(
         ShareMemoryManager: 单例管理器实例
     """
     global manager
-    if manager is not None:
-        manager.close()
-    manager = ShareMemoryManager(instance_world_size, instance_id, master_addr, base_port)
+    # 先做参数校验：非法参数不得破坏既有管理器（此前 close() 后构造失败会留下僵尸单例）
+    master_addr = _validate_init_args(instance_world_size, instance_id, master_addr, base_port)
+    old = manager
+    manager = None
+    if old is not None:
+        old.close()
+    try:
+        manager = ShareMemoryManager(instance_world_size, instance_id, master_addr, base_port)
+    except Exception:
+        manager = None  # 不留"已关闭但非 None"的僵尸单例
+        raise
     return manager
 
 
@@ -381,7 +389,13 @@ def share_memory(
         src_dtype = param.dtype
         src_shape = tuple(param.shape)
         src_stride = tuple(param.stride())
-        cast_dtype = target_dtype if target_dtype is not None else src_dtype
+        # dtype 转换只作用于浮点/复数张量（与 nn.Module.to 及 _module_matches_dtype 一致）：
+        # 整型参数/buffer（如 BatchNorm 的 num_batches_tracked）必须保持原 dtype，
+        # 否则两条路径（已在 NPU 短路 vs 共享迁移）会产生不同 dtype
+        if target_dtype is not None and (src_dtype.is_floating_point or src_dtype.is_complex):
+            cast_dtype = target_dtype
+        else:
+            cast_dtype = src_dtype
 
         if key in shared_storages:
             first, first_shape, first_dtype, first_stride = shared_storages[key]
