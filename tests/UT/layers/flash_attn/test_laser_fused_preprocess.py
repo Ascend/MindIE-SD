@@ -59,6 +59,21 @@ def test_supported_fp16_inputs_use_native_preprocessing(fused_context):
     fused_context.assert_called_once_with(q, k, v, 256)
 
 
+@pytest.mark.parametrize("offset,eligible", [(18 * 20 * 256, True), (256, False), (128, False)])
+def test_query_view_requires_whole_token_offset(fused_context, offset, eligible):
+    q = metadata((1, 2048, 20, 256))
+    q.storage_offset.return_value = offset
+    k, v = metadata((1, 4131, 20, 256)), metadata((1, 4131, 20, 256))
+    with patch.object(torch.ops.mindiesd, "la_preprocess", _explicit_dtype_schema(), create=True):
+        result = AscendLaserAttention._try_fused_preprocess(q, k, v, False, None)
+    if eligible:
+        assert result is fused_context.return_value
+        fused_context.assert_called_once_with(q, k, v, 256)
+    else:
+        assert result is None
+        fused_context.assert_not_called()
+
+
 @pytest.mark.parametrize("alignment,sequence,eligible", [(512, 129, False), (128, 257, True)])
 def test_overflow_guard_uses_native_alignment(fused_context, monkeypatch, alignment, sequence, eligible):
     # Changing alignment must affect both the flattened-index bound and native call.

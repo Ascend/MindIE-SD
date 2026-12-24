@@ -130,7 +130,10 @@ class AscendLaserAttention(AttentionOperateBase):
             for t in tensors
         ):
             return None
-        if any(not t.is_contiguous() or t.storage_offset() != 0 for t in tensors):
+        # ACL receives the storage base and offset separately. A contiguous BSND
+        # suffix starting at a token boundary preserves the native row alignment.
+        token_elements = heads * width
+        if any(not t.is_contiguous() or t.storage_offset() % token_elements != 0 for t in tensors):
             return None
         if not hasattr(torch.ops.mindiesd, "la_preprocess"):
             return None

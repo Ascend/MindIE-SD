@@ -62,6 +62,31 @@ def test_fused_inputs_are_bitwise_equal_to_legacy(device, batch, heads, q_len, k
         _assert_bit_equal(actual, repeated)
 
 
+@pytest.mark.parametrize(
+    "dtype,heads,width,q_len,kv_len,offsets",
+    [
+        (torch.bfloat16, 20, 256, 2048, 4131, (18, 0, 0)),
+        (torch.float16, 7, 128, 257, 129, (1, 2, 3)),
+    ],
+)
+def test_fused_preprocess_reads_token_aligned_views(device, dtype, heads, width, q_len, kv_len, offsets):
+    if dtype == torch.bfloat16 and not AscendLaserAttention._supports_native_explicit_dtypes():
+        pytest.skip("Installed native la_preprocess does not support explicit BF16 output dtypes")
+
+    def token_view(length, offset):
+        base = torch.randn((1, offset + length, heads, width), device=device, dtype=dtype)
+        view = base[:, offset:]
+        assert view.is_contiguous() and view.storage_offset() == offset * heads * width
+        return view
+
+    inputs = [token_view(length, offset) for length, offset in zip((q_len, kv_len, kv_len), offsets)]
+    reference = AscendLaserAttention.la_preprocess_input(*(t.clone().transpose(1, 2) for t in inputs))
+    actual = AscendLaserAttention._try_fused_preprocess(*inputs, False, None)
+    assert actual is not None
+    for expected, got in zip(reference, actual):
+        _assert_bit_equal(got, expected)
+
+
 def test_bf16_npu_inputs_keep_original_qk_precision(device):
     inputs = [torch.full((1, 256, 2, 128), 131072.0, dtype=torch.bfloat16, device=device) for _ in range(3)]
     inputs[1].neg_()
