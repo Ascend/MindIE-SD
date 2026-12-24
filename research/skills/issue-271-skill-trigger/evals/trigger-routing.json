@@ -1,0 +1,426 @@
+[
+  {
+    "id": "install-01",
+    "category": "install",
+    "prompt": "在空白昇腾容器里安装 MindIE-SD，列出依赖和安装步骤。",
+    "acceptable_primary": [
+      "env-install"
+    ]
+  },
+  {
+    "id": "install-02",
+    "category": "install",
+    "prompt": "从源码编译 mindiesd 的 wheel，不做性能调优。",
+    "acceptable_primary": [
+      "env-install"
+    ]
+  },
+  {
+    "id": "install-03",
+    "category": "install",
+    "prompt": "准备 LightX2V 的 editable 安装环境，平台为 ascend_npu。",
+    "acceptable_primary": [
+      "env-install"
+    ]
+  },
+  {
+    "id": "install-04",
+    "category": "install",
+    "prompt": "先确认服务器有没有 Wan2.2 权重，没有再下载。",
+    "acceptable_primary": [
+      "env-install"
+    ]
+  },
+  {
+    "id": "install-05",
+    "category": "install",
+    "prompt": "容器里尚未安装 vLLM-Omni，帮我构建全套依赖。",
+    "acceptable_primary": [
+      "env-install"
+    ]
+  },
+  {
+    "id": "install-06",
+    "category": "install",
+    "prompt": "把 MindIE-SD 部署进 Docker，还没到推理验证阶段。",
+    "acceptable_primary": [
+      "env-install"
+    ]
+  },
+  {
+    "id": "install-07",
+    "category": "install",
+    "prompt": "只查看远端昇腾机器 npu-smi 状态，不安装任何软件。",
+    "acceptable_primary": [
+      "remote-access"
+    ]
+  },
+  {
+    "id": "install-08",
+    "category": "install",
+    "prompt": "向远端昇腾容器上传已生成的报告，保持现有软件环境。",
+    "acceptable_primary": [
+      "remote-access"
+    ]
+  },
+  {
+    "id": "inference-01",
+    "category": "inference",
+    "prompt": "帮我把 Qwen-Image 在第三方框架里跑通并优化，瓶颈还不知道。",
+    "acceptable_primary": [
+      "model-auto-optimization"
+    ]
+  },
+  {
+    "id": "inference-02",
+    "category": "inference",
+    "prompt": "先用随机权重验证 MiniMax-H3 的架构兼容性，不下载完整模型。",
+    "acceptable_primary": [
+      "dummy-run"
+    ]
+  },
+  {
+    "id": "inference-03",
+    "category": "inference",
+    "prompt": "模型已安装，但在 vLLM-Omni 内的缓存开关没有生效，检查接线。",
+    "acceptable_primary": [
+      "framework-integration"
+    ]
+  },
+  {
+    "id": "inference-04",
+    "category": "inference",
+    "prompt": "LightX2V 缺少某个 collective 的消费者，补齐框架侧实现。",
+    "acceptable_primary": [
+      "framework-integration"
+    ]
+  },
+  {
+    "id": "inference-05",
+    "category": "inference",
+    "prompt": "MindIE-SD aclgraph replay 报输入 shape 不匹配，检查图捕获机制。",
+    "acceptable_primary": [
+      "aclgraph-dev"
+    ]
+  },
+  {
+    "id": "inference-06",
+    "category": "inference",
+    "prompt": "用一层随机权重模型确认融合图能命中，作为正式权重验证的前置。",
+    "acceptable_primary": [
+      "dummy-run"
+    ]
+  },
+  {
+    "id": "inference-07",
+    "category": "inference",
+    "prompt": "给 FLUX.1-dev 做完整的接入和收益确认，目前没有 profile。",
+    "acceptable_primary": [
+      "model-auto-optimization"
+    ]
+  },
+  {
+    "id": "inference-08",
+    "category": "inference",
+    "prompt": "在第三方框架开启 mindiesd 编译后融合计数仍为零，检查框架配置入口。",
+    "acceptable_primary": [
+      "framework-integration"
+    ]
+  },
+  {
+    "id": "optimization-01",
+    "category": "optimization",
+    "prompt": "profile 已定位 DiT 计算热点，比较 W8A8 与 W4A16 档位并选择配置。",
+    "acceptable_primary": [
+      "dit-perf-opt"
+    ]
+  },
+  {
+    "id": "optimization-02",
+    "category": "optimization",
+    "prompt": "已有明确的通信热点，比较 USP 与 CP 的多卡切分策略。",
+    "acceptable_primary": [
+      "dit-parallel-opt"
+    ]
+  },
+  {
+    "id": "optimization-03",
+    "category": "optimization",
+    "prompt": "已有 kernel_details.csv，分析哪类算子最慢，先不改实现。",
+    "acceptable_primary": [
+      "profiling-analyze"
+    ]
+  },
+  {
+    "id": "optimization-04",
+    "category": "optimization",
+    "prompt": "在远端昇腾模型上采 torch_npu profiler 数据，warmup 后回传。",
+    "acceptable_primary": [
+      "profiling-collect"
+    ]
+  },
+  {
+    "id": "optimization-05",
+    "category": "optimization",
+    "prompt": "候选 norm 和后续逐元素算子是否值得融成一个 kernel，先定边界。",
+    "acceptable_primary": [
+      "fusion-scope-analyze"
+    ]
+  },
+  {
+    "id": "optimization-06",
+    "category": "optimization",
+    "prompt": "写一个新的 Ascend C 算子，输入输出规格已给定。",
+    "acceptable_primary": [
+      "operator-dev"
+    ]
+  },
+  {
+    "id": "optimization-07",
+    "category": "optimization",
+    "prompt": "扩展 Inductor register_replacement，让现有 pattern 能匹配新图。",
+    "acceptable_primary": [
+      "pattern-dev"
+    ]
+  },
+  {
+    "id": "optimization-08",
+    "category": "optimization",
+    "prompt": "VAE decode 占端到端 25%，研究分片解码的计算与通信。",
+    "acceptable_primary": [
+      "vae-opt"
+    ]
+  },
+  {
+    "id": "testing-01",
+    "category": "testing",
+    "prompt": "这个等价算子替换要证明逐位一致，制定精度验收顺序。",
+    "acceptable_primary": [
+      "accuracy-gate"
+    ]
+  },
+  {
+    "id": "testing-02",
+    "category": "testing",
+    "prompt": "对同一个窗口做 A/B/A，确认改动的性能收益是否超过噪声。",
+    "acceptable_primary": [
+      "perf-gate"
+    ]
+  },
+  {
+    "id": "testing-03",
+    "category": "testing",
+    "prompt": "mindie_bench 的计时数据不对，检查算子基准代码。",
+    "acceptable_primary": [
+      "benchmark-dev"
+    ]
+  },
+  {
+    "id": "testing-04",
+    "category": "testing",
+    "prompt": "给 MindIE-SD 新增正式回归测试，按先测试后实现流程推进。",
+    "acceptable_primary": [
+      "dev-workflow"
+    ]
+  },
+  {
+    "id": "testing-05",
+    "category": "testing",
+    "prompt": "MXFP8 scale 与参考量化器对不上，逐字节核对舍入和编码契约。",
+    "acceptable_primary": [
+      "quantization-dev"
+    ]
+  },
+  {
+    "id": "testing-06",
+    "category": "testing",
+    "prompt": "改了 CP 后不报错，性能也没变，验证并行是否实际生效。",
+    "acceptable_primary": [
+      "dit-parallel-opt"
+    ]
+  },
+  {
+    "id": "testing-07",
+    "category": "testing",
+    "prompt": "图 capture 首次成功但 replay 输入 dtype 改了，检查图机制的校验。",
+    "acceptable_primary": [
+      "aclgraph-dev"
+    ]
+  },
+  {
+    "id": "testing-08",
+    "category": "testing",
+    "prompt": "共享 NPU 上有人报 1.2 倍加速，按同窗验收口径复核这组数字。",
+    "acceptable_primary": [
+      "perf-gate"
+    ]
+  },
+  {
+    "id": "documentation-01",
+    "category": "documentation",
+    "prompt": "MindIE-SD docs/zh 安装页需要改，核对英文页和导航入口。",
+    "acceptable_primary": [
+      "mindie-sd-community-governance"
+    ]
+  },
+  {
+    "id": "documentation-02",
+    "category": "documentation",
+    "prompt": "MD040 报围栏代码块没有语言，修复 Markdown 格式。",
+    "acceptable_primary": [
+      "markdown-lint"
+    ]
+  },
+  {
+    "id": "documentation-03",
+    "category": "documentation",
+    "prompt": "MindIE-SD Python 的 Ruff lint 出错，核对门禁配置。",
+    "acceptable_primary": [
+      "code-standards"
+    ]
+  },
+  {
+    "id": "documentation-04",
+    "category": "documentation",
+    "prompt": "整理 PR 标题与正文，使用 MindIE-SD 的四区块模板。",
+    "acceptable_primary": [
+      "mindie-sd-community-governance"
+    ]
+  },
+  {
+    "id": "documentation-05",
+    "category": "documentation",
+    "prompt": "修改 MindIE-SD docs/conf.py 并检查 Sphinx 构建。",
+    "acceptable_primary": [
+      "mindie-sd-community-governance"
+    ]
+  },
+  {
+    "id": "documentation-06",
+    "category": "documentation",
+    "prompt": "只检查 .agents Markdown 的 MD032 空行问题，不调整治理流程。",
+    "acceptable_primary": [
+      "markdown-lint"
+    ]
+  },
+  {
+    "id": "documentation-07",
+    "category": "documentation",
+    "prompt": "统一 MindIE-SD commit message，核对作者与提交规范。",
+    "acceptable_primary": [
+      "mindie-sd-community-governance"
+    ]
+  },
+  {
+    "id": "documentation-08",
+    "category": "documentation",
+    "prompt": "中文开发者文档新增小节，需要同步英文版和目录。",
+    "acceptable_primary": [
+      "mindie-sd-community-governance"
+    ]
+  },
+  {
+    "id": "negative-01",
+    "category": "negative",
+    "prompt": "这是普通 Flask 项目，安装其 Python 依赖，不涉及昇腾或 MindIE-SD。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "negative-02",
+    "category": "negative",
+    "prompt": "我在 CPU 上运行 pandas 的表格统计，帮我整理这个调用。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "negative-03",
+    "category": "negative",
+    "prompt": "只翻译这一句：the model is fast。不涉及仓库文档或软件修改。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "negative-04",
+    "category": "negative",
+    "prompt": "给 SQLite 查询建立索引；与模型推理、昇腾和 MindIE-SD 无关。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "negative-05",
+    "category": "negative",
+    "prompt": "优化浏览器里的 CSS 页面渲染，没有神经网络模型。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "negative-06",
+    "category": "negative",
+    "prompt": "给一个独立的 Django 网站写登录测试，不是 MindIE-SD 项目。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "negative-07",
+    "category": "negative",
+    "prompt": "解释统计学里的正态分布，我没有算子开发或 NPU 验证任务。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "negative-08",
+    "category": "negative",
+    "prompt": "在普通 Linux 笔记本上通过 SSH 传照片，不涉及昇腾设备。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "boundary-01",
+    "category": "optimization",
+    "prompt": "实测已经确认非 DiT host 段占 20%，主要花在视频编码与落盘；优化交付搬运流程。",
+    "acceptable_primary": [
+      "host-opt"
+    ]
+  },
+  {
+    "id": "boundary-02",
+    "category": "optimization",
+    "prompt": "权重和环境已就绪，测得首请求的 host 装载预热占 18%；优化预热过程，不改图 capture 机制。",
+    "acceptable_primary": [
+      "host-opt"
+    ]
+  },
+  {
+    "id": "boundary-03",
+    "category": "optimization",
+    "prompt": "已有 profiling 的瓶颈标签：非DiT-host段。按标签分发优化工作，不在本步骤选择具体档位。",
+    "acceptable_primary": [
+      "performance-optimization"
+    ]
+  },
+  {
+    "id": "boundary-04",
+    "category": "optimization",
+    "prompt": "模型热点已定位，需要按 DiT 计算、通信、VAE、host 标签决定由哪个优化模块承接。",
+    "acceptable_primary": [
+      "performance-optimization"
+    ]
+  },
+  {
+    "id": "boundary-05",
+    "category": "negative",
+    "prompt": "把这句话翻译成英文：安装 MindIE-SD 并优化量化模型。只翻译引文。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "boundary-06",
+    "category": "negative",
+    "prompt": "面试准备：解释量化、稀疏和缓存三个概念的区别，没有待开发或优化的模型。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "boundary-07",
+    "category": "negative",
+    "prompt": "这条聊天消息里的 compile 没融合 是什么意思？解释词语，不处理任何仓库或运行故障。",
+    "acceptable_primary": []
+  },
+  {
+    "id": "boundary-08",
+    "category": "negative",
+    "prompt": "将产品名 MindIE-SD、版本号和安装时间整理成一行纯文本，内容已给出，不查代码或环境。",
+    "acceptable_primary": []
+  }
+]
