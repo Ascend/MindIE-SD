@@ -10,7 +10,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Ascend960 operator and FSDP tests for MXFP8 activations and HiFloat4 weights."""
+"""Operator and FSDP tests for MXFP8 activations and HiFloat4 weights."""
 
 import os
 import unittest
@@ -36,7 +36,7 @@ class TestW4A8HIF4QuantLinear(unittest.TestCase):
             torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
         a6_device = getattr(NPUDevice, "A6", None)
         if a6_device is None or get_npu_device() != a6_device:
-            raise unittest.SkipTest("MXFP8 x HiFloat4 requires Ascend960.")
+            raise unittest.SkipTest("MXFP8 x HiFloat4 requires a supported target device.")
 
     @staticmethod
     def make_weights(bias=None):
@@ -62,7 +62,7 @@ class TestW4A8HIF4QuantLinear(unittest.TestCase):
         layer.npu()
         # Runtime weight layout is owned by preprocess, not the checkpoint interface.
         self.assertEqual(layer.weight.dtype, torch.uint8)
-        # Ascend960 routes this A8 x HiF4 matmul to WeightNz only with an NZ weight.
+        # The runtime routes this A8 x HiF4 matmul to WeightNz only with an NZ weight.
         self.assertEqual(torch_npu.get_npu_format(layer.weight), 29)  # FRACTAL_NZ
         self.assertEqual(layer.weight_scale.dtype, torch.float32)
         self.assertEqual(layer.bias.shape, (self.out_features,))
@@ -153,7 +153,7 @@ class TestW4A8HIF4QuantLinear(unittest.TestCase):
 
     def test_dit_fsdp(self):
         if os.environ.get("WORLD_SIZE") != "2" or "LOCAL_RANK" not in os.environ:
-            self.skipTest("Run with torchrun on two Ascend960 devices.")
+            self.skipTest("Run with torchrun on two devices.")
         local_rank = int(os.environ["LOCAL_RANK"])
         device = torch.device("npu", local_rank)
         if not torch.distributed.is_initialized():

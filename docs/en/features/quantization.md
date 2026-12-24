@@ -305,7 +305,7 @@ HIF4 FA (`HIFP4_DYNAMIC`, triggered when the descriptor's `blocks.N.self_attn.qu
 
 #### Notes
 
-- Hardware requirement: The `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, `MXFP4_DYNAMIC` and `MXFP4_FOUROVERSIX_DYNAMIC` FA quantization algorithms are supported only on Ascend 950PR/950DT products; the Q/K path in `MXFP4_FOUROVERSIX_DYNAMIC` uses the `quant_four_over_six_a5` operator on these devices. `HIFP4_DYNAMIC` (QFA `quant_mode=10`) requires the new architecture (Ascend 950/960, `DAV_9201`).
+- Hardware requirement: The `FP8_DYNAMIC`, `MXFP8_DYNAMIC`, `MXFP4_DYNAMIC` and `MXFP4_FOUROVERSIX_DYNAMIC` FA quantization algorithms are supported only on Ascend 950PR/950DT products; the Q/K path in `MXFP4_FOUROVERSIX_DYNAMIC` uses the `quant_four_over_six_a5` operator on these devices. `HIFP4_DYNAMIC` (QFA `quant_mode=10`) requires the new architecture.
 - Q/K/V input layout supports both `BNSD` and `BSND`.
 - K/V may have fewer heads than Q (GQA, Grouped Query Attention). `FP8RotateQuantFA` passes `num_key_value_heads` from the K head count.
 - Rotation matrices (`q_rot`, `k_rot`) are optional. When used, they must be pre-exported with the msModelSlim model compression tool; see the msModelSlim documentation. If the two tensors are absent, `FP8RotateQuantFA` skips rotation.

@@ -303,7 +303,7 @@ HIF4 FA（`HIFP4_DYNAMIC`，描述文件 `blocks.N.self_attn.quant_type` 为 `HI
 
 #### 注意事项
 
-- 硬件要求：`FP8_DYNAMIC`、`MXFP8_DYNAMIC`、`MXFP4_DYNAMIC` 和 `MXFP4_FOUROVERSIX_DYNAMIC` 四种 FA 量化算法仅支持 Ascend 950PR/950DT 系列产品，`MXFP4_FOUROVERSIX_DYNAMIC` 的 Q/K 量化依赖该系列的 `quant_four_over_six_a5` 算子。`HIFP4_DYNAMIC`（QFA `quant_mode=10`）需要新架构（Ascend 950/960，`DAV_9201`）。
+- 硬件要求：`FP8_DYNAMIC`、`MXFP8_DYNAMIC`、`MXFP4_DYNAMIC` 和 `MXFP4_FOUROVERSIX_DYNAMIC` 四种 FA 量化算法仅支持 Ascend 950PR/950DT 系列产品，`MXFP4_FOUROVERSIX_DYNAMIC` 的 Q/K 量化依赖该系列的 `quant_four_over_six_a5` 算子。`HIFP4_DYNAMIC`（QFA `quant_mode=10`）需要新架构。
 - Q/K/V 输入布局支持 `BNSD` 和 `BSND`。
 - K/V 头数可以少于 Q（GQA，Grouped Query Attention，分组查询注意力）。`FP8RotateQuantFA` 按 K 的头数向 FIA 传入 `num_key_value_heads`。
 - 旋转矩阵（`q_rot`、`k_rot`）可选。若使用，需通过大模型压缩工具 msModelSlim 预先导出，详情请参见 msModelSlim 工具说明；权重中没有这两项时，`FP8RotateQuantFA` 跳过旋转。
