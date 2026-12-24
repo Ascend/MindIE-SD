@@ -74,28 +74,48 @@ if _HAS_TRITON:  # pragma: no cover - Device kernel and launch path require an A
         program_id = tl.program_id(axis=0).to(tl.int64)
         num_programs = tl.num_programs(axis=0).to(tl.int64)
         lanes = tl.arange(0, block_size)
+        lanes_i64 = lanes.to(tl.int64)
+        tap_offset = (lanes + 1) % 2
+        tap_offset_i64 = tap_offset.to(tl.int64)
+        coeff_0 = tl.load(filter_ptr + tap_offset).to(tl.float32)
+        coeff_1 = tl.load(filter_ptr + 2 + tap_offset).to(tl.float32)
+        coeff_2 = tl.load(filter_ptr + 4 + tap_offset).to(tl.float32)
+        coeff_3 = tl.load(filter_ptr + 6 + tap_offset).to(tl.float32)
+        coeff_4 = tl.load(filter_ptr + 8 + tap_offset).to(tl.float32)
+        coeff_5 = tl.load(filter_ptr + 10 + tap_offset).to(tl.float32)
         for block_id in range(program_id, n_blocks, num_programs):
             row = block_id // time_blocks
             time_block = block_id - row * time_blocks
             output_base = time_block * block_size
-            output_mask = lanes.to(tl.int64) < output_length - output_base
-            output_index = time_block.to(tl.int32) * block_size + lanes
-            tap_offset = (lanes + 1) % 2
+            output_mask = lanes_i64 < output_length - output_base
+            output_index = output_base + lanes_i64
+            row_input_base = row * input_length
             accumulator = tl.zeros((block_size,), dtype=tl.float32)
             for phase_tap in tl.static_range(phase_taps):
-                tap = 2 * phase_tap + tap_offset
+                tap = 2 * phase_tap + tap_offset_i64
                 source_position = output_index + tap - left_offset
                 source_index = source_position // 2
                 source_index = tl.maximum(0, tl.minimum(source_index, input_length - 1))
-                input_offset = row * input_length + source_index.to(tl.int64)
+                input_offset = row_input_base + source_index
                 values = tl.load(
                     x_ptr + input_offset,
                     mask=output_mask,
                     other=0.0,
                 ).to(tl.float32)
-                coefficient = tl.load(filter_ptr + tap).to(tl.float32)
+                if phase_tap == 0:
+                    coefficient = coeff_0
+                elif phase_tap == 1:
+                    coefficient = coeff_1
+                elif phase_tap == 2:
+                    coefficient = coeff_2
+                elif phase_tap == 3:
+                    coefficient = coeff_3
+                elif phase_tap == 4:
+                    coefficient = coeff_4
+                else:
+                    coefficient = coeff_5
                 accumulator += values * coefficient
-            output_offset = row * output_length + output_base + lanes.to(tl.int64)
+            output_offset = row * output_length + output_base + lanes_i64
             tl.store(output_ptr + output_offset, accumulator, mask=output_mask)
 
     def _launch_fir_resample1d(x: torch.Tensor, fir_filter: torch.Tensor) -> torch.Tensor:

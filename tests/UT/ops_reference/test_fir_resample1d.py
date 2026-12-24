@@ -48,7 +48,7 @@ def test_public_exports_are_stable():
     assert "is_fir_resample1d_supported" in mindiesd.__all__
 
 
-@pytest.mark.parametrize("shape", [(1, 1, 1), (1, 3, 7), (2, 2, 31)])
+@pytest.mark.parametrize("shape", [(1, 1, 1), (1, 3, 7), (2, 2, 31), (1, 2, 129), (2, 3, 257)])
 def test_fir_resample1d_matches_independent_reference(shape):
     generator = torch.Generator().manual_seed(2027)
     x = torch.randn(shape, generator=generator, dtype=torch.float32)
@@ -262,3 +262,165 @@ def test_private_fir_npu_op_rejects_invalid_filter_metadata():
 def test_private_fir_npu_op_rejects_cpu():
     with pytest.raises(RuntimeError, match="requires Ascend NPU"):
         _fir_resample1d_npu(torch.ones(1, 1, 1), torch.ones(12))
+
+
+def _install_fir_kernel_cpu(monkeypatch):
+    fir_module = importlib.import_module("mindiesd.layers.fir_resample1d")
+    if not hasattr(fir_module, "fir_resample1d_kernel"):
+        pytest.fail("fir_resample1d_kernel is missing from mindiesd.layers.fir_resample1d")
+
+    from UT.kernel_unit.triton_cpu import install
+
+    language = install(monkeypatch, fir_module)
+    monkeypatch.setattr(
+        language,
+        "arange",
+        lambda start, end: torch.arange(start, end, dtype=torch.int32),
+    )
+    monkeypatch.setattr(
+        language,
+        "num_programs",
+        lambda axis=0: torch.tensor(language.grid[axis], dtype=torch.int32),
+    )
+    return fir_module, language
+
+
+@pytest.mark.parametrize("shape", [(1, 2, 129), (2, 3, 257)])
+def test_fir_resample1d_kernel_hoists_filter_loads_across_output_blocks(monkeypatch, shape):
+    generator = torch.Generator().manual_seed(2028)
+    x = torch.randn(shape, generator=generator, dtype=torch.float32).contiguous()
+    fir_filter = torch.linspace(-0.35, 0.45, 12, dtype=torch.float32)
+    expected = _independent_reference(x, fir_filter)
+
+    fir_module, language = _install_fir_kernel_cpu(monkeypatch)
+    original_load = language.load
+    filter_vector_loads = 0
+
+    def counting_load(pointer, mask=None, other=0, boundary_check=(), **kwargs):
+        nonlocal filter_vector_loads
+        if getattr(pointer, "tensor", None) is fir_filter and torch.as_tensor(pointer.offset).ndim >= 1:
+            filter_vector_loads += 1
+        return original_load(pointer, mask=mask, other=other, boundary_check=boundary_check, **kwargs)
+
+    monkeypatch.setattr(language, "load", counting_load)
+
+    batch, channels, input_length = x.shape
+    output_length = 2 * input_length
+    block_size = 64
+    grid_size = 2
+    time_blocks = (output_length + block_size - 1) // block_size
+    n_blocks = batch * channels * time_blocks
+    assert n_blocks > grid_size
+
+    out = torch.full((batch, channels, output_length), torch.nan, dtype=torch.float32)
+    fir_module.fir_resample1d_kernel[(grid_size,)](
+        x,
+        fir_filter,
+        out,
+        input_length,
+        output_length,
+        time_blocks,
+        n_blocks,
+        phase_taps=fir_module._PHASE_TAPS,
+        left_offset=fir_module._LEFT_OFFSET,
+        block_size=block_size,
+    )
+    assert filter_vector_loads == grid_size * fir_module._PHASE_TAPS
+    torch.testing.assert_close(out, expected, rtol=1e-6, atol=1e-6)
+
+
+def test_fir_resample1d_kernel_tail_block_uses_int64_indices_near_max_length(monkeypatch):
+    fir_module, language = _install_fir_kernel_cpu(monkeypatch)
+
+    output_length = fir_module._MAX_OUTPUT_LENGTH
+    input_length = output_length // 2
+    block_size = fir_module._BLOCK_SIZE
+    time_blocks = (output_length + block_size - 1) // block_size
+    last_block = time_blocks - 1
+    output_base = last_block * block_size
+    valid_lanes = output_length - output_base
+    assert 0 < valid_lanes < block_size
+
+    fir_filter = torch.linspace(-0.35, 0.45, fir_module._FILTER_TAPS, dtype=torch.float32)
+    src_start = (output_base - fir_module._LEFT_OFFSET) // 2
+    x_tail = torch.linspace(-1.0, 1.0, input_length - src_start, dtype=torch.float32)
+    out_tail = torch.full((block_size,), torch.nan, dtype=torch.float32)
+
+    original_load = language.load
+    original_minimum = language.minimum
+    recorded_source_indices = []
+    recorded_x_offsets = []
+    recorded_store = []
+
+    def tracking_minimum(left, right, **kwargs):
+        left_tensor = torch.as_tensor(left)
+        recorded_source_indices.append(left_tensor.clone())
+        return original_minimum(left, right, **kwargs)
+
+    def tail_load(pointer, mask=None, other=0, boundary_check=(), **kwargs):
+        if getattr(pointer, "tensor", None) is x_tail:
+            offset = torch.as_tensor(pointer.offset)
+            recorded_x_offsets.append(offset.clone())
+            mask_tensor = torch.broadcast_to(mask, offset.shape)
+            result = torch.full(offset.shape, other, dtype=x_tail.dtype)
+            rel_idx = offset[mask_tensor] - src_start
+            assert torch.all((rel_idx >= 0) & (rel_idx < x_tail.numel()))
+            result[mask_tensor] = x_tail[rel_idx]
+            return result
+        return original_load(pointer, mask=mask, other=other, boundary_check=boundary_check, **kwargs)
+
+    def tail_store(pointer, value, mask=None, boundary_check=()):
+        offset = torch.as_tensor(pointer.offset)
+        mask_tensor = torch.broadcast_to(mask, offset.shape)
+        recorded_store.append((offset.clone(), mask_tensor.clone()))
+        rel_idx = offset[mask_tensor] - output_base
+        assert torch.all((rel_idx >= 0) & (rel_idx < valid_lanes))
+        out_tail[rel_idx] = value.to(out_tail.dtype)[mask_tensor]
+
+    monkeypatch.setattr(language, "program_id", lambda axis=0: torch.tensor(last_block, dtype=torch.int32))
+    monkeypatch.setattr(language, "minimum", tracking_minimum)
+    monkeypatch.setattr(language, "load", tail_load)
+    monkeypatch.setattr(language, "store", tail_store)
+
+    fir_module.fir_resample1d_kernel[(1,)](
+        x_tail,
+        fir_filter,
+        out_tail,
+        input_length,
+        output_length,
+        time_blocks,
+        time_blocks,
+        phase_taps=fir_module._PHASE_TAPS,
+        left_offset=fir_module._LEFT_OFFSET,
+        block_size=block_size,
+    )
+
+    assert len(recorded_source_indices) == fir_module._PHASE_TAPS
+    assert len(recorded_x_offsets) == fir_module._PHASE_TAPS
+    assert len(recorded_store) == 1
+
+    lanes_i64 = torch.arange(block_size, dtype=torch.int64)
+    expected_output_index = output_base + lanes_i64
+    tap_offset_i64 = (lanes_i64 + 1) % 2
+    expected_tail = torch.zeros(valid_lanes, dtype=torch.float32)
+    crossed_int32_max = False
+    for phase_tap, (src_idx, x_offset) in enumerate(zip(recorded_source_indices, recorded_x_offsets)):
+        expected_tap = 2 * phase_tap + tap_offset_i64
+        expected_sum = expected_output_index + expected_tap
+        if int(expected_sum.max()) > (1 << 31) - 1:
+            crossed_int32_max = True
+        expected_src_idx = (expected_sum - fir_module._LEFT_OFFSET) // 2
+        expected_clamped = expected_src_idx.clamp(0, input_length - 1)
+        assert src_idx.dtype == torch.int64
+        assert torch.equal(src_idx, expected_src_idx)
+        assert x_offset.dtype == torch.int64
+        assert torch.equal(x_offset, expected_clamped)
+        expected_tail += x_tail[expected_clamped[:valid_lanes] - src_start] * fir_filter[expected_tap[:valid_lanes]]
+
+    assert crossed_int32_max
+    store_offset, store_mask = recorded_store[0]
+    assert store_offset.dtype == torch.int64
+    assert torch.equal(store_offset, expected_output_index)
+    assert torch.equal(store_mask, lanes_i64 < valid_lanes)
+    torch.testing.assert_close(out_tail[:valid_lanes], expected_tail, rtol=1e-6, atol=1e-6)
+    assert torch.isnan(out_tail[valid_lanes:]).all()
