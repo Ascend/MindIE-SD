@@ -1,226 +1,147 @@
-#!/usr/bin/env python
-# coding=utf-8
-# Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
+# pylint: disable=redefined-outer-name
+
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
-# You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
 #          http://license.coscl.org.cn/MulanPSL2
-# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-# See the Mulan PSL v2 for more details.
 
-import unittest
-import sys
-import os
-import zmq
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 import torch
-from torch import nn
-from unittest.mock import MagicMock, call
-import logging
+import zmq
 
-from device import DEVICE_ID
-import mindiesd.share_memory as msm
-
-from mindiesd.share_memory import (
-    ShareMemoryManager,
-    init_share_memory,
-    get_share_memory_manager,
-    share_memory,
-    _check_device_and_dtype,
-    manager as global_manager,
-)
-
-# broadcast_handle now exchanges raw bytes via safe_dumps/safe_loads instead of
-# ZMQ's send_pyobj/recv_pyobj, so the socket mocks must return serialized bytes.
-from mindiesd.utils.safe_pickle import safe_dumps
-
-mock_zmq_ctx = MagicMock(spec=zmq.Context)
-msm.ZMQ_CONTEXT = mock_zmq_ctx
-
-_PREVIOUS_LOGGING_DISABLE_LEVEL = logging.root.manager.disable
-logging.disable(logging.CRITICAL)
-os.environ["ZMQ_DISABLE_IPV6"] = "1"
-os.environ["ASCEND_SIMULATOR"] = "1"
+import mindiesd.share_memory as sm
+from mindiesd.utils.exception import ParametersInvalid
+from mindiesd.utils.safe_pickle import safe_dumps, safe_loads
 
 
-def tearDownModule():
-    logging.disable(_PREVIOUS_LOGGING_DISABLE_LEVEL)
+@pytest.fixture(autouse=True)
+def transport(monkeypatch):
+    context = MagicMock()
+    monkeypatch.setattr(sm, 'ZMQ_CONTEXT', context)
+    monkeypatch.setattr(sm, 'manager', None)
+    return context
 
 
-@unittest.skipIf(
-    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
-)
-class TestShareMemoryManager(unittest.TestCase):
-    def setUp(self):
-        global global_manager
-        self.original_manager = global_manager
-        global_manager = None
-
-        self.mock_socket = MagicMock()
-        self.mock_socket.setsockopt.return_value = None
-        # recv() now returns SafeUnpickler-serialized bytes (the NPU share handle).
-        self.mock_socket.recv.return_value = safe_dumps(123456)
-        mock_zmq_ctx.socket.return_value = self.mock_socket
-
-        self.mock_socket.reset_mock()
-        # reset_mock clears return_value too, so re-arm it after reset.
-        self.mock_socket.recv.return_value = safe_dumps(123456)
-
-        self.device_id = 0
-        self.world_size = 3
-        self.default_master_addr = "127.0.0.1"
-        self.default_base_port = 5555
-
-    def tearDown(self):
-        global global_manager
-        global_manager = self.original_manager
-
-    def test_manager_init_rank0(self):
-        manager = ShareMemoryManager(
-            instance_world_size=self.world_size,
-            instance_id=0,
-        )
-        self.assertEqual(manager.instance_world_size, self.world_size)
-        self.assertEqual(manager.instance_id, 0)
-        self.assertEqual(manager.master_addr, self.default_master_addr)
-        self.assertEqual(manager.base_port, self.default_base_port)
-        self.assertTrue(manager.is_master)
-
-    def test_manager_init_rank1(self):
-        manager = ShareMemoryManager(
-            instance_world_size=self.world_size, instance_id=1, master_addr="192.168.1.100", base_port=6666
-        )
-        self.assertEqual(manager.instance_id, 1)
-        self.assertFalse(manager.is_master)
-        self.assertEqual(manager.master_addr, "192.168.1.100")
-        self.assertEqual(manager.base_port, 6666)
-
-    def test_broadcast_handle_master(self):
-        manager = ShareMemoryManager(instance_world_size=2, instance_id=0)
-
-        ret_handle = manager.broadcast_handle(99999)
-
-        self.assertEqual(ret_handle, 99999)
-        # Master must serialize the handle through safe_dumps before sending.
-        self.mock_socket.send.assert_called_with(safe_dumps(99999))
-
-    def test_broadcast_handle_slave(self):
-        manager = ShareMemoryManager(instance_world_size=2, instance_id=1)
-
-        ret_handle = manager.broadcast_handle(None)
-
-        self.assertEqual(ret_handle, 123456)
-        self.mock_socket.setsockopt.assert_has_calls([call(zmq.SUBSCRIBE, b""), call(zmq.RCVTIMEO, 5000)])
+@pytest.mark.parametrize('rank', [0, 1])
+def test_manager_broadcast_roundtrip(transport, rank):
+    manager = sm.init_share_memory(2, rank, '127.0.0.1', 8110)
+    assert sm.get_share_memory_manager() is manager
+    assert manager.is_master == (rank == 0)
+    socket = transport.socket.return_value
+    if rank == 0:
+        socket.recv.side_effect = [b'READY:1:1', b'RECV_OK:1:1']  # 握手 → 确认回执（带 seq/实例 id）
+        result = manager.broadcast_handle((23, 42))
+        assert result == (23, 42)
+        payloads = [c.args[0] for c in socket.send.call_args_list if c.args and isinstance(c.args[0], bytes)]
+        assert any(p not in (b'ACK',) and safe_loads(p) == (1, (23, 42)) for p in payloads)
+    else:
+        socket.recv.side_effect = [b'ACK', safe_dumps((1, (23, 42))), b'ACK']  # (seq, handle) 帧格式
+        result = manager.broadcast_handle(None)
+        assert result == (23, 42)
+        sent = [c.args[0] for c in socket.send.call_args_list if c.args]
+        assert b'READY:1:1' in sent and b'RECV_OK:1:1' in sent
+    old_close_count = socket.close.call_count
+    sm.init_share_memory(2, rank)
+    assert socket.close.call_count > old_close_count
+    sm.ShareMemoryManager.cleanup()
+    assert sm.manager is None
+    assert sm.ZMQ_CONTEXT is None
+    transport.term.assert_called_once()
 
 
-@unittest.skipIf(
-    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
-)
-class TestGetShareMemoryManager(unittest.TestCase):
-    def setUp(self):
-        global global_manager
-        self.original_manager = global_manager
-        global_manager = None
-        msm.manager = None
-
-    def tearDown(self):
-        global global_manager
-        global_manager = self.original_manager
-
-    def test_singleton_pattern(self):
-        manager1 = init_share_memory(instance_world_size=4, instance_id=0, master_addr="192.168.1.100", base_port=6666)
-        self.assertIsInstance(manager1, ShareMemoryManager)
-
-        manager2 = get_share_memory_manager()
-        self.assertIs(manager1, manager2)
-
-    def test_init_without_required_params(self):
-        with self.assertRaises(msm.ParametersInvalid) as ctx:
-            get_share_memory_manager()
-        self.assertIn("ShareMemoryManager has not been initialized", str(ctx.exception))
-
-    def test_dynamic_config_addr_port(self):
-        manager = init_share_memory(instance_world_size=2, instance_id=0, master_addr="10.0.0.5", base_port=7777)
-        self.assertEqual(manager.master_addr, "10.0.0.5")
-        self.assertEqual(manager.base_port, 7777)
+@pytest.mark.parametrize('rank', [0, 1])
+def test_transport_timeout_is_explicit(transport, rank):
+    manager = sm.ShareMemoryManager(2, rank)
+    transport.socket.return_value.recv.side_effect = [b'ACK', zmq.Again()] if rank else zmq.Again()
+    with pytest.raises(TimeoutError):
+        manager.broadcast_handle(None)
 
 
-@unittest.skipIf(
-    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
-)
-class TestMemoryShareTo(unittest.TestCase):
-    def setUp(self):
-        global global_manager
-        self.original_manager = global_manager
-        self.device = f'npu:{DEVICE_ID}'
-        self.dtype = torch.float16
-
-        mock_socket = MagicMock()
-        mock_socket.setsockopt.return_value = None
-        # recv() now returns SafeUnpickler-serialized bytes (the NPU share handle).
-        mock_socket.recv.return_value = safe_dumps(123456)
-        mock_zmq_ctx.socket.return_value = mock_socket
-        global_manager = ShareMemoryManager(
-            instance_world_size=2,
-            instance_id=0,
-        )
-
-    def tearDown(self):
-        global global_manager
-        global_manager = self.original_manager
-
-    def test_share_memory_basic(self):
-        module = nn.Linear(10, 10).cpu()
-        result_module = share_memory(module, device=self.device, dtype=self.dtype)
-
-        self.assertIs(result_module, module)
-        self.assertEqual(next(module.parameters()).dtype, self.dtype)
-
-    def test_share_memory_cpu_fallback(self):
-        module = nn.Linear(5, 5).cpu()
-        result_module = share_memory(module, device="cpu")
-        self.assertIsInstance(result_module, nn.Linear)
-        self.assertEqual(next(result_module.parameters()).device, torch.device("cpu"))
+def test_cleanup_failure_still_releases_socket_references(transport):
+    manager = sm.ShareMemoryManager(2, 0)
+    transport.socket.return_value.close.side_effect = OSError('closed transport')
+    manager.close()
+    assert manager.rep_socket is None and manager.pub_socket is None
+    sm.ShareMemoryManager.cleanup()
+    with pytest.raises(ParametersInvalid, match='not been initialized'):
+        sm.get_share_memory_manager()
 
 
-@unittest.skipIf(
-    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
-)
-class TestCheckDeviceDtype(unittest.TestCase):
-    def test_check_device_dtype_npu_match(self):
-        module = nn.Linear(10, 10).to(f'npu:{DEVICE_ID}')
-        target_device = torch.device(f'npu:{DEVICE_ID}')
-
-        should_fallback, result, _, _ = _check_device_and_dtype(module, target_device, torch.float16)
-        self.assertTrue(should_fallback)
-        self.assertIs(result, module)
-
-    def test_check_invalid_dtype(self):
-        module = nn.Linear(5, 5).cpu()
-        target_device = torch.device(f'npu:{DEVICE_ID}')
-
-        with self.assertRaises(msm.ParametersInvalid):
-            _check_device_and_dtype(module, target_device, torch.int32)
+@pytest.mark.parametrize('device', [None, 'cpu', 'meta'])
+def test_real_cpu_or_meta_fallback(device):
+    model = torch.nn.Linear(3, 2)
+    result = sm.share_memory(model, device=device, dtype=torch.float64)
+    assert result is model
+    assert model.weight.dtype == torch.float64
+    assert model.weight.device.type == ('meta' if device == 'meta' else 'cpu')
 
 
-@unittest.skipIf(
-    os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
-)
-class TestAllInOnePipeline(unittest.TestCase):
-    def test_full_pipeline(self):
-        manager = init_share_memory(
-            instance_world_size=2,
-            instance_id=0,
-        )
-        self.assertIsInstance(manager, ShareMemoryManager)
+class DeviceTorch:
+    """Local adapter for backend-only device and shared-handle interfaces."""
 
-        model = nn.Linear(10, 10)
-        model = share_memory(model, device="npu:0", dtype=torch.bfloat16)
+    def __init__(self, token, rebuild):
+        self.token = token
+        self.UntypedStorage = SimpleNamespace(_new_shared_npu=rebuild)
 
-        self.assertIsInstance(model, nn.Linear)
-        self.assertTrue(next(model.parameters()).is_npu)
+    def device(self, name):
+        return self.token if str(name).startswith('npu') else torch.device(name)
+
+    def empty_like(self, tensor, device=None, dtype=None):
+        assert device is self.token
+        return torch.empty_like(tensor, device='cpu', dtype=dtype)
+
+    def __getattr__(self, name):
+        return getattr(torch, name)
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
+@pytest.fixture
+def device_boundary(monkeypatch):
+    token = object()
+    stored = torch.arange(6, dtype=torch.float32)
+    rebuild = MagicMock(return_value=stored.untyped_storage())
+    monkeypatch.setattr(sm, 'torch', DeviceTorch(token, rebuild))
+    original_to = torch.Tensor.to
+
+    def to(tensor, *args, **kwargs):
+        if kwargs.get('device') is token:
+            kwargs['device'] = torch.device('cpu')
+        return original_to(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, 'to', to)
+    monkeypatch.setattr(torch.storage.TypedStorage, '_share_npu_', lambda storage: (17,), raising=False)
+    monkeypatch.setattr(torch.UntypedStorage, '_share_npu_', lambda storage: (17,), raising=False)
+    monkeypatch.setattr(torch.npu, 'empty_cache', MagicMock())
+    return token, stored, rebuild
+
+
+def test_device_validation_without_device_allocation(device_boundary):
+    token, _, _ = device_boundary
+    model = torch.nn.Linear(3, 2)
+    with pytest.raises(ParametersInvalid, match='floating point or complex'):
+        sm._check_device_and_dtype(model, token, torch.int32)
+    already_on_device = SimpleNamespace(parameters=lambda: iter([SimpleNamespace(device=token)]))
+    fallback, result, _, _ = sm._check_device_and_dtype(already_on_device, token, None)
+    assert fallback and result is already_on_device
+    with pytest.raises(ParametersInvalid):
+        sm.share_memory(object(), 'cpu')
+
+
+@pytest.mark.parametrize('rank', [0, 1])
+def test_handle_exchange_preserves_real_cpu_tensor_values(monkeypatch, device_boundary, rank):
+    token, stored, rebuild = device_boundary
+    manager = SimpleNamespace(instance_id=rank, broadcast_handle=MagicMock(return_value=(17,)))
+    monkeypatch.setattr(sm, 'manager', manager)
+    model = torch.nn.Linear(3, 2, bias=False)
+    before = model.weight.detach().clone()
+    assert sm.share_memory(model, device=token) is model
+    manager.broadcast_handle.assert_called_once_with((17,) if rank == 0 else None)
+    if rank == 0:
+        torch.testing.assert_close(model.weight, before)
+        rebuild.assert_not_called()
+    else:
+        rebuild.assert_called_once_with(17)
+        torch.testing.assert_close(model.weight, stored.reshape(2, 3))
+    torch.npu.empty_cache.assert_called_once()

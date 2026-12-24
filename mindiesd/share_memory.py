@@ -11,6 +11,7 @@
 # See the Mulan PSL v2 for more details.
 
 import atexit
+import time
 from typing import Optional, Union
 
 import zmq
@@ -19,76 +20,237 @@ from .utils.exception import ParametersInvalid
 from .utils.logs.logging import logger
 from .utils.safe_pickle import safe_dumps, safe_loads
 
+# 反序列化帧上限（issue #119 健壮性 3）：NPU 共享句柄是很小的元组，1 MiB 富余多个数量级。
+# 双闸：socket 层 MAXMSGSIZE + 应用层显式长度检查。
+_MAX_HANDLE_FRAME_BYTES = 1 << 20
+
+# 广播确认协议（issue #119 健壮性 2）：PUB 对订阅未传播完成的订阅者会静默丢弃（慢加入者），
+# 因此 master 周期性重发并等待 slave 经 REQ/REP 回执 RECV_OK，把时序竞态变成确定性协议。
+_CONFIRM_POLL_MS = 200
+_CONFIRM_TIMEOUT_S = 10.0
+
+
+def _validate_init_args(instance_world_size: int, instance_id: int, master_addr: str, base_port: int) -> str:
+    """issue #119 健壮性 5：构造参数前置校验（触碰 NPU/socket 之前）。"""
+    if not isinstance(instance_world_size, int) or isinstance(instance_world_size, bool) or instance_world_size < 1:
+        raise ParametersInvalid(f"instance_world_size must be an int >= 1, but got {instance_world_size!r}")
+    if not isinstance(instance_id, int) or isinstance(instance_id, bool) or not 0 <= instance_id < instance_world_size:
+        raise ParametersInvalid(f"instance_id must be an int in [0, {instance_world_size}), but got {instance_id!r}")
+    if not isinstance(master_addr, str) or not master_addr.strip():
+        raise ParametersInvalid(f"master_addr must be a non-empty str, but got {master_addr!r}")
+    if not isinstance(base_port, int) or isinstance(base_port, bool) or not 0 < base_port <= 65535:
+        raise ParametersInvalid(f"base_port must be an int in (0, 65535], but got {base_port!r}")
+    return master_addr.strip()
+
 
 class ShareMemoryManager:
     def __init__(
         self, instance_world_size: int, instance_id: int, master_addr: str = "127.0.0.1", base_port: int = 5555
     ):
+        master_addr = _validate_init_args(instance_world_size, instance_id, master_addr, base_port)
         self.instance_world_size = instance_world_size
         self.instance_id = instance_id
         self.device_id = torch.npu.current_device()
         self.master_addr = master_addr
         self.base_port = base_port
         self.is_master = instance_id == 0
+        self._confirm_timeout_s = _CONFIRM_TIMEOUT_S
+        # 广播协议状态（跨 broadcast_handle 调用维护）
+        self._bcast_seq = 0
+        self._ready_stash: dict = {}  # sid -> seq：快进 slave 的未来轮 READY，按轮次绑定
 
         self.pub_port = self.base_port + self.device_id + 100
         self.rep_port = self.pub_port + 1
 
-        if self.is_master:
-            self.rep_socket = ZMQ_CONTEXT.socket(zmq.REP)
-            self.rep_socket.bind(f"tcp://{self.master_addr}:{self.rep_port}")
-            self.rep_socket.setsockopt(zmq.RCVTIMEO, 10000)
+        # issue #119 健壮性 4：推导端口范围校验（pub/rep 两个都要查）
+        for port in (self.pub_port, self.rep_port):
+            if not 0 < port <= 65535:
+                raise ParametersInvalid(
+                    f"derived port {port} out of range (base_port={base_port}, device_id={self.device_id})"
+                )
 
-            self.pub_socket = ZMQ_CONTEXT.socket(zmq.PUB)
-            self.pub_socket.bind(f"tcp://{self.master_addr}:{self.pub_port}")
+        if self.is_master:
+            self.rep_socket = None
+            self.pub_socket = None
+            try:
+                self.rep_socket = self._bind_socket(zmq.REP, self.rep_port, "rep", setsockopt={zmq.RCVTIMEO: 10000})
+                self.pub_socket = self._bind_socket(zmq.PUB, self.pub_port, "pub")
+            except Exception:
+                self.close()  # rep 绑定成功而 pub 失败时同样不泄漏（P2 修复）
+                raise
         else:
+            self._expect_seq = 0
             self.sub_socket = ZMQ_CONTEXT.socket(zmq.SUB)
             self.sub_socket.connect(f"tcp://{self.master_addr}:{self.pub_port}")
             self.sub_socket.setsockopt(zmq.SUBSCRIBE, b"")
             self.sub_socket.setsockopt(zmq.RCVTIMEO, 5000)
+            # 反序列化上限闸 1：socket 层拒绝超限帧
+            self.sub_socket.setsockopt(zmq.MAXMSGSIZE, _MAX_HANDLE_FRAME_BYTES)
 
             self.req_socket = ZMQ_CONTEXT.socket(zmq.REQ)
             self.req_socket.connect(f"tcp://{self.master_addr}:{self.rep_port}")
+            # REQ 应答等待也设超时：master 超时/退出后 slave 不应永久阻塞（P2 修复）
+            self.req_socket.setsockopt(zmq.RCVTIMEO, 10000)
+
+    def _bind_socket(self, socket_type, port: int, role: str, setsockopt=None):
+        """issue #119 健壮性 4：bind 失败给出可诊断错误，且不泄漏已创建的 socket。"""
+        sock = ZMQ_CONTEXT.socket(socket_type)
+        try:
+            sock.bind(f"tcp://{self.master_addr}:{port}")
+        except zmq.ZMQError as e:
+            sock.close(linger=0)
+            raise ParametersInvalid(
+                f"failed to bind {self.master_addr}:{port} ({role} socket, port already in use?): {e}"
+            ) from e
+        for option, value in (setsockopt or {}).items():
+            sock.setsockopt(option, value)
+        return sock
+
+    def close(self):
+        """Close all ZMQ sockets owned by this manager."""
+        for attr in ('rep_socket', 'pub_socket', 'sub_socket', 'req_socket'):
+            sock = getattr(self, attr, None)
+            if sock is not None:
+                try:
+                    sock.close(linger=0)
+                except Exception:
+                    logger.warning("Failed to close ZMQ socket '%s'", attr, exc_info=True)
+                setattr(self, attr, None)
 
     @classmethod
     def cleanup(cls):
-        global ZMQ_CONTEXT
+        global ZMQ_CONTEXT, manager
+        if manager is not None:
+            manager.close()
+            manager = None
         if ZMQ_CONTEXT:
             ZMQ_CONTEXT.term()
             ZMQ_CONTEXT = None
 
+    def _valid_sid(self, sid) -> bool:
+        """REQ 消息的 sid 必须是本部署的合法实例号（1..world_size-1）。
+
+        注：这是范围校验，不是身份认证——协议假定同一调度域内无恶意进程（见文档"安全边界"）。
+        伪造 sid 只要落在范围内仍可能计票，真正的认证需要 nonce/密钥，超出本 PR 范围。
+        """
+        if not (isinstance(sid, str) and sid.isdigit()):
+            return False
+        idx = int(sid)
+        return 1 <= idx < self.instance_world_size
+
+    def _stash_ready(self, sid, seq: int):
+        """暂存未来轮 READY（统一入口，两处调用点共享同一上限保护）。"""
+        if len(self._ready_stash) < 1000:  # 防御上限：异常/伪造场景下防无界增长
+            self._ready_stash[sid] = seq
+
+    def _wait_ready(self, needed: int, seq: int):
+        """收齐本轮 READY。未来轮的 READY 按 seq 暂存（跨轮不误满足），过期轮丢弃。"""
+        stash = self._ready_stash
+        ready_ids = {sid for sid, s in stash.items() if s == seq}
+        # 取舍说明：本轮条目消费后即清除——若随后超时失败，这些 READY 会被丢弃而非复用。
+        # 这是有意的（宁可丢 READY 等 slave 重发，也不冒跨轮误放行的风险）。
+        self._ready_stash = {sid: s for sid, s in stash.items() if s > seq}  # 更远的未来轮保留
+        while len(ready_ids) < needed:
+            try:
+                msg = self.rep_socket.recv()
+            except zmq.Again as e:
+                raise TimeoutError("Master timeout waiting for child processes ready") from e
+            self.rep_socket.send(b"ACK")
+            kind, mseq, sid = _parse_req_msg(msg)
+            if kind == "READY" and not self._valid_sid(sid):
+                logger.warning("Ignoring READY from out-of-range instance id %r", sid)
+            elif kind == "READY" and mseq == seq:
+                ready_ids.add(sid)
+            elif kind == "READY" and mseq > seq:
+                self._stash_ready(sid, mseq)  # 快进 slave 的未来轮 READY：绑定轮次暂存
+
     def broadcast_handle(self, handle: int) -> int:
         if self.is_master:
-            ready_count = 0
-            while ready_count < self.instance_world_size - 1:
-                try:
-                    self.rep_socket.recv()
-                    self.rep_socket.send(b"ACK")
-                    ready_count += 1
-                except zmq.Again as e:
-                    raise TimeoutError("Master timeout waiting for child processes ready") from e
+            needed = self.instance_world_size - 1
+            self._bcast_seq += 1
+            seq = self._bcast_seq
+            self._wait_ready(needed, seq)
 
             logger.debug("Master broadcasting handle on tcp://%s:%s", self.master_addr, self.pub_port)
-            # Serialize explicitly and send raw bytes; the receiver uses
-            # safe_loads (SafeUnpickler) instead of the unsafe recv_pyobj().
-            self.pub_socket.send(safe_dumps(handle))
+            # 慢加入者防护：PUB 不为未完成订阅的 subscriber 排队，首帧可能被静默丢弃。
+            # 重发 + 带 seq 的 RECV_OK 确认，收满即止（无 trailing 重发）。
+            payload = safe_dumps((seq, handle))
+            confirmed = set()
+            deadline = time.monotonic() + self._confirm_timeout_s
+            self.rep_socket.setsockopt(zmq.RCVTIMEO, _CONFIRM_POLL_MS)
+            try:
+                self.pub_socket.send(payload)
+                while len(confirmed) < needed:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(
+                            f"Master timeout waiting receive confirmations ({len(confirmed)}/{needed}) "
+                            f"for broadcast on tcp://{self.master_addr}:{self.pub_port}"
+                        )
+                    try:
+                        msg = self.rep_socket.recv()
+                        self.rep_socket.send(b"ACK")
+                        kind, mseq, sid = _parse_req_msg(msg)
+                        # 注：RECV_OK 的未来轮不暂存（与 READY 不对称）——这是安全的：
+                        # slave 路径全同步（READY→等ACK→收帧→RECV_OK→等ACK），
+                        # 不可能在 master 仍在第 N 轮确认时发出第 N+1 轮的 RECV_OK。
+                        if kind in ("RECV_OK", "READY") and not self._valid_sid(sid):
+                            logger.warning("Ignoring %s from out-of-range instance id %r", kind, sid)
+                        elif kind == "RECV_OK" and mseq == seq:
+                            confirmed.add(sid)
+                        elif kind == "READY" and mseq > seq:
+                            self._stash_ready(sid, mseq)
+                    except zmq.Again:
+                        self.pub_socket.send(payload)  # 本窗口无回执，重发
+            finally:
+                self.rep_socket.setsockopt(zmq.RCVTIMEO, 10000)
             logger.debug("Master broadcasted handle: %s", handle)
             return handle
         else:
             logger.debug(
                 "Device %s subscribing to handle on tcp://%s:%s", self.device_id, self.master_addr, self.pub_port
             )
-            self.req_socket.send(b"READY")
-            self.req_socket.recv()
+            expected_seq = self._expect_seq + 1
+            self._req_send(f"READY:{expected_seq}:{self.instance_id}")
 
             try:
-                # Deserialization goes through SafeUnpickler's allowlist, so a
-                # malicious payload on the PUB socket cannot trigger RCE here.
-                recv_handle = safe_loads(self.sub_socket.recv())
+                while True:
+                    data = self.sub_socket.recv()
+                    # 反序列化上限闸 2：应用层显式长度检查（防御 socket 选项未生效/被覆盖）
+                    if len(data) > _MAX_HANDLE_FRAME_BYTES:
+                        raise ParametersInvalid(
+                            f"share handle frame {len(data)}B exceeds {_MAX_HANDLE_FRAME_BYTES}B cap"
+                        )
+                    seq, recv_handle = safe_loads(data)
+                    if seq < expected_seq:
+                        continue  # 上一轮广播的重发残留帧，丢弃（master 收到确认前会周期重发）
+                    if seq > expected_seq:
+                        raise ParametersInvalid(f"unexpected broadcast sequence {seq}, expected {expected_seq}")
+                    self._expect_seq = expected_seq
+                    break
             except zmq.Again as e:
                 raise TimeoutError(f"Device {self.device_id} timeout waiting for share handle") from e
+            # 回执确认（带 seq 与实例 id），让 master 的重发循环收口
+            self._req_send(f"RECV_OK:{expected_seq}:{self.instance_id}")
             logger.debug("Device %s received handle: %s", self.device_id, recv_handle)
             return recv_handle
+
+    def _req_send(self, msg: str):
+        """REQ 通道发送并等待 ACK；超时转 TimeoutError（master 超时/退出后不永久阻塞）。"""
+        self.req_socket.send(msg.encode())
+        try:
+            self.req_socket.recv()
+        except zmq.Again as e:
+            raise TimeoutError(f"Device {self.instance_id} timeout waiting master reply to {msg.split(':')[0]}") from e
+
+
+def _parse_req_msg(msg) -> tuple:
+    """解析 slave 的 REQ 消息：(kind, seq, instance_id)；非法格式返回 ("?", -1, "")。"""
+    try:
+        kind, seq, sid = msg.decode().split(":")
+        return kind, int(seq), sid
+    except Exception:
+        logger.warning("Malformed REQ message on share-memory channel: %r", msg)
+        return "?", -1, ""
 
 
 ZMQ_CONTEXT = zmq.Context.instance()
@@ -109,6 +271,8 @@ def init_share_memory(
         ShareMemoryManager: 单例管理器实例
     """
     global manager
+    if manager is not None:
+        manager.close()
     manager = ShareMemoryManager(instance_world_size, instance_id, master_addr, base_port)
     return manager
 
@@ -117,6 +281,27 @@ def get_share_memory_manager() -> ShareMemoryManager:
     if not manager:
         raise ParametersInvalid("ShareMemoryManager has not been initialized.Please call init_share_memory first.")
     return manager
+
+
+def _validate_cast_dtype(target_dtype: Optional[torch.dtype]):
+    if target_dtype is not None and not (target_dtype.is_floating_point or target_dtype.is_complex):
+        raise ParametersInvalid(
+            f'nn.Module.to only accepts floating point or complex dtypes, but got desired dtype={target_dtype}'
+        )
+
+
+def _module_matches_dtype(module: torch.nn.Module, target_dtype: torch.dtype) -> bool:
+    """全参数检查：任一 parameter/buffer 的 dtype 与 target 不同即需要转换。
+
+    不能只看首个参数——混精度模块（部分层 fp32 + 部分 fp16）会被漏判。
+    """
+    for _, tensor in list(module.named_parameters()) + list(module.named_buffers()):
+        # 与 nn.Module.to 语义对齐：dtype 转换只作用于浮点/复数张量，
+        # 整型参数/buffer（如 num_batches_tracked）不应使短路判定永远失效
+        if tensor.dtype.is_floating_point or tensor.dtype.is_complex:
+            if tensor.dtype != target_dtype:
+                return False
+    return True
 
 
 def _check_device_and_dtype(
@@ -134,13 +319,14 @@ def _check_device_and_dtype(
     device_id = torch.npu.current_device()
     npu_device = torch.device(f"npu:{device_id}")
     if cur_device == npu_device:
-        return True, module, None, None
+        # 设备命中时不再无条件短路（issue #119 bug）：dtype 需要转换时执行转换。
+        # dtype 已一致（或未指定）时保持原短路语义——已在目标设备的模型跳过共享路径。
+        _validate_cast_dtype(target_dtype)
+        if target_dtype is None or _module_matches_dtype(module, target_dtype):
+            return True, module, None, None
+        return True, torch.nn.Module.to(module, target_device, target_dtype), None, None
 
-    if target_dtype is not None and not (target_dtype.is_floating_point or target_dtype.is_complex):
-        raise ParametersInvalid(
-            f'nn.Module.to only accepts floating point or complex dtypes, but got desired dtype={target_dtype}'
-        )
-
+    _validate_cast_dtype(target_dtype)
     return False, None, npu_device, device_id
 
 
@@ -161,7 +347,7 @@ def share_memory(
         TimeoutError: 子进程接收共享句柄超时
     """
     if not isinstance(module, torch.nn.Module):
-        raise ParametersInvalid(f"第一个参数必须是torch.nn.Module实例，当前传入：{type(module)}")
+        raise ParametersInvalid(f'第一个参数必须是torch.nn.Module实例，当前传入：{type(module)}')
 
     target_device = torch.device(device) if isinstance(device, str) else device
     target_dtype = dtype
@@ -181,19 +367,43 @@ def share_memory(
 
     sm_manager = get_share_memory_manager()
 
+    # issue #119 健壮性 1：以"迁移前"源 storage 的 data_ptr 为键去重。
+    # tie weights（不同 Parameter 对象共享同一底层 storage）若不去重，param.to() 会为每个
+    # 参数各拷一份新 NPU storage——tie 被静默拆散（显存翻倍 + 权重同步性破坏）。
+    # 主从两侧遍历同一模块结构，去重序列天然一致，广播/重建序列保持对齐。
+    # 去重键 = (源 storage 基址, storage_offset)：同一 storage 的不同偏移视图是不同数据，
+    # 不得并入同一 tie 组（否则切片权重会被静默覆盖）。
+    shared_storages = {}
     for _, param in list(module.named_parameters()) + list(module.named_buffers()):
-        cast_dtype = target_dtype if target_dtype is not None else param.dtype
+        key = (param.untyped_storage().data_ptr(), param.storage_offset())
+        # 源侧属性必须在迁移前捕获：迁移后 param.data = <cast 结果> 会让 param.dtype 变成
+        # cast_dtype，若此时再记录/比较会导致 slave 侧 tie 判定恒不相等（评审 #905-③）。
+        src_dtype = param.dtype
+        src_shape = tuple(param.shape)
+        src_stride = tuple(param.stride())
+        cast_dtype = target_dtype if target_dtype is not None else src_dtype
+
+        if key in shared_storages:
+            first, first_shape, first_dtype, first_stride = shared_storages[key]
+            # tie 判定基于"源侧"属性（主从两侧一致）：形状/dtype/stride 全一致才是同一数据视图；
+            # 转置（同 ptr/offset/shape 但 stride 不同）等视图必须独立迁移，静默合并 = 数据损坏
+            if first_shape == src_shape and first_dtype == src_dtype and first_stride == src_stride:
+                param.data = first  # tie 保持：映射到已共享的 NPU storage
+                continue
 
         if sm_manager.instance_id == 0:
             param.data = param.to(device=target_device, dtype=cast_dtype)
-            local_storage = param.storage()._share_npu_()
+            local_storage = param.untyped_storage()._share_npu_()
             sm_manager.broadcast_handle(local_storage)
         else:
-            new_tensor = torch.empty_like(param, device=target_device)
+            # slave 侧显式使用 cast_dtype，与 master 写入共享 storage 的实际 dtype 一致
+            new_tensor = torch.empty_like(param, dtype=cast_dtype, device=target_device)
             recv_storage = sm_manager.broadcast_handle(None)
             rebuild_storage = torch.UntypedStorage._new_shared_npu(*recv_storage)  # pylint: disable=no-member
             new_tensor.set_(rebuild_storage)
             param.data = new_tensor.view(param.shape)
+
+        shared_storages[key] = (param.data, src_shape, src_dtype, src_stride)
 
     torch.npu.empty_cache()
     return module
