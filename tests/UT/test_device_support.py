@@ -46,6 +46,31 @@ def test_indexed_and_split_soc_support():
         assert not support.supports(operator, "Duo")
 
 
+def test_split_v2_only_supports_ascend950():
+    operator = "eagle_split_norm_rope_concat_v2"
+    assert {family for family in support.FAMILIES if support.supports(operator, family)} == {"A5"}
+
+
+@pytest.mark.parametrize("soc", [220, 250, 260])
+def test_split_v2_preflight(soc):
+    import json
+
+    from tests.ops.eagle_split_norm_rope_concat_v2 import batch
+
+    record = {"runtime_ordinal": 0, "soc_version": soc}
+    with (
+        patch.object(batch.subprocess, "check_output", return_value=json.dumps(record)),
+        patch.object(batch, "query_smi", return_value="Chip Name: Ascend950DT") as board,
+    ):
+        if soc == 260:
+            assert batch.identity(0)["binding"] == record
+            board.assert_called_once_with("-t", "board", "-i", "0")
+        else:
+            with pytest.raises(ValueError, match="Ascend 950"):
+                batch.identity(0)
+            board.assert_not_called()
+
+
 def test_real_query_requires_available_device(monkeypatch):
     with patch.object(torch_npu.npu, "is_available", return_value=False):
         with pytest.raises(RuntimeError):

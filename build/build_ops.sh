@@ -37,7 +37,7 @@ if [ ! -f ${msopgen} ]; then
     exit 1
 fi
 
-ascendc_ops=${ASCEND_OP_NAME:-'laser_attention;la_preprocess;ada_block_sparse_attention;sparse_block_estimate;ada_relu2_block_estimate;norm_rope_concat;eagle_split_norm_rope_concat;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_quant_block_sparse_attention;eagle_block_sparse_attention;mul_add;eagle_indexed_gate_norm_modulate;eagle_rms_norm_indexed_scale_shift;eagle_ffn;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;eagle_quant_batch_matmul_swiglu;indexed_ada_layer_norm;mindie_sol_attn;local_moe_ffn'}
+ascendc_ops=${ASCEND_OP_NAME:-'laser_attention;la_preprocess;ada_block_sparse_attention;sparse_block_estimate;ada_relu2_block_estimate;norm_rope_concat;eagle_split_norm_rope_concat;eagle_split_norm_rope_concat_v2;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_quant_block_sparse_attention;eagle_block_sparse_attention;mul_add;eagle_indexed_gate_norm_modulate;eagle_rms_norm_indexed_scale_shift;eagle_ffn;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;eagle_quant_batch_matmul_swiglu;indexed_ada_layer_norm;mindie_sol_attn;local_moe_ffn'}
 
 function remove_ops_from_semicolon_list() {
     local op_list="$1"
@@ -73,7 +73,7 @@ function remove_ops_from_semicolon_list() {
 default_compute_unit='ascend910;ascend910b;ascend910_93;ascend950'
 # Ops whose OpDef registers ascend950 as its only AICore().AddConfig() soc.
 # Exclude their sources entirely on CANN < 9.0, which does not support this backend.
-ascend950_only_ops='eagle_rms_norm_indexed_scale_shift;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_ffn;ada_relu2_block_estimate;eagle_quant_block_sparse_attention;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;local_moe_ffn'
+ascend950_only_ops='eagle_split_norm_rope_concat_v2;eagle_rms_norm_indexed_scale_shift;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_ffn;ada_relu2_block_estimate;eagle_quant_block_sparse_attention;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;local_moe_ffn'
 # Ops whose sources use CANN 9+ only APIs even when built for ascend910b/ascend910_93:
 # eagle_block_sparse_attention pulls in the MXFP4 type fp4x2_e2m1_t (arch35 only, not
 # declared by any 8.5.0 header). AddConfig cannot express this, so such ops must leave
@@ -111,6 +111,11 @@ else
         echo "    To use the 4bit feature, upgrade to CANN 9.1.x or later and rebuild."
         echo "Build AscendC ops after filtering: ${ascendc_ops}"
     fi
+fi
+# An empty -n would make build_ascendc_ops.sh fall back to CMake's ALL.
+if [ -z "${ascendc_ops}" ]; then
+    echo "No compatible AscendC operators remain for ASCEND_OP_NAME=${ASCEND_OP_NAME} with this CANN version." >&2
+    exit 1
 fi
 ascend_compute_unit=${ASCEND_COMPUTE_UNIT:-${default_compute_unit}}
 # OpDef files consult this variable while op_build loads the op host .so (see

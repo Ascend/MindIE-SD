@@ -9,6 +9,75 @@ from mindiesd.layers import _custom_ops as ops
 from mindiesd.utils import ParametersInvalid
 
 
+@pytest.mark.parametrize(
+    "dim,widths,phase_width",
+    [(128, None, 64), (128, [96], 96), (128, [32, 48, 48], 64), (128, [32], 16), (64, [48], 24)],
+)
+def test_split_v2_rotary_dim(dim, widths, phase_width):
+    from mindiesd.fused_ops import eagle_split_norm_rope_concat_v2
+
+    x = torch.empty((3, 3, dim), dtype=torch.bfloat16, device="meta")
+    phase = x.new_empty((3, phase_width))
+    with patch.object(
+        torch.ops.mindiesd, "eagle_split_norm_rope_concat_v2", ops.eagle_split_norm_rope_concat_v2_fake, create=True
+    ):
+        outputs = eagle_split_norm_rope_concat_v2(
+            x, None, None, phase, phase, [1, 1, 1], 2, 1, widths, output_bnsd=False
+        )
+    assert len(outputs) == 3 and all(y.shape == (3, 1, dim) for y in outputs)
+
+
+@pytest.mark.parametrize("groups", [1, 3])
+def test_indexed_v2_meta(groups):
+    x = torch.empty((5, 72, 128), dtype=torch.bfloat16, device="meta")
+    phase = x.new_empty((5, 48), dtype=torch.float32)
+    gain = phase.new_empty((128,) if groups == 1 else (3, 128))
+    tokens = x.new_empty(5, dtype=torch.int64)
+    modes = tokens.int() if groups == 3 else None
+
+    def infer(**changes):
+        args = dict(
+            qkv=x,
+            norm_query_weight=gain,
+            norm_key_weight=gain,
+            rope_cos=phase,
+            rope_sin=phase,
+            head_counts=[24] * 3,
+            norm_type=3,
+            rope_type=1,
+            rotary_dim=[96],
+            output_bnsd=False,
+            norm_out_fp32=True,
+            token_indices=tokens,
+            weight_indices=modes,
+        )
+        return ops.eagle_split_norm_rope_concat_v2_fake(**{**args, **changes})
+
+    *results, cache = infer()
+    assert cache is None and len(results) == 3
+    assert all(y.shape == (5, 24, 128) and y.dtype == x.dtype for y in results)
+    invalid = [
+        dict(token_indices=None),
+        dict(token_indices=tokens.float()),
+        dict(token_indices=tokens[:4]),
+        dict(weight_indices=tokens.float()),
+        dict(rotary_dim=[32, 64]),
+        dict(rotary_dim=None),
+        dict(rope_fused=True),
+        dict(norm_out_fp32=False),
+        dict(norm_bf16_gain=True),
+        dict(k_cache_mode=0),
+        dict(output_bnsd=True),
+        dict(head_counts=[23, 24, 25]),
+        dict(norm_key_weight=gain.bfloat16()),
+    ]
+    if groups == 3:
+        invalid.extend([dict(weight_indices=None), dict(norm_key_weight=gain[0])])
+    for changes in invalid:
+        with pytest.raises(RuntimeError):
+            infer(validate_indices=False, **changes)
+
+
 @pytest.mark.parametrize("layout,shape", [("TND", (5, 2, 8)), ("BNSD", (2, 3, 5, 8))])
 @pytest.mark.parametrize(
     "kind", ["block_sparse_attention", "eagle_block_sparse_attention", "eagle_quant_block_sparse_attention"]

@@ -14,6 +14,8 @@ All validation, arithmetic, allocation and execution remain with the original
 implementations. These wrappers only translate public keyword names.
 """
 
+from typing import List, Optional
+
 import torch
 
 _QKV_KEYWORDS = {
@@ -35,6 +37,8 @@ def _call_native(name, arguments, aliases=None):
     """
     if name == "eagle_split_norm_rope_concat":
         from .layers._custom_ops import eagle_split_norm_rope_concat as native
+    elif name == "eagle_split_norm_rope_concat_v2":
+        from .layers._custom_ops import eagle_split_norm_rope_concat_v2 as native
     elif name == "eagle_split_norm_rope_concat_mx_quant":
         from .layers._custom_ops import eagle_split_norm_rope_concat_mx_quant as native
     elif name == "eagle_indexed_gate_norm_modulate":
@@ -69,6 +73,81 @@ def eagle_split_norm_rope_concat(
     [P, S, N_i/P, D] on Ascend 950 (batch one, output_bnsd=False). Each head count N_i must be divisible by P.
     """
     return _call_native("eagle_split_norm_rope_concat", locals(), _QKV_KEYWORDS)
+
+
+def eagle_split_norm_rope_concat_v2(
+    qkv,
+    q_weight,
+    k_weight,
+    rope_cos,
+    rope_sin,
+    split_sizes: Optional[List[int]],
+    norm_type,
+    rope_mode,
+    rotary_dim: Optional[List[int]] = None,
+    epsilon=1e-5,
+    output_bnsd=True,
+    *,
+    norm_out_fp32=False,
+    rope_fused: bool = False,
+    norm_bf16_gain: bool = False,
+    k_cache_mode: Optional[int] = None,
+    token_indices: Optional[torch.Tensor] = None,
+    weight_indices: Optional[torch.Tensor] = None,
+    validate_indices: bool = True,
+):
+    """Normalize each full Q/K head, then rotate sections of its prefix in order.
+
+    For contiguous [S,Htotal,D] or [B,S,Htotal,D], pass split_sizes=[Hq,Hk,Hv].
+    Pass split_sizes=None for contiguous [S,H,3,D] or [B,H,S,3,D], with Q, K, V in that order.
+    output_bnsd=False returns [S,H,D] or [B,S,H,D] respectively for interleaved inputs.
+    All sections share rope_mode (0 pairs neighbors, 1 pairs the halves within each section).
+    rotary_dim lists 1 to 64 positive even section widths, e.g. [96] or [32, 48, 48].
+    Their sum R sets the rotated prefix. The phase tables have width R or R/2.
+    For D=128, R must be 32, 64, 96 or 128, and None is equivalent to [128].
+    For D=64, specify widths totaling 48. Multiple sections at D=64 require mode 0.
+    On Ascend 950, rope_fused=True rounds the signed sine product to FP32 first,
+    then fuses the cosine product and addition. This is independent of norm_out_fp32.
+    Both phase tables must match the QKV dtype, or both may be FP32 for BF16 QKV.
+    Outputs and ordinary norm weights retain the QKV dtype.
+    For weighted BF16 RMSNorm (norm_type=3), norm_bf16_gain=True rounds to BF16 both
+    before and after multiplying by the weight, taking precedence over norm_out_fp32.
+    Omitting k_cache_mode returns (q, k, v). Explicit 0, 1 and 2 append None, raw K
+    or normalized K before RoPE. These modes require BF16 [S,H,3,128], FP32 half-width
+    tables, norm_bf16_gain=True, rope_mode=1, rotary_dim=[32] or [32,48,48],
+    and output_bnsd=False. Set epsilon=1e-6 for Vidu-S3 Pro.
+
+    On Ascend 950, token_indices[t] selects the source row for output t from BF16
+    [T,72,128]. Use split_sizes=[24,24,24], norm_type=3, rope_mode=1, rotary_dim=[96],
+    norm_out_fp32=True and output_bnsd=False. Leave gain rounding, fused RoPE and
+    K cache disabled. Each output is [T,24,128]. FP32 cos/sin [T,48] and optional
+    weight_indices[t] follow output order. Supply actual FP32 multipliers [128]
+    or [3,128] for both weights (convert deltas to 1 + delta once before use).
+    The latter require weight_indices in [0,2]. Indices are contiguous int32 or
+    int64 [T] on the same device. The default validates the permutation and group
+    range on CPU. Set validate_indices=False only for previously validated mappings.
+    """
+    # Dynamo cannot trace locals() in a full graph. Keep the shared V1 keyword mapping.
+    arguments = dict(
+        qkv=qkv,
+        q_weight=q_weight,
+        k_weight=k_weight,
+        rope_cos=rope_cos,
+        rope_sin=rope_sin,
+        split_sizes=split_sizes,
+        norm_type=norm_type,
+        rope_mode=rope_mode,
+        rotary_dim=rotary_dim,
+        epsilon=epsilon,
+        output_bnsd=output_bnsd,
+        norm_out_fp32=norm_out_fp32,
+        rope_fused=rope_fused,
+        norm_bf16_gain=norm_bf16_gain,
+        k_cache_mode=k_cache_mode,
+    )
+    if token_indices is not None or weight_indices is not None:
+        arguments.update(token_indices=token_indices, weight_indices=weight_indices, validate_indices=validate_indices)
+    return _call_native("eagle_split_norm_rope_concat_v2", arguments, _QKV_KEYWORDS)
 
 
 def eagle_split_norm_rope_concat_mx_quant(
@@ -155,6 +234,7 @@ eagleSplitNormRopeConcatMxQuant = eagle_split_norm_rope_concat_mx_quant
 __all__ = [
     "eagleSplitNormRopeConcatMxQuant",
     "eagle_split_norm_rope_concat",
+    "eagle_split_norm_rope_concat_v2",
     "eagle_split_norm_rope_concat_mx_quant",
     "eagle_indexed_gate_norm_modulate",
     "eagle_quant_batch_matmul_swiglu",

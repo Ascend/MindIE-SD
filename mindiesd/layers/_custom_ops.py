@@ -274,6 +274,173 @@ def eagle_split_norm_rope_concat(
     )
 
 
+def eagle_split_norm_rope_concat_v2(
+    qkv: torch.Tensor,
+    norm_query_weight: Optional[torch.Tensor],
+    norm_key_weight: Optional[torch.Tensor],
+    rope_cos: torch.Tensor,
+    rope_sin: torch.Tensor,
+    head_counts: Optional[List[int]],
+    norm_type: int,
+    rope_type: int,
+    rotary_dim: Optional[List[int]] = None,
+    eps: float = 1e-5,
+    output_bnsd: bool = True,
+    *,
+    norm_out_fp32: bool = False,
+    rope_fused: bool = False,
+    norm_bf16_gain: bool = False,
+    k_cache_mode: Optional[int] = None,
+    token_indices: Optional[torch.Tensor] = None,
+    weight_indices: Optional[torch.Tensor] = None,
+    validate_indices: bool = True,
+) -> (
+    Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+    | Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Optional[torch.Tensor]]
+):
+    """Apply a shared RoPE mode independently to consecutive sections of Q and K.
+
+    Use head_counts=None for [S,H,3,D] or [B,H,S,3,D]. A list selects packed SND or BSND.
+    rotary_dim lists consecutive section widths. For D=128 the widths must total
+    32, 64, 96 or 128, and None is equivalent to [128]. For D=64 supply widths
+    totaling 48, with multiple sections only for interleave. A half-width cache holds
+    one coefficient per pair in section order. A full-width cache holds one per channel.
+    """
+    indices = {}
+    if token_indices is not None or weight_indices is not None:
+        indices = dict(token_indices=token_indices, weight_indices=weight_indices, validate_indices=validate_indices)
+    query, key, value, cache = torch.ops.mindiesd.eagle_split_norm_rope_concat_v2(
+        qkv,
+        norm_query_weight,
+        norm_key_weight,
+        rope_cos,
+        rope_sin,
+        head_counts,
+        norm_type,
+        rope_type,
+        rotary_dim,
+        eps,
+        output_bnsd,
+        norm_out_fp32=norm_out_fp32,
+        rope_fused=rope_fused,
+        norm_bf16_gain=norm_bf16_gain,
+        k_cache_mode=k_cache_mode,
+        **indices,
+    )
+    if k_cache_mode is None:
+        return query, key, value
+    return query, key, value, cache
+
+
+def eagle_split_norm_rope_concat_v2_fake(
+    qkv: torch.Tensor,
+    norm_query_weight: Optional[torch.Tensor],
+    norm_key_weight: Optional[torch.Tensor],
+    rope_cos: torch.Tensor,
+    rope_sin: torch.Tensor,
+    head_counts: Optional[List[int]],
+    norm_type: int,
+    rope_type: int,
+    rotary_dim: Optional[List[int]] = None,
+    eps: float = 1e-5,
+    output_bnsd: bool = True,
+    *,
+    norm_out_fp32: bool = False,
+    rope_fused: bool = False,
+    norm_bf16_gain: bool = False,
+    k_cache_mode: Optional[int] = None,
+    token_indices: Optional[torch.Tensor] = None,
+    weight_indices: Optional[torch.Tensor] = None,
+    validate_indices: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+    sh3d = head_counts is None and qkv.ndim == 4
+    indexed = token_indices is not None
+    torch._check(indexed or weight_indices is None, lambda: "weight_indices requires token_indices")
+    if indexed:
+        torch._check(qkv.ndim == 3 and qkv.dtype == torch.bfloat16)
+        torch._check(head_counts is not None and tuple(head_counts) == (24, 24, 24))
+        torch._check(qkv.shape[-1] == 128)
+        torch._check(norm_type == 3 and rope_type == 1 and norm_out_fp32 and not output_bnsd)
+        torch._check(not rope_fused and not norm_bf16_gain and k_cache_mode is None)
+        torch._check(rotary_dim is not None and tuple(rotary_dim) == (96,))
+        torch._check(rope_cos.ndim == 2 and rope_cos.dtype == torch.float32)
+        torch._check(rope_cos.shape[-1] == 48)
+        torch._check(norm_query_weight is not None and norm_key_weight is not None)
+        torch._check(norm_query_weight.ndim == norm_key_weight.ndim)
+        torch._check(norm_query_weight.ndim == 1 or weight_indices is not None)
+        for index in (token_indices, weight_indices):
+            if index is not None:
+                torch._check(index.ndim == 1 and index.dtype in (torch.int32, torch.int64))
+                torch._check(index.device == qkv.device and index.is_contiguous())
+                torch._check(index.shape[0] == qkv.shape[0])
+    if k_cache_mode is not None:
+        torch._check(k_cache_mode in (0, 1, 2), lambda: "k_cache_mode must be 0, 1 or 2")
+        torch._check(sh3d and norm_bf16_gain and rope_type == 1 and not output_bnsd)
+        torch._check(qkv.shape[-1] == 128)
+        torch._check(rotary_dim is not None and tuple(rotary_dim) in ((32,), (32, 48, 48)))
+        torch._check(rope_cos.ndim == 2 and rope_cos.dtype == torch.float32)
+        torch._check(rope_cos.shape[-1] == sum(rotary_dim) // 2)
+    if head_counts is None:
+        torch._check(qkv.ndim in (4, 5), lambda: "head_counts=None requires SH3D or BHS3D")
+        torch._check(qkv.shape[-2] == 3, lambda: "interleaved QKV requires a component dimension of 3")
+        torch._check(qkv.is_contiguous(), lambda: "qkv must be contiguous")
+        # Only the fake operator needs this shape-only view to share packed validation and output inference.
+        heads = qkv.shape[1]
+        head_counts = [heads, heads, heads]
+        prefix = (qkv.shape[0],) if qkv.ndim == 4 else (qkv.shape[0], qkv.shape[2])
+        qkv = qkv.view(*prefix, heads * 3, qkv.shape[-1])
+    else:
+        torch._check(qkv.ndim in (3, 4), lambda: "qkv must be SND or BSND")
+    if norm_bf16_gain:
+        torch._check(
+            qkv.dtype == torch.bfloat16 and norm_type == 3,
+            lambda: "norm_bf16_gain requires BF16 and norm_type=3",
+        )
+    dim = qkv.shape[-1]
+    rotary_width = dim
+    if rotary_dim is not None:
+        torch._check(1 <= len(rotary_dim) <= 64, lambda: "rotary_dim must contain 1 to 64 widths")
+        rotary_width = 0
+        for width in rotary_dim:
+            torch._check((width > 0) & (width % 2 == 0), lambda: "rotary_dim widths must be positive even integers")
+            torch._check(width <= dim - rotary_width, lambda: "sum of rotary_dim exceeds head_dim")
+            rotary_width += width
+        if rope_type == 1 and len(rotary_dim) > 1:
+            torch._check(dim == 128, lambda: "grouped Half requires head_dim=128")
+        torch._check(
+            ((dim == 128) & (rotary_width % 32 == 0)) | ((dim == 64) & (rotary_width == 48)),
+            lambda: "rotary_dim must total 32, 64, 96 or 128 for head_dim=128, or 48 for head_dim=64",
+        )
+        torch._check(rope_cos.ndim in (2, 3, 4), lambda: "RoPE cache must have rank 2, 3 or 4")
+        torch._check(
+            (rope_cos.shape[-1] == rotary_width) | (rope_cos.shape[-1] == rotary_width // 2),
+            lambda: "RoPE cache last dimension must equal the rotated width or half of it",
+        )
+    outputs = _eagle_split_norm_rope_concat_meta(
+        qkv,
+        norm_query_weight,
+        norm_key_weight,
+        rope_cos,
+        rope_sin,
+        head_counts,
+        norm_type,
+        rope_type,
+        rotary_width,
+        eps,
+        output_bnsd,
+        allow_fp32_phase=True,
+        allow_empty_seq=sh3d,
+        indexed=indexed,
+    )
+    cache = outputs[1].new_empty(outputs[1].shape) if k_cache_mode else None
+    return (*outputs, cache)
+
+
+# A V1-only plugin must still be able to import the existing operators.
+if register_ops.check_mindie_operator_exists("eagle_split_norm_rope_concat_v2"):
+    register_ops.register_mindie_fake_op("eagle_split_norm_rope_concat_v2")(eagle_split_norm_rope_concat_v2_fake)
+
+
 @register_ops.register_mindie_fake_op("eagle_split_norm_rope_concat")
 def eagle_split_norm_rope_concat_fake(
     qkv: torch.Tensor,
@@ -290,6 +457,41 @@ def eagle_split_norm_rope_concat_fake(
     *,
     norm_out_fp32: bool = False,
     num_head_partitions: int = 1,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _eagle_split_norm_rope_concat_meta(
+        qkv,
+        norm_query_weight,
+        norm_key_weight,
+        rope_cos,
+        rope_sin,
+        head_counts,
+        norm_type,
+        rope_type,
+        rotary_dim,
+        eps,
+        output_bnsd,
+        allow_fp32_phase=False,
+        num_head_partitions=num_head_partitions,
+    )
+
+
+def _eagle_split_norm_rope_concat_meta(
+    qkv: torch.Tensor,
+    norm_query_weight: Optional[torch.Tensor],
+    norm_key_weight: Optional[torch.Tensor],
+    rope_cos: torch.Tensor,
+    rope_sin: torch.Tensor,
+    head_counts: List[int],
+    norm_type: int,
+    rope_type: int,
+    rotary_dim: Optional[int],
+    eps: float,
+    output_bnsd: bool,
+    *,
+    allow_fp32_phase: bool,
+    num_head_partitions: int = 1,
+    allow_empty_seq: bool = False,
+    indexed: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     torch._check(qkv.ndim in (3, 4), lambda: "qkv must be SND or BSND")
     torch._check(qkv.dtype in (torch.float16, torch.bfloat16), lambda: "qkv must be FP16/BF16")
@@ -334,18 +536,28 @@ def eagle_split_norm_rope_concat_fake(
         math.isfinite(float_eps) and float_eps > 0,
         lambda: "eps must be finite and positive after conversion to float32",
     )
+    torch._check(rope_cos.dtype == rope_sin.dtype, lambda: "rope_cos and rope_sin must have identical dtypes")
+    torch._check(
+        rope_cos.dtype == qkv.dtype
+        or (allow_fp32_phase and qkv.dtype == torch.bfloat16 and rope_cos.dtype == torch.float32),
+        lambda: "unsupported RoPE phase dtype for qkv",
+    )
     for tensor in (qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin):
         if tensor is None:
             continue
-        torch._check(tensor.dtype == qkv.dtype and tensor.device == qkv.device)
+        torch._check(tensor.device == qkv.device)
         torch._check(tensor.is_contiguous())
-        torch._check(tensor.numel() > 0)
+        torch._check((tensor.numel() > 0) | (allow_empty_seq & (sequence == 0)))
         torch._check(tensor.numel() <= 2147483647)
     for weight in (norm_query_weight, norm_key_weight):
         torch._check(norm_type != 3 or weight is not None, lambda: "weights are required for norm_type=3")
         if weight is not None:
-            torch._check(weight.ndim == 1)
-            torch._check(weight.shape[0] == dim)
+            torch._check(weight.dtype == (torch.float32 if indexed else qkv.dtype))
+            if indexed and weight.ndim == 2:
+                torch._check(weight.shape[0] == 3)
+            else:
+                torch._check(weight.ndim == 1)
+            torch._check(weight.shape[-1] == dim)
     torch._check(rope_cos.ndim in (2, 3, 4))
     torch._check(rope_sin.ndim == rope_cos.ndim)
     for cos_size, sin_size in zip(rope_cos.shape, rope_sin.shape):

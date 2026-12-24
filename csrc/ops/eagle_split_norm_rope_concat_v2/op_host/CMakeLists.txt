@@ -1,0 +1,5 @@
+add_ops_compile_options(OP_NAME EagleSplitNormRopeConcatV2 OPTIONS --cce-auto-sync=off)
+target_sources(op_host_aclnn PRIVATE eagle_split_norm_rope_concat_v2_def.cpp)
+target_sources(optiling PRIVATE eagle_split_norm_rope_concat_v2_tiling.cpp)
+target_sources(opsproto PRIVATE eagle_split_norm_rope_concat_v2_proto.cpp)
+target_include_directories(optiling PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
