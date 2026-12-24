@@ -60,12 +60,25 @@ class TestShareMemoryManager(unittest.TestCase):
         self.mock_socket = MagicMock()
         self.mock_socket.setsockopt.return_value = None
         # recv() now returns SafeUnpickler-serialized bytes (the NPU share handle).
-        self.mock_socket.recv.return_value = safe_dumps(123456)
+        # 握手协议需要按轮次返回 READY / RECV_OK：固定返回整数值会让新握手无限等待（无超时的 mock）
+        self.mock_socket.recv.side_effect = [
+            b"READY:1:1",
+            b"RECV_OK:1:1",
+            safe_dumps((2, 123456)),
+            b"READY:2:1",
+            b"RECV_OK:2:1",
+        ]
         mock_zmq_ctx.socket.return_value = self.mock_socket
 
         self.mock_socket.reset_mock()
-        # reset_mock clears return_value too, so re-arm it after reset.
-        self.mock_socket.recv.return_value = safe_dumps(123456)
+        # reset_mock clears side_effect too, so re-arm it after reset.
+        self.mock_socket.recv.side_effect = [
+            b"READY:1:1",
+            b"RECV_OK:1:1",
+            safe_dumps((2, 123456)),
+            b"READY:2:1",
+            b"RECV_OK:2:1",
+        ]
 
         self.device_id = 0
         self.world_size = 3

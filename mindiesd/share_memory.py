@@ -43,6 +43,24 @@ def _validate_init_args(instance_world_size: int, instance_id: int, master_addr:
     return master_addr.strip()
 
 
+def _validate_derived_ports(device_id: int, base_port: int) -> int:
+    """推导端口（pub = base + device + 100, rep = pub + 1）必须落在 (0, 65535]。
+
+    未先校验会在构造中途抛错——若此时旧管理器已被关闭/清空，既有的可用状态就被破坏了。
+    """
+    pub_port = base_port + device_id + 100
+    rep_port = pub_port + 1
+    if not (0 < pub_port <= 65535):
+        raise ParametersInvalid(
+            f"derived pub port {pub_port} out of range (base_port={base_port}, device_id={device_id})"
+        )
+    if not (0 < rep_port <= 65535):
+        raise ParametersInvalid(
+            f"derived rep port {rep_port} out of range (base_port={base_port}, device_id={device_id})"
+        )
+    return rep_port
+
+
 class ShareMemoryManager:
     def __init__(
         self, instance_world_size: int, instance_id: int, master_addr: str = "127.0.0.1", base_port: int = 5555
@@ -61,6 +79,7 @@ class ShareMemoryManager:
 
         self.pub_port = self.base_port + self.device_id + 100
         self.rep_port = self.pub_port + 1
+        _validate_derived_ports(self.device_id, self.base_port)
 
         # issue #119 健壮性 4：推导端口范围校验（pub/rep 两个都要查）
         for port in (self.pub_port, self.rep_port):
@@ -81,11 +100,12 @@ class ShareMemoryManager:
         else:
             self._expect_seq = 0
             self.sub_socket = ZMQ_CONTEXT.socket(zmq.SUB)
-            self.sub_socket.connect(f"tcp://{self.master_addr}:{self.pub_port}")
+            # 反序列化上限闸 1：socket 层拒绝超限帧 —— MAXMSGSIZE 只对"设置之后建立的连接"生效，
+            # 因此必须在 connect 之前设置（否则首条连接不受保护）
+            self.sub_socket.setsockopt(zmq.MAXMSGSIZE, _MAX_HANDLE_FRAME_BYTES)
             self.sub_socket.setsockopt(zmq.SUBSCRIBE, b"")
             self.sub_socket.setsockopt(zmq.RCVTIMEO, 5000)
-            # 反序列化上限闸 1：socket 层拒绝超限帧
-            self.sub_socket.setsockopt(zmq.MAXMSGSIZE, _MAX_HANDLE_FRAME_BYTES)
+            self.sub_socket.connect(f"tcp://{self.master_addr}:{self.pub_port}")
 
             self.req_socket = ZMQ_CONTEXT.socket(zmq.REQ)
             self.req_socket.connect(f"tcp://{self.master_addr}:{self.rep_port}")
@@ -243,6 +263,13 @@ class ShareMemoryManager:
             raise TimeoutError(f"Device {self.instance_id} timeout waiting master reply to {msg.split(':')[0]}") from e
 
 
+def _split_handle(payload):
+    """广播负载拆成 (handle, name)。兼容只有 handle 的旧调用形状。"""
+    if isinstance(payload, tuple) and len(payload) == 2 and isinstance(payload[1], str):
+        return payload[0], payload[1]
+    return payload, None
+
+
 def _parse_req_msg(msg) -> tuple:
     """解析 slave 的 REQ 消息：(kind, seq, instance_id)；非法格式返回 ("?", -1, "")。"""
     try:
@@ -273,6 +300,8 @@ def init_share_memory(
     global manager
     # 先做参数校验：非法参数不得破坏既有管理器（此前 close() 后构造失败会留下僵尸单例）
     master_addr = _validate_init_args(instance_world_size, instance_id, master_addr, base_port)
+    # 推导端口校验同样要在关闭旧管理器之前完成（base_port + device_id + 101 可能越界）
+    _validate_derived_ports(torch.npu.current_device(), base_port)
     old = manager
     manager = None
     if old is not None:
@@ -382,8 +411,14 @@ def share_memory(
     # 去重键 = (源 storage 基址, storage_offset)：同一 storage 的不同偏移视图是不同数据，
     # 不得并入同一 tie 组（否则切片权重会被静默覆盖）。
     shared_storages = {}
-    for _, param in list(module.named_parameters()) + list(module.named_buffers()):
-        key = (param.untyped_storage().data_ptr(), param.storage_offset())
+    for param_name, param in list(module.named_parameters()) + list(module.named_buffers()):
+        key = (
+            param.untyped_storage().data_ptr(),
+            param.storage_offset(),
+            tuple(param.shape),
+            str(param.dtype),
+            tuple(param.stride()),
+        )
         # 源侧属性必须在迁移前捕获：迁移后 param.data = <cast 结果> 会让 param.dtype 变成
         # cast_dtype，若此时再记录/比较会导致 slave 侧 tie 判定恒不相等（评审 #905-③）。
         src_dtype = param.dtype
@@ -398,21 +433,26 @@ def share_memory(
             cast_dtype = src_dtype
 
         if key in shared_storages:
-            first, first_shape, first_dtype, first_stride = shared_storages[key]
-            # tie 判定基于"源侧"属性（主从两侧一致）：形状/dtype/stride 全一致才是同一数据视图；
-            # 转置（同 ptr/offset/shape 但 stride 不同）等视图必须独立迁移，静默合并 = 数据损坏
-            if first_shape == src_shape and first_dtype == src_dtype and first_stride == src_stride:
-                param.data = first  # tie 保持：映射到已共享的 NPU storage
-                continue
+            # key 已含 (data_ptr, offset, shape, dtype, stride)：命中等价于同一数据视图，
+            # 直接复用已共享 storage（不同视图各自独立成 key，不会互相覆盖缓存）
+            param.data = shared_storages[key][0]
+            continue
 
         if sm_manager.instance_id == 0:
             param.data = param.to(device=target_device, dtype=cast_dtype)
             local_storage = param.untyped_storage()._share_npu_()
-            sm_manager.broadcast_handle(local_storage)
+            # R1-1：广播 (handle, param_name)，让从端校验两端 tie 分组同构
+            sm_manager.broadcast_handle((local_storage, param_name))
         else:
             # slave 侧显式使用 cast_dtype，与 master 写入共享 storage 的实际 dtype 一致
             new_tensor = torch.empty_like(param, dtype=cast_dtype, device=target_device)
-            recv_storage = sm_manager.broadcast_handle(None)
+            recv_storage, got_name = _split_handle(sm_manager.broadcast_handle(None))
+            if got_name is not None and got_name != param_name:
+                raise ParametersInvalid(
+                    f"share_memory: instance {sm_manager.instance_id} expects parameter '{param_name}' "
+                    f"but master broadcast '{got_name}' — the two processes must build the module "
+                    "identically (same parameter names and same tied weights)"
+                )
             rebuild_storage = torch.UntypedStorage._new_shared_npu(*recv_storage)  # pylint: disable=no-member
             new_tensor.set_(rebuild_storage)
             param.data = new_tensor.view(param.shape)

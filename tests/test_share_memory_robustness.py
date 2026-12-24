@@ -618,6 +618,42 @@ class TestTiedStorageDedup(unittest.TestCase):
 
         self.assertEqual(len(share_calls), 2, "形状不同的视图应各自迁移")
 
+    def test_interleaved_views_do_not_clobber_each_other(self):
+        """R1-2 回归：同一 storage 的原视图→转置视图→原视图（另一 Parameter）交替出现时，
+        不能互相覆盖去重缓存（否则第三个参数会丢失共享关系）。
+        """
+        share_calls = []
+        torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        msm.manager = mgr
+
+        big = torch.randn(8, 8)
+        m = nn.Module()
+        m.a = nn.Parameter(big)  # 原视图
+        m.b = nn.Parameter(big.t())  # 转置视图（同 ptr/offset，但 stride 不同）
+        m.c = nn.Parameter(big.view(-1))  # 原数据的另一视图
+        share_memory(m, device="npu:0")
+        # 三种不同视图 → 三次独立共享，互不覆盖
+        self.assertEqual(len(share_calls), 3)
+        self.assertTrue(torch.equal(m.b.detach(), big.t()))
+        self.assertTrue(torch.equal(m.a.detach(), big))
+
+    def test_master_broadcast_carries_param_name(self):
+        """R1-1 回归：master 广播必须携带参数名，供 slave 校验两端 tie 分组同构。"""
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        msm.manager = mgr
+        torch.UntypedStorage._share_npu_ = lambda self, *a, **k: ("h",)
+        m = nn.Module()
+        m.a = nn.Parameter(torch.randn(8, 8))
+        share_memory(m, device="npu:0")
+        payload = mgr.broadcast_handle.call_args.args[0]
+        self.assertIsInstance(payload, tuple)
+        self.assertEqual(payload[1], "a", "广播负载应携带参数名用于从端同构校验")
+        # 清理遍历对象（同 pytest 模块级 torch.npu 桩已由 setUp 安装）
+        del self
+
     def test_transposed_view_not_silently_merged(self):
         """审计纠偏①回归：同 storage 同 offset 同 shape 的转置视图（stride 不同）
         不得被判为 tie 静默合并——那是数据损坏级回归。

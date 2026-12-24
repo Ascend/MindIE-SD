@@ -62,7 +62,8 @@ share_memory(module, device=None, dtype=None)
 不进入共享路径。共享同一底层 storage 的参数（如 tie weights）在迁移后仍保持共享，仅按唯一
 storage 共享/重建一次；形状/dtype/stride 不一致的视图（如转置）不做合并，各自独立迁移。
 
-非法参数（模块类型、dtype 类型、参数共享同一 storage 但形状/dtype 矛盾）抛出 `ParametersInvalid`；
+非法参数（模块类型、dtype 类型）抛出 `ParametersInvalid`；同一 storage 的不同视图（形状/dtype/stride 不同）
+各自独立迁移，不视为冲突；
 子进程等待共享句柄超时抛出 `TimeoutError`。
 
 ### 使用示例
