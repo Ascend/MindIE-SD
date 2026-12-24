@@ -81,10 +81,8 @@ class TestQuantizedAdmission(unittest.TestCase):
 class TestRingMetadata(unittest.TestCase):
     def test_ring_partial_owner_on_one_cpu(self):
         # Owner 1 has one valid row. Owner 0 has a full block and arrives only after wait().
-        cfg = SimpleNamespace(
-            cp_rank=1, cp_size=2, block_size_kv=128, ulysses_size=1, local_seq_len=128, valid_seq_len=129
-        )
-        plan = SimpleNamespace(config=cfg)
+        cfg = pkg.config.ParallelConfig(1, 0, 2, 128, 1, 128, 1, (), 129, "mix", "rf_v3", 128, cp_rank=1)
+        plan = pkg.geometry.derive_plan(cfg, quant_block_size=64, pool_mapping=pkg.geometry.build_pool_mapping(cfg))
         quantizer = pkg.distributed_quant.MixQuantizer(plan)
         transport = Mock()
         ring = pkg.cp_strategy.RingStrategy(plan, quantizer, SimpleNamespace(cp_group=sentinel.cp), transport)

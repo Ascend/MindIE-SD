@@ -55,15 +55,41 @@ def eqbsa(q, kv, mask, *, scale, inner_precise, fmt: QuantizationFormat):
     )
 
 
-def resolve_ring_merge(device):
-    """Return the optional A5 backend for the D=128 contract checked at the DSA entry."""
+def _has_a5_triton(device):
     if device.type != "npu":
-        return None
+        return False
 
     from mindiesd.layers.triton_utils import _TRITON_ON_ASCEND
     from mindiesd.utils.get_platform import is_a5_device
 
-    if not _TRITON_ON_ASCEND or not is_a5_device():
+    return _TRITON_ON_ASCEND and is_a5_device()
+
+
+@lru_cache(maxsize=8)
+def resolve_mix_encoding(device):
+    """Use fused BSND encoders only on A5. Other devices use the PyTorch reference."""
+    if not _has_a5_triton(device):
+        return None
+
+    from mindiesd.layers import _distributed_mix_quant_triton
+
+    return _distributed_mix_quant_triton
+
+
+@lru_cache(maxsize=8)
+def resolve_mxfp8_v(device):
+    """Keep the native MXFP8 path available on devices without A5 Triton."""
+    if not _has_a5_triton(device):
+        return None
+
+    from mindiesd.layers import _distributed_mxfp8_quant_triton
+
+    return _distributed_mxfp8_quant_triton
+
+
+def resolve_ring_merge(device):
+    """Return the optional A5 backend for the D=128 contract checked at the DSA entry."""
+    if not _has_a5_triton(device):
         return None
 
     from mindiesd.layers._attention_merge_triton import merge_attention_partials

@@ -77,6 +77,13 @@ class MixQuantizer:
     def __init__(self, plan):
         self.config = plan.config
         self.plan = plan
+        row = plan.pool_mapping.rows[self.config.ulysses_rank]
+        size = self.fmt.token_group_size
+        # Keep the global reduction slot even if this rank owns only a fragment.
+        lookup = {block: slot for slot, block in enumerate(plan.boundary_blocks)}
+        left = lookup.get(row.start // size, -1)
+        right = lookup.get((row.stop - 1) // size, -1)
+        self._slots = (left, right) if row.valid_rows and max(left, right) >= 0 else ()
 
     def restore_quant_scales(self, received_scales, retained_scales, head_id):
         """Take per-block maxima across U sources and slice the local V table by head."""
@@ -112,21 +119,25 @@ class MixQuantizer:
         first, lead = divmod(row.start, group_size)
         maxima = q.new_zeros((len(geometry.boundary_blocks), 2, cfg.heads), dtype=torch.float32)
         provisional = []
+        encoders = _layers.resolve_mix_encoding(q.device)
         for index, x in enumerate((q, k)):
-            rows = x[0, :valid]
             scales = x.new_zeros((geometry.quant_blocks, cfg.heads), dtype=self.fmt.qk_scale_dtype)
-            payload = torch.zeros_like(x, dtype=self.fmt.qk_payload_dtype, memory_format=torch.contiguous_format)
-            if valid:
-                amax = rows.abs().amax(-1)
-                padded = torch.nn.functional.pad(amax, (0, 0, lead, -(lead + valid) % group_size))
-                blocks = padded.view(-1, group_size, cfg.heads).amax(1).float()
-                for slot, block in enumerate(geometry.boundary_blocks):
-                    if first <= block < first + len(blocks):
-                        maxima[slot, index].copy_(blocks[block - first])
-                steps = blocks * (1 / 127)
-                scales[first : first + len(blocks)].copy_(steps)
-                payload[0, :valid].copy_(self._encode_qk(rows, steps, lead))
-            provisional.append((rows, payload, scales))
+            if encoders is not None and valid:
+                payload = encoders.encode_mix_qk(x, scales, maxima, index, row.start, valid, self._slots)
+            else:
+                payload = torch.zeros_like(x, dtype=self.fmt.qk_payload_dtype, memory_format=torch.contiguous_format)
+                if valid:
+                    rows = x[0, :valid]
+                    amax = rows.abs().amax(-1)
+                    padded = torch.nn.functional.pad(amax, (0, 0, lead, -(lead + valid) % group_size))
+                    blocks = padded.view(-1, group_size, cfg.heads).amax(1).float()
+                    for slot, block in enumerate(geometry.boundary_blocks):
+                        if first <= block < first + len(blocks):
+                            maxima[slot, index].copy_(blocks[block - first])
+                    steps = blocks * (1 / 127)
+                    scales[first : first + len(blocks)].copy_(steps)
+                    payload[0, :valid].copy_(self._encode_qk(rows, steps, lead))
+            provisional.append((x, payload, scales))
         vmax = (
             v[:, :valid].abs().amax(1).float() if valid else v.new_zeros((1, cfg.heads, cfg.dim), dtype=torch.float32)
         )
@@ -140,8 +151,24 @@ class MixQuantizer:
         provisional, v = local.intermediate
         split = len(plan.boundary_blocks) * 2 * cfg.heads
         edges = aligned[:split].reshape(len(plan.boundary_blocks), 2, cfg.heads)
+        encoders = _layers.resolve_mix_encoding(v.device)
+        (q, query, qs), (k, key, ks) = provisional
+        if encoders is not None and self._slots:
+            encoders.encode_mix_qk_boundary(q, k, query, key, qs, ks, edges, row.start, row.valid_rows, self._slots)
+        elif self._slots:
+            self._repair_edges(provisional, edges)
+
+        # The MAX reduction already yields FP32, the Mix V scale dtype.
+        vscale = aligned[split:].view(1, cfg.heads, cfg.dim) / 448.0
+        valid = row.stop - row.start
+        encode_v = encoders.encode_mix_v if encoders is not None else self._encode_v
+        v8 = encode_v(v, vscale, valid)
+        return QuantizedQKV(self.precision, LayerQKV(query, key, v8), QKVScales(qs.T, ks.T), QKVScales(v=vscale))
+
+    def _repair_edges(self, provisional, edges):
+        row = self.plan.pool_mapping.rows[self.config.ulysses_rank]
         group_size = self.fmt.token_group_size
-        for slot, block in enumerate(plan.boundary_blocks):
+        for slot, block in enumerate(self.plan.boundary_blocks):
             begin = max(row.start, block * group_size) - row.start
             end = min(row.stop, (block + 1) * group_size) - row.start
             if end <= begin:
@@ -150,15 +177,8 @@ class MixQuantizer:
                 step = edges[slot, index] * (1 / 127)
                 scales[block].copy_(step)
                 divisor = step.masked_fill(step == 0, 1)
-                fixed = torch.round(rows[begin:end].float() / divisor[:, None])
+                fixed = torch.round(rows[0, begin:end].float() / divisor[:, None])
                 payload[0, begin:end].copy_(fixed.to(self.fmt.qk_payload_dtype))
-
-        # The MAX reduction already yields FP32, the Mix V scale dtype.
-        vscale = aligned[split:].view(1, cfg.heads, cfg.dim) / 448.0
-        valid = row.stop - row.start
-        v8 = self._encode_v(v, vscale, valid)
-        (_, query, qs), (_, key, ks) = provisional
-        return QuantizedQKV(self.precision, LayerQKV(query, key, v8), QKVScales(qs.T, ks.T), QKVScales(v=vscale))
 
     @classmethod
     def select_key_scales_for_exchange(cls, scales, window):
@@ -225,6 +245,11 @@ class Mxfp8Quantizer:
 
         row = geometry.pool_mapping.rows[cfg.ulysses_rank]
         valid = row.stop - row.start
+        backend = _layers.resolve_mxfp8_v(v.device)
+        if backend is not None:
+            maxima = backend.reduce_mxfp8_v(v, row.start, valid, geometry.quant_blocks)
+            return LocalQuantizationResult((q8, k8, qs, ks, v, row), maxima)
+
         size = self.fmt.token_group_size
         first, lead = divmod(row.start, size)
         count = (lead + valid + size - 1) // size if valid else 0
@@ -237,8 +262,8 @@ class Mxfp8Quantizer:
             maxima[first : first + count].copy_(tiles.abs().amax(dim=1))
         return LocalQuantizationResult((q8, k8, qs, ks, tiles, first, lead, valid), maxima)
 
-    def finalize_quantization(self, local, aligned_stats):
-        q8, k8, qs, ks, tiles, first, lead, valid = local.intermediate
+    def _finalize_native_v(self, q8, state, aligned_stats):
+        tiles, first, lead, valid = state
         v8 = torch.zeros_like(q8, dtype=torch.uint8)
         if valid:
             v8[0, :valid].copy_(self._encode_v(tiles, aligned_stats, first, lead, valid))
@@ -251,12 +276,24 @@ class Mxfp8Quantizer:
         vs = _layers.encode_mxfp8_scales(maxima, scale_dtype=self.fmt.v_scale_dtype)
         vs = vs.unflatten(0, (-1, 2)).permute(2, 0, 3, 1).contiguous()
 
+        return v8.view(self.fmt.v_payload_dtype), vs
+
+    def finalize_quantization(self, local, aligned_stats):
+        q8, k8, qs, ks, *state = local.intermediate
+        backend = _layers.resolve_mxfp8_v(q8.device)
+        if backend is None:
+            v8, vs = self._finalize_native_v(q8, state, aligned_stats)
+        else:
+            v, row = state
+            vs = backend.encode_mxfp8_v_scales(aligned_stats)
+            v8 = backend.encode_mxfp8_v(v, vs, row.start, row.valid_rows)
+
         def per_head(scales):
             return scales[0].transpose(0, 1).reshape(self.config.heads, -1)
 
         return QuantizedQKV(
             self.precision,
-            LayerQKV(q8, k8, v8.view(self.fmt.v_payload_dtype)),
+            LayerQKV(q8, k8, v8),
             QKVScales(per_head(qs), per_head(ks)),
             QKVScales(v=vs),
         )

@@ -14,6 +14,7 @@
 
 from collections import Counter
 import importlib
+import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -21,6 +22,80 @@ import pytest
 import torch
 
 from UT.kernel_unit.triton_cpu import install
+
+
+def test_mxfp8_v_encoding(monkeypatch):
+    from mindiesd._parallel import _layers
+
+    monkeypatch.setattr(_layers, "_has_a5_triton", lambda device: True)
+    kernel = _layers.resolve_mxfp8_v.__wrapped__(torch.device("cpu"))
+    language = install(monkeypatch, kernel)
+    language.cdiv = kernel.triton.cdiv
+    # A non-contiguous shard starts inside a group. Its first scale comes from a peer.
+    rng = torch.Generator().manual_seed(33)
+    x = torch.randn(1, 83, 3, 5, 128, generator=rng).bfloat16()[:, :, 2]
+    x[:, :, 0] = 0
+    x[0, 0, 0, 7] = -0.0
+    x[:, 75:] = 512
+    maxima = kernel.reduce_mxfp8_v(x, 56, 75, 5)
+    full = torch.zeros(160, 5, 128)
+    full[56:131] = x[0, :75].float()
+    expected = full.view(5, 32, 5, 128).abs().amax(1)
+    assert torch.equal(maxima, expected)
+    maxima[1, 1] = 8
+    maxima[0, 2, 0] = float("inf")
+    scales = kernel.encode_mxfp8_v_scales(maxima)
+    raw = _layers.encode_mxfp8_scales(maxima.bfloat16(), scale_dtype=torch.uint8)
+    assert scales.is_contiguous()
+    assert torch.equal(scales.permute(1, 3, 0, 2).flatten(0, 1)[:5], raw)
+    assert not scales[:, -1, :, 1].any()
+    factors = (127 - raw.int()).float().exp2().repeat_interleave(32, 0)[56:131]
+    ref = (x[:, :75].float() * factors).clamp(-448, 448).to(torch.float8_e4m3fn)
+    out = kernel.encode_mxfp8_v(x, scales, 56, 75).view(torch.uint8)
+    assert torch.equal(out[:, :75], ref.view(torch.uint8))
+    assert not out[:, 75:].any()
+
+
+def test_mix_encoding(monkeypatch):
+    from mindiesd._parallel import _layers
+
+    lib = SimpleNamespace(rint=torch.round)
+    monkeypatch.setattr(sys.modules["triton.language.extra.cann"], "libdevice", lib, raising=False)
+    monkeypatch.setattr(_layers, "_has_a5_triton", lambda device: True)
+    kernel = _layers.resolve_mix_encoding.__wrapped__(torch.device("cpu"))
+    language = install(monkeypatch, kernel)
+    language.cdiv = kernel.triton.cdiv
+    language.fma = lambda a, b, c: (a.double() * b.double() + c.double()).float()
+
+    # The shard intersects two split groups, with a full group between them.
+    x = torch.arange(100 * 2 * 5 * 128).remainder(31).bfloat16().reshape(1, 100, 2, 5, 128)[:, :, 0]
+    assert not x.is_contiguous()
+    x[:, :, 0] = 0
+    x[0, 0, 0, 0] = -0.0
+    x[:, 98:] = 500
+    scales = torch.zeros(6, 5)
+    maxima = torch.zeros(4, 2, 5)
+    slots = (1, 2)
+    qk = kernel.encode_mix_qk(x, scales, maxima, 0, 160, 98, slots)
+    assert torch.equal(maxima[1, 0], x[0, :32].abs().amax((0, 2)).float())
+    assert torch.equal(maxima[2, 0], x[0, 96:98].abs().amax((0, 2)).float())
+    assert torch.equal(scales[3], x[0, 32:96].abs().amax((0, 2)).float() * (1 / 127))
+    assert not scales[[0, 1, 2, 4, 5]].any()
+    maxima[1:3, 0] = 63.5
+    maxima[1:3, 1] = 127
+    k8, ks = torch.zeros_like(qk), torch.zeros_like(scales)
+    kernel.encode_mix_qk_boundary(x, -x, qk, k8, scales, ks, maxima, 160, 98, slots)
+    assert torch.equal(qk[:, :32], (x[:, :32] * 2).to(torch.int8))
+    assert torch.equal(k8[:, 96:98], -x[:, 96:98].to(torch.int8))
+    assert torch.equal(scales[[2, 4]], torch.full((2, 5), 0.5))
+    assert torch.equal(ks[[2, 4]], torch.ones(2, 5))
+    assert not qk[:, 98:].any()
+    target = torch.round(x[:, 32:96].float() / scales[3].clamp_min(1e-8)[:, None])
+    assert torch.equal(qk[:, 32:96], target.to(torch.int8))
+    scale = torch.arange(128).remainder(4).add(1).float().expand(1, 5, 128).contiguous()
+    v = kernel.encode_mix_v(x, scale, 98).view(torch.uint8)
+    expected = (x[:, :98].float() / scale).to(torch.float8_e4m3fn)
+    assert torch.equal(v[:, :98], expected.view(torch.uint8)) and not v[:, 98:].any()
 
 
 def test_ring_merge(monkeypatch):

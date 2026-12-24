@@ -52,3 +52,45 @@ class TestMix(unittest.TestCase):
                         torch.testing.assert_close(getattr(c.scales_to_send, name)[:, j], scale[:, j])
             self.assertTrue(torch.equal(actual[:, :valid], target.view(torch.uint8)), name)
             self.assertFalse(actual[:, valid:].any())
+
+    @unittest.skipUnless(hasattr(torch, "npu") and torch.npu.is_available(), "requires Ascend")
+    def test_mix_encoders(self):
+        encoders = pkg.distributed_quant._layers.resolve_mix_encoding(torch.device("npu"))
+        if encoders is None:
+            self.skipTest("requires A5 Triton")
+        for rows, valid in [(128, 125), (72, 139), (35, 129), (65, 67)]:
+            with self.subTest(rows=rows):
+                self._check_shards(rows, valid, encoders)
+
+    def _check_shards(self, rows, valid, encoders):
+        # Aligned, split on both ends, a group spanning three ranks, and an empty shard.
+        from unittest.mock import patch
+
+        n, heads = 4, 5
+        x = torch.arange(n * rows * 3 * heads * 128).remainder(97).sub(48).bfloat16()
+        x = x.view(1, n * rows, 3, heads, 128)
+        x[:, :, :, 0] = 0
+        x[0, 0, 2, 0, 0] = -0.0
+        x[:, valid:] = 500
+        x = x.to("npu")
+        inputs = []
+        for rank in range(n):
+            cfg = pkg.config.ParallelConfig(n, rank, 1, rows, heads, 128, 1, (), valid, "mix", "rf_v3", 128)
+            plan = pkg.geometry.derive_plan(cfg, quant_block_size=64, pool_mapping=pkg.geometry.build_pool_mapping(cfg))
+            shard = x[:, rank * rows : (rank + 1) * rows].unbind(2)
+            self.assertFalse(shard[0].is_contiguous())
+            inputs.append((pkg.distributed_quant.MixQuantizer(plan), shard))
+
+        def encode(backend):
+            with patch.object(pkg.distributed_quant._layers, "resolve_mix_encoding", return_value=backend):
+                parts = [codec.prepare_local_quantization(*shard) for codec, shard in inputs]
+                stats = torch.stack([p.stats for p in parts]).amax(0)
+                return [codec.finalize_quantization(p, stats) for (codec, _), p in zip(inputs, parts)]
+
+        for actual, ref in zip(encode(encoders), encode(None)):
+            for name in "qkv":
+                a, b = getattr(actual.payload, name), getattr(ref.payload, name)
+                self.assertTrue(torch.equal(a.view(torch.uint8), b.view(torch.uint8)), name)
+            for name in "qk":
+                self.assertTrue(torch.equal(getattr(actual.scales_to_send, name), getattr(ref.scales_to_send, name)))
+            self.assertTrue(torch.equal(actual.retained_scales.v, ref.retained_scales.v))
