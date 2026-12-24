@@ -1,0 +1,6 @@
+[
+  {"name": "p1_red_kite",    "prompt": "a red kite over a mountain lake",                 "seed": 282},
+  {"name": "p2_corgi_beach", "prompt": "a corgi running along a sandy beach at sunset",   "seed": 283},
+  {"name": "p3_clouds_city", "prompt": "a timelapse of clouds drifting over a city skyline", "seed": 284},
+  {"name": "p4_panda_bamboo","prompt": "a panda chewing bamboo in a bamboo forest",       "seed": 285}
+]
