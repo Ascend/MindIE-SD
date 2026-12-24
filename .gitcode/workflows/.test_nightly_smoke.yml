@@ -17,7 +17,7 @@ on:
       artifact_name_prefix:
         required: false
         type: string
-        default: ""
+        default: "A2-"
       testcase_repo:
         required: false
         type: string
@@ -36,7 +36,7 @@ on:
       artifact_name_prefix:
         required: false
         type: string
-        default: "a2-"
+        default: "A2-"
       testcase_repo:
         required: false
         type: string
@@ -125,6 +125,48 @@ jobs:
           overwrite: true
           if-no-files-found: error
           retention-days: 7
+
+      - name: publish smoke parameter table
+        env:
+          SMOKE_TESTCASE_CONFIG_FILE: ${{ inputs.testcase_config_file }}
+          SMOKE_IMAGE_LABEL: ${{ inputs.image_label }}
+          SMOKE_ARTIFACT_NAME_PREFIX: ${{ inputs.artifact_name_prefix }}
+          SMOKE_TESTCASE_REPO: ${{ inputs.testcase_repo }}
+        run: |
+          python3 - <<'PY'
+          import os
+
+          prefix = os.environ["SMOKE_ARTIFACT_NAME_PREFIX"]
+          rows = [
+              (
+                  "testcase_config_file",
+                  os.environ["SMOKE_TESTCASE_CONFIG_FILE"],
+                  "pytest-infra 仓库中的冒烟用例配置文件",
+              ),
+              (
+                  "image_label",
+                  os.environ["SMOKE_IMAGE_LABEL"],
+                  "用于冒烟测试的完整镜像引用",
+              ),
+              ("artifact_name_prefix", prefix, ""),
+              ("testcase_repo", os.environ["SMOKE_TESTCASE_REPO"], ""),
+              ("testcase_branch", "main", ""),
+              ("archive_log_dir", "/tmp/pytest-orch/workspace/nightly-artifacts", ""),
+          ]
+
+          def markdown_cell(value):
+              return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+          with open(os.environ["ATOMGIT_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"### 冒烟测试参数（{markdown_cell(prefix)}）\n\n")
+              summary.write("| 参数名称 | 值 | 描述 |\n| --- | --- | --- |\n")
+              for name, value, description in rows:
+                  summary.write(
+                      f"| {markdown_cell(name)} | {markdown_cell(value)} | "
+                      f"{markdown_cell(description)} |\n"
+                  )
+              summary.write("\n")
+          PY
 
       - name: cleanup case-logs dirs
         continue-on-error: true

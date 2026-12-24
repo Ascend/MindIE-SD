@@ -153,28 +153,13 @@ RUN PYTHON_BIN="$(command -v python3.12)" && \
     cp /usr/local/bin/pip /usr/local/bin/pip3 && \
     chmod +x /usr/local/bin/pip /usr/local/bin/pip3 && \
     if TORCHRUN_BIN="$(command -v torchrun)"; then ln -sf "${TORCHRUN_BIN}" /usr/local/bin/torchrun; fi && \
-    /usr/local/bin/python3 -m pip --version && \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server && \
-    rm -rf /var/lib/apt/lists/* && \
-    if ! id runner >/dev/null 2>&1; then useradd -m -s /bin/bash runner; fi && \
-    mkdir -p /run/sshd /home/runner/.ssh /etc/ssh/sshd_config.d && \
-    chmod 700 /home/runner/.ssh && \
-    chown -R runner:runner /home/runner/.ssh && \
-    printf '%s\n' 'PubkeyAuthentication yes' 'PasswordAuthentication yes' 'PermitRootLogin yes' \
-        > /etc/ssh/sshd_config.d/99-pytest-orch.conf
+    /usr/local/bin/python3 -m pip --version
 # --------------------------------------------------------------------------
 # Entrypoint & CMD
-#   sshd 由独立的 entrypoint 任务按需拉起，避免镜像被直接 docker run 时就暴露 22 端口。
-#   pytest-orch 依赖 sshd，默认启动；设置 ENABLE_SSHD=0 可在不启动 sshd 的情况下运行容器。
 # --------------------------------------------------------------------------
 RUN printf '%s\n' \
         '#!/bin/bash' \
         '/bin/bash /usr/local/bin/banner.sh /bin/true' \
-        'if [ "${ENABLE_SSHD:-1}" != "0" ]; then' \
-        '    ssh-keygen -A' \
-        '    /usr/sbin/sshd' \
-        'fi' \
         'exec "$@"' \
         > /usr/local/bin/entrypoint.sh && \
     chmod +x /usr/local/bin/entrypoint.sh

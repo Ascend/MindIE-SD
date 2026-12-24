@@ -2,16 +2,17 @@ name: test_Nightly-MindIE-SD-buildkit
 # Omni daily image chain (remote BuildKit via the shared build-and-push script):
 #   oidc/build-and-push.sh from pipelineascode/buildkit-dev@v2.1.1
 #   6 lanes = {a2, a3, a5} x {arm64, x86_64}, expanded from one matrix job.
-#   stamp allocates one shared build number; then x86/ARM wheel jobs build and upload cp312 ABI1 wheels.
+#   stamp allocates one shared build number; then x86/ARM wheel jobs build and upload cp312 ABI1 wheels
+#   plus expose build metadata as job outputs, which are summarized in GitCode.
 #   After both wheel jobs succeed, six lanes run independently: build/push, export, and obs-upload.
 #   All six lanes run concurrently without a per-device dependency chain. Each lane retries its
 #   BuildKit invocation up to three times because the shared remote service can disconnect transiently.
-# Each lane builds docker/omni/daily/Dockerfile.<device>.ubuntu with the repository root as build context.
+# Each lane builds docker/omni/daily_test/Dockerfile.<device>.ubuntu with the repository root as build context.
+# Those images are pushed and archived to OBS unchanged. Only A2/A5 arm64 get separate SSH-enabled
+# smoke images, built from the pushed image and published under the smoke-test tags.
 #   Wheel acquisition is controlled by the selected branch's Dockerfile; wheels are downloaded over
 #   anonymous HTTPS with wget, without passing OBS credentials to the image build.
-# The dockerfile_url ref must be the branch that actually carries these files: ljx_test.
-#   (master does not contain docker/omni/daily, so a master URL fails with
-#    "Dockerfile not found in cloned context"; the ref is derived from the blob URL.)
+# The dockerfile_url ref must be the branch that carries these files: dev.
 # What the old CodeArts shell did and how it maps here:
 #   ORIGINAL_IMAGE -> images_sync/vllm-omni:<tag>      => OMNI_BASE_IMAGE build arg; the source tag is read from the Dockerfile
 #   sed PIP_EXTRA_INDEX_URL mirrors.huaweicloud -> repo.huaweicloud
@@ -25,8 +26,8 @@ name: test_Nightly-MindIE-SD-buildkit
 #                                                          docker-loadable tar.gz and uploads it with manifest.json to
 #                                                          obs://mindie/artifact/gitcode/mindiesd_vllm_omni_test/<branch>/<ts>/.
 #                                                          OBS_AK / OBS_SK come from repository variables.
-#   A2 extra push atlas-ci/mindie:latest_test           => after the A2/arm64 build, crane cp publishes the same image
-#                                                          digest under latest; other lanes skip it and no seventh build runs.
+#   A2/A5 smoke tags                                  => separate SSH-enabled derivative images; OBS archives remain
+#                                                          the original images without SSH.
 # Version: MINDIESD_VERSION / package_name default to 3.3.0 (same as the Dockerfile ARG defaults).
 # Wheel selection: four inputs, all with defaults (branch=dev / release_type=daily /
 #   package_name=3.3.0 / mindiesd_version=3.3.0).
@@ -35,7 +36,7 @@ name: test_Nightly-MindIE-SD-buildkit
 #                      build pointer, a mismatch fails the build
 #   package_name    -> Dockerfile build arg; build_version must start with it
 #   mindiesd_version-> Dockerfile build arg; image labels + banner version
-# Wheel-selection BUILD_ARGS below are literals: keep them in sync with the input defaults by hand.
+# Wheel-selection BUILD_ARGS below use the workflow inputs passed from test_Nightly-MindIE-SD.
 #   The SWR tag stays literal (v3.2.0-...), so bump it together with mindiesd_version.
 on:
   workflow_dispatch:
@@ -125,8 +126,8 @@ jobs:
           OBS_SK: "${{ secrets.MINDIE_OBS_SK }}"
         run: |
           set -euo pipefail
-          # Beijing time (UTC+8) with an explicit offset, e.g. 20261126T171117+08:00.
-          TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)+08:00"
+          # Beijing time (UTC+8), e.g. 20261126T171117.
+          TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)"
           mkdir -p stamp
           echo "$TS" > stamp/latest.txt
           echo "build start ts=${TS}"
@@ -181,6 +182,12 @@ jobs:
   Build_wheel_x86:
     name: Build_wheel_x86
     needs: [ stamp ]
+    outputs:
+      wheel_file_name: ${{ steps.build_wheel.outputs.wheel_file_name }}
+      sha256_sum: ${{ steps.build_wheel.outputs.sha256_sum }}
+      commit_id: ${{ steps.build_wheel.outputs.commit_id }}
+      build_time: ${{ steps.build_wheel.outputs.build_time }}
+      object_prefix: ${{ steps.build_wheel.outputs.object_prefix }}
     runs-on: [ self-hosted, mindie, x86, cpu=32 ]
     container:
       image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
@@ -220,6 +227,7 @@ jobs:
           export MINDIE_SD_VERSION_OVERRIDE="3.3.0.dev${BUILDNUMBER//./}"
           source .gitcode/scripts/ccache_env.sh
           python -m build --wheel --no-isolation
+          BUILD_TIME="$(date -u +%Y%m%d%H%M%S)"
           ccache -s || true
           mkdir -p wheel_artifacts
           cp dist/mindiesd-*.whl wheel_artifacts/
@@ -228,6 +236,28 @@ jobs:
             echo "no cp312 x86_64 wheel produced for ${BUILDNUMBER}" >&2
             exit 1
           fi
+          python - "${wheel}" "${BUILD_TIME}" <<'PY'
+          import hashlib
+          import os
+          import subprocess
+          import sys
+
+          wheel_path, build_time = sys.argv[1:]
+          with open(wheel_path, "rb") as wheel:
+              sha256_sum = hashlib.file_digest(wheel, "sha256").hexdigest()
+          commit_id = subprocess.check_output(
+              ["git", "rev-parse", "HEAD"], text=True
+          ).strip()
+          outputs = {
+              "wheel_file_name": os.path.basename(wheel_path),
+              "sha256_sum": sha256_sum,
+              "commit_id": commit_id,
+              "build_time": build_time,
+          }
+          with open(os.environ["ATOMGIT_OUTPUT"], "a", encoding="utf-8") as output:
+              for key, value in outputs.items():
+                  output.write(f"{key}={value}\n")
+          PY
           echo "Built ${wheel}"
           echo "object_prefix=artifact/gitcode/MindIE-SD_test/dev/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
 
@@ -241,10 +271,15 @@ jobs:
           artifact-path: "wheel_artifacts/*.whl"
           object-prefix: "${{ steps.build_wheel.outputs.object_prefix }}"
           if-no-files-found: error
-
   Build_wheel_arm:
     name: Build_wheel_arm
     needs: [ stamp ]
+    outputs:
+      wheel_file_name: ${{ steps.build_wheel.outputs.wheel_file_name }}
+      sha256_sum: ${{ steps.build_wheel.outputs.sha256_sum }}
+      commit_id: ${{ steps.build_wheel.outputs.commit_id }}
+      build_time: ${{ steps.build_wheel.outputs.build_time }}
+      object_prefix: ${{ steps.build_wheel.outputs.object_prefix }}
     runs-on: [ self-hosted, mindie, arm, cpu=32 ]
     container:
       image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
@@ -284,6 +319,7 @@ jobs:
           export MINDIE_SD_VERSION_OVERRIDE="3.3.0.dev${BUILDNUMBER//./}"
           source .gitcode/scripts/ccache_env.sh
           python -m build --wheel --no-isolation
+          BUILD_TIME="$(date -u +%Y%m%d%H%M%S)"
           ccache -s || true
           mkdir -p wheel_artifacts
           cp dist/mindiesd-*.whl wheel_artifacts/
@@ -292,6 +328,28 @@ jobs:
             echo "no cp312 aarch64 wheel produced for ${BUILDNUMBER}" >&2
             exit 1
           fi
+          python - "${wheel}" "${BUILD_TIME}" <<'PY'
+          import hashlib
+          import os
+          import subprocess
+          import sys
+
+          wheel_path, build_time = sys.argv[1:]
+          with open(wheel_path, "rb") as wheel:
+              sha256_sum = hashlib.file_digest(wheel, "sha256").hexdigest()
+          commit_id = subprocess.check_output(
+              ["git", "rev-parse", "HEAD"], text=True
+          ).strip()
+          outputs = {
+              "wheel_file_name": os.path.basename(wheel_path),
+              "sha256_sum": sha256_sum,
+              "commit_id": commit_id,
+              "build_time": build_time,
+          }
+          with open(os.environ["ATOMGIT_OUTPUT"], "a", encoding="utf-8") as output:
+              for key, value in outputs.items():
+                  output.write(f"{key}={value}\n")
+          PY
           echo "Built ${wheel}"
           echo "object_prefix=artifact/gitcode/MindIE-SD_test/dev/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
 
@@ -305,6 +363,162 @@ jobs:
           artifact-path: "wheel_artifacts/*.whl"
           object-prefix: "${{ steps.build_wheel.outputs.object_prefix }}"
           if-no-files-found: error
+  Publish_build_metadata:
+    name: Publish_build_metadata
+    needs: [ Build_wheel_x86, Build_wheel_arm ]
+    runs-on: [ self-hosted, buildkitTest ]
+    env:
+      AMD64_WHEEL_FILE_NAME: ${{ jobs.Build_wheel_x86.outputs.wheel_file_name }}
+      AMD64_SHA256_SUM: ${{ jobs.Build_wheel_x86.outputs.sha256_sum }}
+      AMD64_COMMIT_ID: ${{ jobs.Build_wheel_x86.outputs.commit_id }}
+      AMD64_BUILD_TIME: ${{ jobs.Build_wheel_x86.outputs.build_time }}
+      ARM64_WHEEL_FILE_NAME: ${{ jobs.Build_wheel_arm.outputs.wheel_file_name }}
+      ARM64_SHA256_SUM: ${{ jobs.Build_wheel_arm.outputs.sha256_sum }}
+      ARM64_COMMIT_ID: ${{ jobs.Build_wheel_arm.outputs.commit_id }}
+      ARM64_BUILD_TIME: ${{ jobs.Build_wheel_arm.outputs.build_time }}
+      SD_INPUT_BRANCH: ${{ inputs.branch }}
+      SD_INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+      SD_INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+      SD_INPUT_MINDIESD_VERSION: ${{ inputs.mindiesd_version }}
+      SD_INPUT_WHEEL_BUILDER_IMAGE_TAG: ${{ inputs.wheel_builder_image_tag }}
+    steps:
+      - name: checkout image Dockerfiles
+        uses: checkout
+        with:
+          repository: https://gitcode.com/Ascend/MindIE-SD.git
+          ref: dev
+
+      - name: assemble build metadata
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+
+          base_image_prefix = "quay.io/ascend/vllm-omni"
+
+          def resolve_base_image(device):
+              dockerfile = f"docker/omni/daily_test/Dockerfile.{device}.ubuntu"
+              with open(dockerfile, encoding="utf-8") as source:
+                  for line in source:
+                      match = re.match(r"^ARG\s+OMNI_BASE_IMAGE=(\S+)", line)
+                      if match:
+                          source_image = match.group(1)
+                          if not source_image.startswith(base_image_prefix + ":"):
+                              raise SystemExit(
+                                  f"unsupported OMNI_BASE_IMAGE in {dockerfile}: {source_image}"
+                              )
+                          return (
+                              "swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni"
+                              + source_image[len(base_image_prefix):]
+                          )
+              raise SystemExit(f"missing OMNI_BASE_IMAGE in {dockerfile}")
+
+          required = (
+              "AMD64_WHEEL_FILE_NAME",
+              "AMD64_SHA256_SUM",
+              "AMD64_COMMIT_ID",
+              "AMD64_BUILD_TIME",
+              "ARM64_WHEEL_FILE_NAME",
+              "ARM64_SHA256_SUM",
+              "ARM64_COMMIT_ID",
+              "ARM64_BUILD_TIME",
+          )
+          missing = [key for key in required if not os.environ.get(key)]
+          if missing:
+              raise SystemExit(f"missing wheel build outputs: {', '.join(missing)}")
+
+          metadata = {
+              "wheelFileName": {
+                  "amd64": os.environ["AMD64_WHEEL_FILE_NAME"],
+                  "arm64": os.environ["ARM64_WHEEL_FILE_NAME"],
+              },
+              "sha256Sum": {
+                  "amd64": os.environ["AMD64_SHA256_SUM"],
+                  "arm64": os.environ["ARM64_SHA256_SUM"],
+              },
+              "repoInfo": [
+                  {
+                      "arch": "amd64",
+                      "repoUrl": "https://gitcode.com/Ascend/MindIE-SD.git",
+                      "repoBranch": "dev",
+                      "commitId": os.environ["AMD64_COMMIT_ID"],
+                  },
+                  {
+                      "arch": "arm64",
+                      "repoUrl": "https://gitcode.com/Ascend/MindIE-SD.git",
+                      "repoBranch": "dev",
+                      "commitId": os.environ["ARM64_COMMIT_ID"],
+                  }
+              ],
+              "buildTime": {
+                  "amd64": os.environ["AMD64_BUILD_TIME"],
+                  "arm64": os.environ["ARM64_BUILD_TIME"],
+              },
+              "baseImage": {
+                  "a2": resolve_base_image("a2"),
+                  "a3": resolve_base_image("a3"),
+                  "a5": resolve_base_image("a5"),
+              },
+              "parameters": {
+                  "branch": os.environ["SD_INPUT_BRANCH"],
+                  "release_type": os.environ["SD_INPUT_RELEASE_TYPE"],
+                  "package_name": os.environ["SD_INPUT_PACKAGE_NAME"],
+                  "mindiesd_version": os.environ["SD_INPUT_MINDIESD_VERSION"],
+                  "wheel_builder_image_tag": os.environ["SD_INPUT_WHEEL_BUILDER_IMAGE_TAG"],
+              },
+          }
+          def markdown_cell(value):
+              return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+          repo_info = {item["arch"]: item for item in metadata["repoInfo"]}
+          descriptions = {
+              "wheelFileName": "对应架构构建出的 wheel 文件名",
+              "sha256Sum": "对应 wheel 文件的 SHA-256 校验值",
+              "repoInfo.arch": "源代码仓库对应的目标架构",
+              "repoInfo.repoUrl": "源代码仓库地址",
+              "repoInfo.repoBranch": "构建所用源代码分支",
+              "repoInfo.commitId": "构建所用源代码提交 ID",
+              "buildTime": "对应架构 wheel 的构建时间（UTC）",
+              "baseImage": "对应设备构建镜像使用的基础镜像",
+              "parameters.branch": "OBS 归档路径中的分支层级（为空或无效时使用 ATOMGIT_REF_NAME）",
+              "parameters.release_type": "待打包 wheel 类型：daily 或 release（需与 OBS 构建指针一致）",
+              "parameters.package_name": "OBS 构建指针中的期望包版本（build_version 前缀）",
+              "parameters.mindiesd_version": "用于镜像标签和横幅显示的 MindIE-SD 版本",
+              "parameters.wheel_builder_image_tag": "用于构建 x86/ARM cp312 wheel 的 vLLM-Omni 镜像标签",
+          }
+          rows = []
+          for arch in ("amd64", "arm64"):
+              rows.extend(
+                  [
+                      (f"wheelFileName.{arch}", metadata["wheelFileName"][arch], "wheelFileName"),
+                      (f"sha256Sum.{arch}", metadata["sha256Sum"][arch], "sha256Sum"),
+                      (f"repoInfo.{arch}.arch", repo_info[arch]["arch"], "repoInfo.arch"),
+                      (f"repoInfo.{arch}.repoUrl", repo_info[arch]["repoUrl"], "repoInfo.repoUrl"),
+                      (
+                          f"repoInfo.{arch}.repoBranch",
+                          repo_info[arch]["repoBranch"],
+                          "repoInfo.repoBranch",
+                      ),
+                      (f"repoInfo.{arch}.commitId", repo_info[arch]["commitId"], "repoInfo.commitId"),
+                      (f"buildTime.{arch}", metadata["buildTime"][arch], "buildTime"),
+                  ]
+              )
+          for device, base_image in metadata["baseImage"].items():
+              rows.append((f"baseImage.{device}", base_image, "baseImage"))
+          for name, value in metadata["parameters"].items():
+              rows.append((f"parameters.{name}", value, f"parameters.{name}"))
+
+          with open(os.environ["ATOMGIT_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### MindIE-SD 编译构建信息\n\n")
+              summary.write("| 参数名称 | 值 | 描述 |\n| --- | --- | --- |\n")
+              for name, value, description_key in rows:
+                  summary.write(
+                      f"| {markdown_cell(name)} | {markdown_cell(value)} | "
+                      f"{markdown_cell(descriptions[description_key])} |\n"
+                  )
+              summary.write("\n")
+          PY
 
   # Six independent lanes start only after stamp and both wheel builds complete.
   # Each lane retries a failed BuildKit build, then performs its own SWR push + export + OBS upload.
@@ -359,7 +573,6 @@ jobs:
           git init -q "$source_repo"
           git -C "$source_repo" remote add origin https://gitcode.com/ascend/MindIE-SD.git
           git -C "$source_repo" fetch -q --depth 1 origin dev
-          git -C "$source_repo" ls-tree --name-only "FETCH_HEAD:docker/omni"
           SOURCE_BASE_IMAGE="$(git -C "$source_repo" show "FETCH_HEAD:docker/omni/daily_test/Dockerfile.${DEVICE}.ubuntu" | sed -n 's/^ARG[[:space:]]\+OMNI_BASE_IMAGE=//p' | head -n 1)"
           case "$SOURCE_BASE_IMAGE" in
             quay.io/ascend/vllm-omni:*) ;;
@@ -389,7 +602,7 @@ jobs:
           if [ -s stamp/latest.txt ]; then
             TS="$(tr -d ' \r\n' < stamp/latest.txt)"
           fi
-          case "$TS" in ''|*'{'*) TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)+08:00"; echo "WARNING: OBS stamp pointer unavailable, using this job's clock" ;; esac
+          case "$TS" in ''|*'{'*) TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)"; echo "WARNING: OBS stamp pointer unavailable, using this job's clock" ;; esac
           BRANCH="${SD_BRANCH:-}"
           case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
           BRANCH="${BRANCH//\//-}"
@@ -428,40 +641,153 @@ jobs:
           fi
           echo "BuildKit build, SWR push and OBS upload completed successfully"
 
-      # Original behavior: A2/arm64 additionally publishes the same image as latest.
-      # Other matrix lanes skip this step; no seventh build is introduced.
-      - name: push A2 arm64 image as latest
-        run: |
-          set -euo pipefail
-          DEVICE="${{ matrix.device }}"
-          ARCH="${{ matrix.arch }}"
-          if [ "$DEVICE" != "a2" ] || [ "$ARCH" != "arm64" ]; then
-            echo "Skip latest tag for ${DEVICE}/${ARCH}"
-            exit 0
-          fi
-          if ! command -v crane >/dev/null 2>&1; then
-            curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.20.2/go-containerregistry_Linux_x86_64.tar.gz" -o /tmp/crane.tar.gz
-            tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane
-          fi
-          SOURCE_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindiesd:v3.2.0-a2-ubuntu22.04-py3.12-arm64"
-          LATEST_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
-          crane cp "$SOURCE_IMAGE" "$LATEST_IMAGE"
-          echo "Published ${LATEST_IMAGE} from ${SOURCE_IMAGE}"
+          # Only smoke-test images receive SSH; the OBS archive above remains untouched.
+          case "${DEVICE}/${ARCH}" in
+            a2/arm64)
+              SMOKE_BASE_IMAGE="${HARBOR_REGISTRY}/${HARBOR_IMAGE}:v3.2.0-a2-ubuntu22.04-py3.12-arm64"
+              SMOKE_IMAGE="atlas-ci/mindie:latest_test"
+              ;;
+            a5/arm64)
+              SMOKE_BASE_IMAGE="${HARBOR_REGISTRY}/${HARBOR_IMAGE}:v3.2.0-a5-ubuntu22.04-py3.12-arm64"
+              SMOKE_IMAGE="atlas-ci/mindie-sd-nightly-a5:latest"
+              ;;
+            *)
+              echo "Skip SSH smoke image for ${DEVICE}/${ARCH}"
+              exit 0
+              ;;
+          esac
 
-      - name: push A5 arm64 image as mindie-sd-nightly-a5
+          export DOCKERFILE_URL="https://gitcode.com/Ascend/pytest-infra/blob/main/resources/dockerfile/Dockerfile.mindie"
+          export BUILD_CONTEXT="."
+          export TARGET_PLATFORMS="linux/arm64"
+          export HARBOR_IMAGE="${SMOKE_IMAGE%:*}"
+          export HARBOR_TAG="${SMOKE_IMAGE##*:}"
+          export BUILD_ARGS="BASE_IMAGE=${SMOKE_BASE_IMAGE}"
+          export OUTPUT_MODE="registry"
+          unset OBS_ENDPOINT OBS_BUCKET OBS_PATH OBS_ARTIFACT_NAME OBS_COMPRESS
+          echo "Building SSH-enabled smoke image ${HARBOR_REGISTRY}/${SMOKE_IMAGE} from ${SMOKE_BASE_IMAGE}"
+          rc=0
+          for attempt in 1 2 3; do
+            echo "Smoke BuildKit attempt ${attempt}/3"
+            if bash "$script"; then
+              rc=0
+              break
+            else
+              rc=$?
+              echo "Smoke BuildKit attempt ${attempt} failed with exit code ${rc}"
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep 20
+            fi
+          done
+          if [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+          echo "Published SSH-enabled smoke image ${HARBOR_REGISTRY}/${SMOKE_IMAGE}"
+
+
+  Publish_wheel_links:
+    name: Publish_wheel_links
+    needs: [ Build_wheel_x86, Build_wheel_arm ]
+    runs-on: [ self-hosted, buildkitTest ]
+    env:
+      AMD64_WHEEL_FILE_NAME: ${{ jobs.Build_wheel_x86.outputs.wheel_file_name }}
+      AMD64_WHEEL_OBJECT_PREFIX: ${{ jobs.Build_wheel_x86.outputs.object_prefix }}
+      ARM64_WHEEL_FILE_NAME: ${{ jobs.Build_wheel_arm.outputs.wheel_file_name }}
+      ARM64_WHEEL_OBJECT_PREFIX: ${{ jobs.Build_wheel_arm.outputs.object_prefix }}
+    steps:
+      - name: publish wheel OBS links
+        continue-on-error: true
         run: |
           set -euo pipefail
-          DEVICE="${{ matrix.device }}"
-          ARCH="${{ matrix.arch }}"
-          if [ "$DEVICE" != "a5" ] || [ "$ARCH" != "arm64" ]; then
-            echo "Skip mindie-nightly-a5 tag for ${DEVICE}/${ARCH}"
+          for name in AMD64_WHEEL_FILE_NAME AMD64_WHEEL_OBJECT_PREFIX ARM64_WHEEL_FILE_NAME ARM64_WHEEL_OBJECT_PREFIX; do
+            if [ -z "${!name}" ]; then
+              echo "missing wheel link input: ${name}" >&2
+              exit 1
+            fi
+          done
+          {
+            printf '### Wheel packages\n\n| 名称 | obs | Download |\n| --- | --- | --- |\n'
+            for arch in AMD64 ARM64; do
+              name_var="${arch}_WHEEL_FILE_NAME"
+              prefix_var="${arch}_WHEEL_OBJECT_PREFIX"
+              name="${!name_var}"
+              key="${!prefix_var}/${name}"
+              url="https://mindie.obs.cn-north-4.myhuaweicloud.com/${key}"
+              printf '| %s | `obs://mindie/%s` | [下载链接](%s) |\n' "${name}" "${key}" "${url}"
+            done
+            printf '\n'
+          } >> "${ATOMGIT_STEP_SUMMARY}"
+
+  Publish_tar_links:
+    name: Publish_tar_links
+    needs: [ stamp, Omni_image_make_push ]
+    runs-on: [ self-hosted, buildkitTest ]
+    env:
+      OBS_AK: "${{ secrets.MINDIE_OBS_AK }}"
+      OBS_SK: "${{ secrets.MINDIE_OBS_SK }}"
+    steps:
+      - name: download image build timestamp
+        continue-on-error: true
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: "${{ secrets.MINDIE_OBS_AK }}"
+          secret-key: "${{ secrets.MINDIE_OBS_SK }}"
+          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/latest.txt"
+          path: "stamp/"
+
+      - name: publish image tar OBS links
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          obsutil_dir="$(mktemp -d)"
+          case "$(uname -m)" in
+            aarch64|arm64) obsutil_pkg=obsutil_linux_arm64 ;;
+            *) obsutil_pkg=obsutil_linux_amd64 ;;
+          esac
+          curl --retry 5 --retry-delay 2 -fsSL \
+            "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/${obsutil_pkg}.tar.gz" \
+            -o "${obsutil_dir}/obsutil.tar.gz"
+          tar -xzf "${obsutil_dir}/obsutil.tar.gz" -C "${obsutil_dir}"
+          mkdir -p "${obsutil_dir}/bin"
+          install -m 755 "$(find "${obsutil_dir}" -maxdepth 2 -type f -name obsutil | head -n 1)" "${obsutil_dir}/bin/obsutil"
+          export PATH="${obsutil_dir}/bin:${PATH}"
+          obsutil config -i="${OBS_AK}" -k="${OBS_SK}" -e="obs.cn-north-4.myhuaweicloud.com"
+
+          if [ ! -s stamp/latest.txt ]; then
+            echo "shared image build timestamp is unavailable; cannot locate this run's tar files" >&2
+            printf '### Image tar packages\n\n| 名称 | obs | Download |\n| --- | --- | --- |\n| 本轮镜像 tar | - | 无法定位：缺少构建时间戳 |\n\n' \
+              >> "${ATOMGIT_STEP_SUMMARY}"
             exit 0
           fi
-          if ! command -v crane >/dev/null 2>&1; then
-            curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.20.2/go-containerregistry_Linux_x86_64.tar.gz" -o /tmp/crane.tar.gz
-            tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane
-          fi
-          SOURCE_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindiesd:v3.2.0-a5-ubuntu22.04-py3.12-arm64"
-          NIGHTLY_IMAGE="swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie-sd-nightly-a5:latest"
-          crane cp "$SOURCE_IMAGE" "$NIGHTLY_IMAGE"
-          echo "Published ${NIGHTLY_IMAGE} from ${SOURCE_IMAGE}"
+          TS="$(tr -d ' \r\n' < stamp/latest.txt)"
+          BRANCH="${SD_BRANCH:-}"
+          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
+          BRANCH="${BRANCH//\//-}"
+          PREFIX="artifact/gitcode/mindiesd_vllm_omni_test/${BRANCH}/${TS}"
+
+          {
+            printf '### Image tar packages\n\n| 名称 | obs | Download |\n| --- | --- | --- |\n'
+            for DEVICE in a2 a3 a5; do
+              for ARCH in arm64 x86_64; do
+                case "$ARCH" in
+                  x86_64) OBS_ARCH=amd64 ;;
+                  arm64) OBS_ARCH=arm64 ;;
+                esac
+                KEY="$(obsutil ls -s "obs://mindie/${PREFIX}/" 2>/dev/null \
+                  | sed 's/[[:space:]]*$//' \
+                  | grep -E '^obs://.*\.tar(\.gz)?$' \
+                  | grep -E -- "-${DEVICE}-.*-${OBS_ARCH}\.tar(\.gz)?$" \
+                  | head -n 1 || true)"
+                if [ -n "${KEY}" ]; then
+                  URL="https://mindie.obs.cn-north-4.myhuaweicloud.com/${KEY#obs://mindie/}"
+                  printf '| %s | `%s` | [下载链接](%s) |\n' "${KEY##*/}" "${KEY}" "${URL}"
+                else
+                  printf '| %s/%s | `obs://mindie/%s/` | 未找到 tar |\n' "${DEVICE}" "${ARCH}" "${PREFIX}"
+                fi
+              done
+            done
+            printf '\n'
+          } >> "${ATOMGIT_STEP_SUMMARY}"

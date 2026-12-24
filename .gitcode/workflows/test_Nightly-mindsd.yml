@@ -28,6 +28,10 @@ on:
         type: string
         required: false
         default: "nightly-20261125-574fb73"
+      testcase_repo:
+        required: false
+        type: string
+        default: "Ascend/pytest-infra"
   workflow_call:
     inputs:
       branch:
@@ -55,6 +59,10 @@ on:
         type: string
         required: false
         default: "nightly-20261125-574fb73"
+      testcase_repo:
+        required: false
+        type: string
+        default: "Ascend/pytest-infra"
   # schedule:
   #   - cron: '0 8 * * *'
 env:
@@ -95,7 +103,9 @@ stages:
         uses: .gitcode/workflows/.test_nightly_smoke.yml
         with:
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
-
+          testcase_config_file: "resources/pytest_mindie_sd.ini"
+          artifact_name_prefix: "A2-"
+          testcase_repo: "${{ inputs.testcase_repo }}"
       Test_nightly_smoke_a5:
         name: Test_nightly_smoke_a5
         uses: .gitcode/workflows/.test_nightly_smoke.yml
@@ -103,4 +113,4 @@ stages:
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie-sd-nightly-a5:latest"
           testcase_config_file: "resources/pytest_mindie_sd_a5.ini"
           artifact_name_prefix: "A5-"
-          testcase_repo: "Ascend/pytest-infra"
+          testcase_repo: "${{ inputs.testcase_repo }}"
