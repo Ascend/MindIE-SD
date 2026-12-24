@@ -70,6 +70,30 @@ function(op_add_subdirectory OP_LIST OP_DIR_LIST)
             endif ()
         endif ()
 
+        if(OP_NAME STREQUAL "mla_prolog_no_absorb_mc2")
+            # The default build never probes for CATLASS.
+            if("${ASCEND_OP_NAME}" STREQUAL "")
+                continue()
+            endif()
+            if(NOT "ascend910b" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend910_93" IN_LIST ASCEND_COMPUTE_UNIT)
+                if("mla_prolog_no_absorb_mc2" IN_LIST ASCEND_OP_NAME)
+                    message(FATAL_ERROR "mla_prolog_no_absorb_mc2 requires an A2 or A3 target")
+                endif()
+                continue()
+            endif()
+            find_path(CATLASS_INCLUDE_DIR NAMES catlass/arch/arch.hpp)
+            if(NOT EXISTS "${CATLASS_INCLUDE_DIR}/catlass/arch/arch.hpp")
+                if("mla_prolog_no_absorb_mc2" IN_LIST ASCEND_OP_NAME)
+                    message(FATAL_ERROR "mla_prolog_no_absorb_mc2 requires CATLASS headers (set CMAKE_PREFIX_PATH)")
+                endif()
+                if(NOT PREPARE_BUILD)
+                    message(WARNING "Skipping mla_prolog_no_absorb_mc2: CATLASS headers not found. "
+                                    "Set CMAKE_PREFIX_PATH to the CATLASS installation prefix to enable it.")
+                endif()
+                continue()
+            endif()
+        endif()
+
         if((OP_NAME STREQUAL "eagle_hadamard_quant" OR
             OP_NAME STREQUAL "local_moe_ffn") AND
             NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT)

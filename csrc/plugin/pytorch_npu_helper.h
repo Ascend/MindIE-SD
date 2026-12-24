@@ -21,6 +21,7 @@
 #include <acl/acl_rt.h>
 #include <aclnn/aclnn_base.h>
 #include <c10/util/Exception.h>
+#include <c10/util/ScopeExit.h>
 #include <dlfcn.h>
 #include <torch/extension.h>
 #include <torch_npu/csrc/framework/utils/CalcuOpUtil.h>
@@ -28,6 +29,7 @@
 
 #include <array>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -624,18 +626,6 @@ template <typename InitMemAddrType> inline void InitHugeMemCustom(InitMemAddrTyp
     }
 }
 
-template <std::string_view const &ApiName, typename GetWorkspaceSizeFuncType, typename... Args>
-auto PrepareParamsAndCalcWorkspaceSize(uint64_t *workspaceSizeAddr, AclOpExecutor **executorAddr,
-    GetWorkspaceSizeFuncType getWorkspaceSizeFuncAddr, Args &&...args) {
-    auto convertedParams = ConvertTypes(std::forward<Args>(args)..., workspaceSizeAddr, executorAddr);
-    static auto getWorkspaceSizeFunc = ConvertToOpApiFunc(convertedParams, getWorkspaceSizeFuncAddr);
-    auto workspaceStatus = Call(getWorkspaceSizeFunc, convertedParams);
-
-    TORCH_CHECK(workspaceStatus == 0, "call ", ApiName.data(), " failed, detail:", aclGetRecentErrMsg());
-
-    return convertedParams;
-}
-
 template <typename ReleaseMemAddrType> inline void ReleaseHugeMemResource(ReleaseMemAddrType releaseMemAddr) {
     using ReleaseHugeMemFunc = void (*)(FunctionPtr<>, bool);
     auto releaseMemFunc = FunctionPointerConverter<ReleaseHugeMemFunc, ReleaseMemAddrType>::Convert(releaseMemAddr);
@@ -664,27 +654,42 @@ template <std::string_view const &ApiName, typename... Args> void EXEC_NPU_CMD(A
         std::string_view(workspaceSizeApiStr.c_str(), workspaceSizeApiStr.length()));
 
     InitHugeMemCustom(initMemAddr);
+    auto uninit = c10::make_scope_exit([] { UnInitHugeMem(unInitMemAddr); });
+    auto release = c10::make_scope_exit([] { ReleaseHugeMemResource(releaseMemAddr); });
     uint64_t workspaceSize = 0;
     AclOpExecutor *executor = nullptr;
-    auto convertedParams = PrepareParamsAndCalcWorkspaceSize<ApiName>(
-        &workspaceSize, &executor, getWorkspaceSizeFuncAddr, std::forward<Args>(args)...);
+    auto *workspaceSizeAddr = &workspaceSize;
+    auto **executorAddr = &executor;
+    auto convertedParams = ConvertTypes(args..., workspaceSizeAddr, executorAddr);
+    auto destroy = c10::make_scope_exit([&] { ReleaseConvertTypes(convertedParams); });
+    static auto getWorkspaceSizeFunc = ConvertToOpApiFunc(convertedParams, getWorkspaceSizeFuncAddr);
+    const auto workspaceStatus = Call(getWorkspaceSizeFunc, convertedParams);
+    TORCH_CHECK(workspaceStatus == 0, "call ", ApiName.data(), " failed, detail:", aclGetRecentErrMsg());
+
     at::Tensor workspaceTensor;
     void *workspaceAddr = AllocateWorkspace(workspaceSize, workspaceTensor);
     auto aclStreamObj = c10_npu::getCurrentNPUStream().stream(false);
-    auto aclCall = [convertedParams, workspaceAddr, workspaceSize, aclStreamObj, executor]() -> int {
+    // OpCommand may copy the callback or reject it before execution. Transfer ownership
+    // once, keeping the descriptors alive until the handler runs or is discarded.
+    auto cleanup = [convertedParams] {
+        ReleaseConvertTypes(convertedParams);
+        ReleaseHugeMemResource(releaseMemAddr);
+    };
+    auto pending = std::make_shared<c10::scope_exit<decltype(cleanup)>>(cleanup);
+    destroy.release();
+    release.release();
+    auto aclCall = [pending, workspaceAddr, workspaceSize, aclStreamObj, executor]() -> int {
+        auto finish = std::move(*pending);
         using OpApiFunc = int (*)(FunctionPtr<>, uint64_t, AclOpExecutor *, const aclrtStream);
         auto opApiFunc = FunctionPointerConverter<OpApiFunc, void *>::Convert(opApiFuncAddr);
         auto apiRet = opApiFunc(workspaceAddr, workspaceSize, executor, aclStreamObj);
         TORCH_CHECK(apiRet == 0, "call ", ApiName.data(), " failed, detail:", aclGetRecentErrMsg());
-        ReleaseConvertTypes(convertedParams);
-        ReleaseHugeMemResource(releaseMemAddr);
         return apiRet;
     };
     at_npu::native::OpCommand cmd;
     cmd.Name(ApiName.data());
     cmd.SetCustomHandler(aclCall);
     cmd.Run();
-    UnInitHugeMem(unInitMemAddr);
 }
 
 #endif // PYTORCH_NPU_HELPER_H

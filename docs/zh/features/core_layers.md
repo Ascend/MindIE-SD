@@ -1,7 +1,7 @@
 <!-- markdownlint-configure-file { "MD024": { "siblings_only": true } } -->
 # 核心加速API
 
-本文档描述 `mindiesd` 包通过 `layers` 模块对外暴露的接口。所有接口均可通过 `from mindiesd import <接口名>` 直接导入使用。
+本文档描述 `mindiesd` 包通过 `layers` 模块对外暴露的接口。除单独说明导入路径的接口外，可通过 `from mindiesd import <接口名>` 直接导入使用。
 
 ## FA 系列
 
@@ -302,6 +302,7 @@ out, lse = sol_attn(q, k, v, return_lse=True)
 | split_qkv_norm_rope_concat | 函数 | Split QKV、Q/K RMSNorm、Partial RoPE 与可选 V 拷贝融合算子 |
 | get_activation_layer | 函数 | 获取激活函数实例（含 NPU 加速版本） |
 | transpose_dynamic_quant | 函数 | 转置 + 动态量化融合算子（FP8 输出，量化轴可配置） |
+| [mla_prolog_no_absorb_mc2](#mla_prolog_no_absorb_mc2) | 函数 | 双卡融合 MLA 投影、RMSNorm、RoPE 和压缩 KV 的 AllGather |
 
 ### rotary_position_embedding
 
@@ -888,3 +889,138 @@ y, scale = transpose_dynamic_quant(x, None, 1)
 ### Linear
 
 当前版本的 `mindiesd` 未导出 `Linear`。普通线性层使用 `torch.nn.Linear`，它不接受 `op_type` 参数。
+
+### mla_prolog_no_absorb_mc2
+
+在 Atlas A2/A3 双卡上下文并行（CP2）推理中，为非吸收式多头潜在注意力（MLA）生成本地 Q 和全局 K/V。两张卡只交换每行 576 个 BF16 元素的压缩 KV，各自在本地展开全局 K/V。
+
+算子融合 Q 和 KV 的 A/B 投影、RMSNorm、交错式 RoPE、压缩 KV 的 AllGather，以及前缀 K/V 的拼接。调用方负责输入归一化、位置表生成、缓存管理和下游注意力计算（包括所需的布局转换）。
+
+#### 函数签名
+
+```python
+def mla_prolog_no_absorb_mc2(
+    hidden, cos, sin,
+    weight_kv_a, gamma_kv, weight_kv_b,
+    weight_q_a, weight_q_b, gamma_q,
+    *, group, prefix_len, prefix_k=None, prefix_v=None,
+): ...
+```
+
+#### 参数说明
+
+| 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
+| --- | --- | --- | --- | --- |
+| `hidden` | 输入 | 本卡输入归一化后的隐藏状态，每行对应一个 token | BF16 | ND |
+| `cos` | 输入 | 交错式 RoPE 的余弦表，行顺序与 `hidden` 一致 | FP32 | ND |
+| `sin` | 输入 | 与 `cos` 配对的正弦表 | FP32 | ND |
+| `weight_kv_a` | 输入 | KV 降维投影权重，生成 KV 潜向量和共享的 K 旋转分量 | BF16 | ND |
+| `gamma_kv` | 输入 | KV RMSNorm 缩放系数，仅作用于潜向量 | BF16 | ND |
+| `weight_kv_b` | 输入 | KV 升维投影权重，生成各头的 K 内容分量和 V | BF16 | ND |
+| `weight_q_a` | 输入 | Q 降维投影权重 | BF16 | ND |
+| `weight_q_b` | 输入 | Q 升维投影权重，生成各头的 Q 内容分量和旋转分量 | BF16 | ND |
+| `gamma_q` | 输入 | Q 两次投影之间的 RMSNorm 缩放系数 | BF16 | ND |
+| `group` | 必选属性 | 用于 AllGather 的双卡 HCCL 通信组 | `torch.distributed.ProcessGroup` | - |
+| `prefix_len` | 必选属性 | 全局有效前缀长度，不含填充行 | `int` | - |
+| `prefix_k` | 可选输入 | 全局前缀 K 缓存，默认为 `None` | BF16 | ND |
+| `prefix_v` | 可选输入 | 全局前缀 V 缓存，默认为 `None`，与 `prefix_k` 同时传入或同时省略 | BF16 | ND |
+| `q` | 输出 | 本地 Q，保留输入行顺序及可能的填充行 | BF16 | ND |
+| `k` | 输出 | 全局 K，按有效前缀、rank 0 新增行、rank 1 新增行的顺序排列 | BF16 | ND |
+| `v` | 输出 | 全局 V，行顺序与 `k` 一致 | BF16 | ND |
+
+#### 返回值
+
+按 `(q, k, v)` 顺序返回三个 `torch.Tensor`，逻辑布局均为 BSND（批次、序列、注意力头、头维）。
+
+#### 约束说明
+
+- **运行环境** 仅支持 Atlas A2/A3 双卡 HCCL 通信组的 Eager 推理。所有张量须位于当前 rank 的同一张 NPU 上。Python 封装会在调用原生算子前将输入转换为连续 ND 格式。
+- **固定维度** 当前实现仅支持批次大小 1、隐藏维度 2048、20 个注意力头。每头 Q/K 的 256 个通道由 192 个内容通道和 64 个旋转通道组成，V 的头维为 256。Q 降维后为 768 维。KV 降维投影输出 576 维，其中 512 维是 KV 潜向量，另外 64 维是各头共享的 K 旋转分量。
+- **固定权重形状** 投影权重按 `[输出维度, 输入维度]` 排列。下表列出当前实现要求的精确形状。
+
+| 投影路径 | 降维权重 | RMSNorm 缩放系数 | 升维权重 |
+| --- | --- | --- | --- |
+| Q | `weight_q_a` 为 `[768, 2048]` | `gamma_q` 为 `[768]` | `weight_q_b` 为 `[5120, 768]` |
+| KV | `weight_kv_a` 为 `[576, 2048]` | `gamma_kv` 为 `[512]` | `weight_kv_b` 为 `[8960, 512]` |
+
+**序列长度可变**。全局前缀长度 `P = prefix_len` 的取值范围为 1 至 1024，每卡新增 token 数 `T` 的取值范围为 1 至 8192。两卡必须使用相同的 P、T、缓存模式和集合通信顺序。
+
+| 调用模式 | 每卡输入行数 R | 输入要求 |
+| --- | --- | --- |
+| 首步（joint） | `(P + 1) // 2 + T` | 两个缓存参数均为 `None`。每卡先放本地前缀分片，再放新增行。按 rank 顺序切分前缀，P 为奇数时在 rank 1 的前缀末尾补一行，位置表也要保留对应行。 |
+| 后续步骤（cached） | `T` | 两卡传入相同的完整前缀 K/V 缓存，每个缓存为三维张量，按序列、注意力头、头维排列，共 P 行。只投影新增行，输出中的缓存前缀保持逐位不变。 |
+
+`hidden`、`cos` 和 `sin` 均为二维张量，行数均为 R。`hidden` 每行包含 2048 个元素，两个位置表每行各包含 32 个元素，对应 32 对旋转通道。输出 `q` 的序列长度为 R，`k` 和 `v` 的序列长度均为 `P + 2*T`。
+
+#### Torch golden 计算流示意
+
+下图按数据依赖展示 Torch 参考实现，省略设备上的通信与计算重叠。
+
+```text
+每个 rank 的输入归一化结果（算子输入 hidden）
+  │
+  ├─ ① 本地 Q
+  │     Q-A GEMM → Q RMSNorm → Q-B GEMM → 按头拆分
+  │     ├─ q_content → 保持不变
+  │     └─ q_rot → FP32 → interleaved RoPE → BF16
+  │     拼接 q_content 和旋转后的 q_rot → 本地 Q
+  │
+  └─ ② 本地压缩 KV
+        KV-A GEMM → 拆分
+        ├─ kv_latent → 保持不变
+        └─ k_rot → FP32 → interleaved RoPE → BF16
+        拼接 kv_latent 和旋转后的 k_rot
+          ↓
+     ③ AllGather → 恢复全局 token 顺序 → 去除前缀 padding → 拆分
+        ├─ kv_latent → KV RMSNorm → KV-B GEMM → 按头拆分
+        │                                      ├─ k_content
+        │                                      └─ V
+        └─ 旋转后的 k_rot → 广播到各个注意力头
+        拼接 k_content 和广播后的 k_rot → K
+          ↓
+     ④ 准备全局 K/V
+        ├─ 首步 joint → 先输出前缀 K/V，再输出新增 token 的 K/V
+        └─ 后续 cached → 在新增 token K/V 前拼接已缓存的前缀 K/V
+          ↓
+算子输出 → 本地 Q、全局 K/V
+          ↓
+下游 FA 读取 Q/K/V（算子范围外）
+```
+
+[双卡参考实现](../../../tests/ops/plugin/mla_prolog_no_absorb_mc2_cp2.py) 用 `gather_logical` 对两个 rank 的输入做切片和拼接，模拟 AllGather 后的逻辑顺序。设备实现先对本地 512 维潜向量执行 KV RMSNorm，再与旋转后的 64 维 K 拼接并通信。RMSNorm 逐行计算，不依赖其他行，因此与图中先聚合再归一化的结果等价。两条 RMSNorm 路径的 `eps` 均为 `1e-6`。
+
+#### 使用示例
+
+默认构建不包含此算子。按[构建说明](../../../csrc/ops/mla_prolog_no_absorb_mc2/README.md#build)准备 CATLASS 头文件后，可将 `ASCEND_COMPUTE_UNIT` 设为 `ascend910b;ascend910_93`，在同一包内生成 A2 和 A3 的内核。若缺少 CATLASS 头文件，`ASCEND_OP_NAME` 设为 `ALL` 或 `all` 时会告警并跳过此算子，显式指定 `mla_prolog_no_absorb_mc2` 时则报错。
+
+以下示例假设两卡均已初始化 HCCL 通信组 `cp_group` 并加载相同权重。前缀共 40 行，每卡新增 2048 行。
+
+```python
+import torch
+from mindiesd.layers.mla_prolog_no_absorb_mc2 import (
+    is_available,
+    mla_prolog_no_absorb_mc2,
+    supports_weights,
+)
+
+weights = (weight_kv_a, gamma_kv, weight_kv_b, weight_q_a, weight_q_b, gamma_q)
+if not is_available() or not supports_weights(
+    *weights, num_heads=20, nope_dim=192, rope_dim=64, value_dim=256
+):
+    raise RuntimeError("MC2 operator or compatible weights unavailable")
+
+with torch.inference_mode():
+    # 首步每卡输入 20 行前缀和 2048 行新增 token。
+    q, k, v = mla_prolog_no_absorb_mc2(
+        hidden, cos, sin, *weights, group=cp_group, prefix_len=40
+    )
+    prefix_k, prefix_v = k[0, :40].clone(), v[0, :40].clone()
+
+    # 后续每卡只输入 2048 行，复用完整的 40 行前缀。
+    q, k, v = mla_prolog_no_absorb_mc2(
+        new_hidden, new_cos, new_sin, *weights,
+        group=cp_group, prefix_len=40, prefix_k=prefix_k, prefix_v=prefix_v,
+    )
+```
+
+需要在分派前回退时，可在加载权重后先用 `supports_weights` 校验权重，再调用同模块的 `try_mla_prolog_no_absorb_mc2`，额外传入 `local_tokens=T`。该接口在缺少算子、通信组不支持、启用梯度或正在捕获计算图等情况下返回 `None`。两卡必须一致选择融合或回退路径。集合通信提交后发生异常时，应停止两端任务，禁止单侧重试。

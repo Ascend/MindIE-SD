@@ -160,3 +160,9 @@ target_link_libraries(PTAExtensionOPS PUBLIC
   ${ASCEND_PATH}/lib64/libnnopbase.so
   ${ASCEND_PATH}/lib64/libopapi.so
   )
+
+# Only advertise the optional kernel when it was built for this package.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../build/vendors/aie_ascendc/op_api/include/aclnn_mla_prolog_no_absorb_mc2.h")
+    target_link_libraries(PTAExtensionOPS PRIVATE hcomm)
+    target_sources(PTAExtensionOPS PRIVATE plugin/mla_prolog_no_absorb_mc2.cpp)
+endif()

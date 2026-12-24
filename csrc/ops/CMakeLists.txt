@@ -15,7 +15,7 @@ project(cann_ops_custom)
 option(BUILD_OPEN_PROJECT         "Build open ascend ops project."  ON)
 option(ENABLE_CCACHE              "Enable ccache capability"        ON)
 set(ASCEND_COMPUTE_UNIT           "ascend910b"                    CACHE   STRING   "soc that need to be compiled")
-set(ASCEND_OP_NAME                "ALL"                           CACHE   STRING   "operators that need to be compiled")
+set(ASCEND_OP_NAME                ""                              CACHE   STRING   "empty: default operators, ALL: include optional operators")
 set(VENDOR_NAME                   "aie_ascendc"                   CACHE   STRING   "vendor name")
 
 include(cmake/config.cmake)
@@ -67,7 +67,7 @@ if (BUILD_OPEN_PROJECT)
     # op api
     add_library(opapi SHARED)
     # When compiling a specified operator without aclnn src
-    if (NOT "${ASCEND_OP_NAME}" STREQUAL "ALL")
+    if (NOT "${ASCEND_OP_NAME}" STREQUAL "" AND NOT "${ASCEND_OP_NAME}" STREQUAL "ALL")
         add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/opapi_stub.cpp
             COMMAND touch ${CMAKE_CURRENT_BINARY_DIR}/opapi_stub.cpp
             )
