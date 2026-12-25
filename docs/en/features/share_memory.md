@@ -109,6 +109,13 @@ a partially migrated state (objects were modified in place) — discard the modu
 instance instead of continuing to use it. Retrying the same `share_memory` call is
 unsafe (the protocol advances a sequence per call); re-initialise the manager first.
 
+**Recovering after a failure**: all instances must stop **together** (the session is a
+synchronous protocol — restarting one side alone desynchronises it). The master must
+**close its old manager first** (or every instance must switch to a fresh port range);
+otherwise the master still holds the listening port and the new manager's bind fails
+again. Then re-run `init_share_memory` with the same parameters on every instance and
+call `share_memory` again on a **new** module.
+
 **Non-contiguous parameters**: the dedup check distinguishes strides (transposed
 views migrate independently), but the slave side still rebuilds a contiguous
 layout (same as upstream dev) — non-contiguous source views become contiguous

@@ -11,6 +11,8 @@
 # See the Mulan PSL v2 for more details.
 
 import atexit
+import hashlib
+import json
 import time
 from typing import Optional, Union
 
@@ -351,7 +353,7 @@ def _module_matches_dtype(module: torch.nn.Module, target_dtype: torch.dtype) ->
     return True
 
 
-def _verify_parallel_module(module: torch.nn.Module, sm_manager) -> None:
+def _verify_parallel_module(module: torch.nn.Module, sm_manager, target_dtype: Optional[torch.dtype] = None) -> None:
     """比对各并行实例的模块结构签名（tie 分组必须同构），不一致直接报错。
 
     master 广播 (handle, signature) —— 复用现有广播通道：确认协议保证送达，
@@ -361,7 +363,7 @@ def _verify_parallel_module(module: torch.nn.Module, sm_manager) -> None:
     world_size = getattr(sm_manager, "instance_world_size", 1)
     if not isinstance(world_size, int) or world_size <= 1:
         return  # 单实例/无法判定时不做校验（mock 管理器等）
-    sig = _module_signature(module)
+    sig = _module_signature(module, target_dtype)
     if sm_manager.instance_id == 0:
         sm_manager.broadcast_handle(("__sig__", sig, None))
         return
@@ -371,16 +373,18 @@ def _verify_parallel_module(module: torch.nn.Module, sm_manager) -> None:
     got_sig = payload[1]
     if got_sig != sig:
         raise ParametersInvalid(
-            "share_memory: the module structures of master and slave differ "
-            "(parameter names / shapes / dtypes / strides / tied-weight grouping must match "
-            "exactly across processes)"
+            "share_memory: the module structure or the effective target dtype differs between "
+            "instances (parameter names / shapes / effective dtypes / strides / tied-weight "
+            "grouping and the `dtype` argument must all match across processes)"
         )
 
 
 def _collect_tie_groups(module: torch.nn.Module) -> dict:
     """同名同视图的参数（tie weights）分组：key = (data_ptr, offset, shape, dtype, stride)。"""
     groups: dict = {}
-    for name, tensor in list(module.named_parameters()) + list(module.named_buffers()):
+    # R5-6：named_buffers() 默认 remove_duplicate=True —— 同一 buffer 以两个名字注册时
+    # 只会枚举到一个名字，恢复时无法重新绑定。这里显式保留全部注册名。
+    for name, tensor in list(module.named_parameters()) + list(module.named_buffers(remove_duplicate=False)):
         try:
             key = (
                 tensor.untyped_storage().data_ptr(),
@@ -465,35 +469,54 @@ def _safe_tuple(value):
         return ()
 
 
-def _module_signature(module: torch.nn.Module) -> tuple:
-    """参数清单签名：每个参数/buffer 的 (name, shape, dtype, stride, 共享组代表名)。
+def _effective_dtype(src_dtype: torch.dtype, target_dtype: Optional[torch.dtype]) -> torch.dtype:
+    """该张量迁移后**实际生效**的 dtype（与迁移循环里的 cast_dtype 规则一致）。
 
-    两端必须一致——否则 tie 分组不同构，逐 storage 广播就会静默错配权重（R2-1/R2-4）。
+    签名必须用它而不是源 dtype：主从两端若一个传了 dtype 一个没传，源签名相同
+    却会按不同宽度解释同一份共享数据（R5-1/R5-3）。
+    """
+    if target_dtype is not None and (src_dtype.is_floating_point or src_dtype.is_complex):
+        return target_dtype
+    return src_dtype
+
+
+def _module_signature(module: torch.nn.Module, target_dtype: Optional[torch.dtype] = None) -> str:
+    """模块结构签名（sha256 摘要）。
+
+    覆盖每个 parameter/buffer 的：名字、shape、**最终生效 dtype**、stride、共享组代表名。
+    用摘要而非整份内容：参数名/元数据累计可能超过单帧 1 MiB 上限（R5-2/R5-4）。
+
+    两端必须一致——否则 tie 分组或目标 dtype 不同构时，逐 storage 广播就会静默错配（R2-4/R5-1).
     """
     rep_by_storage: dict = {}
     entries = []
-    for name, tensor in list(module.named_parameters()) + list(module.named_buffers()):
+    for name, tensor in list(module.named_parameters()) + list(module.named_buffers(remove_duplicate=False)):
+        try:
+            stride = tuple(int(v) for v in tensor.stride())  # R5-5：务必"调用"stride()
+        except Exception:
+            stride = ()
         try:
             key = (
                 tensor.untyped_storage().data_ptr(),
                 tensor.storage_offset(),
                 tuple(tensor.shape),
                 str(tensor.dtype),
-                tuple(tensor.stride()),
+                stride,
             )
         except Exception:
-            key = (None, 0, tuple(getattr(tensor, "shape", ())), str(getattr(tensor, "dtype", "")), ())
+            key = (None, 0, tuple(getattr(tensor, "shape", ())), str(getattr(tensor, "dtype", "")), stride)
         rep = rep_by_storage.setdefault(key, name)
         entries.append(
             (
                 name,
                 _safe_tuple(getattr(tensor, "shape", ())),
-                str(getattr(tensor, "dtype", "")),
-                _safe_tuple(getattr(tensor, "stride", ())),
+                str(_effective_dtype(tensor.dtype, target_dtype)),  # R5-1/R5-3：最终生效 dtype
+                stride,
                 rep,
             )
         )
-    return tuple(entries)
+    payload = json.dumps(entries, sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def share_memory(
@@ -540,10 +563,10 @@ def share_memory(
     # 去重键 = (源 storage 基址, storage_offset)：同一 storage 的不同偏移视图是不同数据，
     # 不得并入同一 tie 组（否则切片权重会被静默覆盖）。
     # R2-4：先交换完整参数清单并比对（覆盖所有参数与 tie 组，不只首次广播的那个）
-    _verify_parallel_module(module, sm_manager)
+    _verify_parallel_module(module, sm_manager, target_dtype)
 
     shared_storages = {}
-    for param_name, param in list(module.named_parameters()) + list(module.named_buffers()):
+    for param_name, param in list(module.named_parameters()) + list(module.named_buffers(remove_duplicate=False)):
         key = (
             param.untyped_storage().data_ptr(),
             param.storage_offset(),
@@ -554,8 +577,7 @@ def share_memory(
         # 源侧属性必须在迁移前捕获：迁移后 param.data = <cast 结果> 会让 param.dtype 变成
         # cast_dtype，若此时再记录/比较会导致 slave 侧 tie 判定恒不相等（评审 #905-③）。
         src_dtype = param.dtype
-        src_shape = tuple(param.shape)
-        src_stride = tuple(param.stride())
+        # R5-8：缓存只保留迁移结果（key 已含视图身份），不再保留 shape/stride 副本
         # dtype 转换只作用于浮点/复数张量（与 nn.Module.to 及 _module_matches_dtype 一致）：
         # 整型参数/buffer（如 BatchNorm 的 num_batches_tracked）必须保持原 dtype，
         # 否则两条路径（已在 NPU 短路 vs 共享迁移）会产生不同 dtype
@@ -567,7 +589,7 @@ def share_memory(
         if key in shared_storages:
             # key 已含 (data_ptr, offset, shape, dtype, stride)：命中等价于同一数据视图，
             # 直接复用已共享 storage（不同视图各自独立成 key，不会互相覆盖缓存）
-            param.data = shared_storages[key][0]
+            param.data = shared_storages[key]
             continue
 
         if sm_manager.instance_id == 0:
@@ -589,7 +611,7 @@ def share_memory(
             new_tensor.set_(rebuild_storage)
             param.data = new_tensor.view(param.shape)
 
-        shared_storages[key] = (param.data, src_shape, src_dtype, src_stride)
+        shared_storages[key] = param.data  # R5-8：key 已含视图身份，只需缓存迁移结果
 
     torch.npu.empty_cache()
     return module

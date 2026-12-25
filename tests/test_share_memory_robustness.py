@@ -583,6 +583,24 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         self.assertIn(call(b"RECV_OK:1:1"), sock.send.call_args_list)
 
 
+def _storage_rep_names(module):
+    """每个唯一 storage 组的首个参数名（签名用的是摘要，测试桩改从这里取名字）。"""
+    reps = []
+    rep_by_key = {}
+    for name, tensor in list(module.named_parameters()) + list(module.named_buffers(remove_duplicate=False)):
+        key = (
+            tensor.untyped_storage().data_ptr(),
+            tensor.storage_offset(),
+            tuple(tensor.shape),
+            str(tensor.dtype),
+            tuple(tensor.stride()),
+        )
+        if key not in rep_by_key:
+            rep_by_key[key] = name
+            reps.append(name)
+    return reps
+
+
 def _fake_param(device, dtype):
     p = MagicMock()
     p.device = _TorchShim.device(device)  # npu:N 经 shim 映射为可构造设备
@@ -702,8 +720,8 @@ class TestModuleSignatureValidation(unittest.TestCase):
 
         sa, sb = self._sig_of(build_a), self._sig_of(build_b)
         self.assertNotEqual(sa, sb, "tie 分组不同必须产出不同签名")
-        # 代表名字段（第 5 个元素）必须不同
-        self.assertNotEqual([e[4] for e in sa], [e[4] for e in sb])
+        self.assertIsInstance(sa, str)
+        self.assertEqual(len(sa), 64, "签名应是固定长度摘要（R5-2/R5-4）")
 
     def test_slave_rejects_mismatched_signature(self):
         """slave 收到与本地不一致的签名 → 抛 ParametersInvalid。"""
@@ -726,7 +744,7 @@ class TestModuleSignatureValidation(unittest.TestCase):
         mgr.broadcast_handle.return_value = ("__sig__", other_sig, None)
         with self.assertRaises(msm.ParametersInvalid) as ctx:
             msm._verify_parallel_module(local, mgr)
-        self.assertIn("structures of master and slave differ", str(ctx.exception))
+        self.assertIn("the module structure or the effective target dtype differs", str(ctx.exception))
 
     def test_matching_signature_passes(self):
         def build():
@@ -752,7 +770,7 @@ class TestModuleSignatureValidation(unittest.TestCase):
         msm._verify_parallel_module(m, mgr)
         payload = mgr.broadcast_handle.call_args.args[0]
         self.assertEqual(payload[0], "__sig__")
-        self.assertIsInstance(payload[1], tuple)
+        self.assertIsInstance(payload[1], str, "签名应为摘要字符串")
 
     def test_same_device_dtype_cast_keeps_tie(self):
         """R2-1/R2-2 护栏（经生产入口，R3-3）。
@@ -827,6 +845,53 @@ class TestModuleSignatureValidation(unittest.TestCase):
         mgr.close()
         for name in ("rep_socket", "pub_socket", "sub_socket", "req_socket"):
             self.assertIsNone(getattr(mgr, name), f"{name} 关闭后未置 None")
+
+    def test_signature_captures_effective_dtype(self):
+        """R5-1/R5-3 护栏：签名必须反映**最终生效 dtype**，而不只是源 dtype。
+
+        主从源 dtype 相同（fp16）但一端指定了目标 dtype（bf16）时，两端的
+        源签名一模一样，却会按不同宽度解释同一份共享数据。
+        """
+        m = nn.Module()
+        m.a = nn.Parameter(torch.randn(4, 4))
+        src_sig = msm._module_signature(m, None)
+        cast_sig = msm._module_signature(m, torch.bfloat16)
+        self.assertNotEqual(src_sig, cast_sig, "签名必须区分最终生效 dtype（R5-1/R5-3）")
+
+    def test_signature_is_digest_not_full_payload(self):
+        """R5-2/R5-4 护栏：签名是定长摘要，不会因模型规模而超过 1 MiB 帧上限。"""
+        m = nn.Module()
+        for i in range(200):
+            setattr(m, f"layer_{i}_weight", nn.Parameter(torch.randn(2, 2)))
+        sig = msm._module_signature(m, None)
+        self.assertIsInstance(sig, str)
+        self.assertEqual(len(sig), 64, "sha256 摘要长度应为 64 字符（固定，不随模型大小增长）")
+        self.assertLess(len(sig.encode()), 1 << 20, "签名必须远小于 1 MiB 帧上限")
+
+    def test_signature_distinguishes_contiguous_vs_transposed(self):
+        """R5-5 护栏：同名同形、但一个是连续视图一个是转置视图 → 签名必须不同。"""
+
+        def build(transpose):
+            m = nn.Module()
+            big = torch.randn(4, 4)
+            m.w = nn.Parameter(big.t() if transpose else big)
+            return m
+
+        s_contig = msm._module_signature(build(False), None)
+        s_transposed = msm._module_signature(build(True), None)
+        self.assertNotEqual(s_contig, s_transposed, "stride 必须进入签名（R5-5）")
+
+    def test_duplicate_buffer_registration_keeps_both_names(self):
+        """R5-6 护栏：同一 buffer 以两个名字注册时，tie 分组必须能枚举到两个名字。"""
+        m = nn.Module()
+        t = torch.randn(4)
+        m.register_buffer("b1", t)
+        m.register_buffer("b2", t)  # 同一 buffer 的第二个注册名
+        groups = msm._collect_tie_groups(m)
+        self.assertTrue(groups, "同名同一 buffer 应被收集为 tie 组")
+        names = [n for v in groups.values() for n in v]
+        self.assertIn("b1", names)
+        self.assertIn("b2", names)
 
     def test_split_handle_forms(self):
         """_split_handle 的两种负载形态：带名字的 (handle, name) 与裸 handle。"""
@@ -1028,7 +1093,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         self.assertEqual(len(share_calls), 2, "转置视图必须独立迁移（2 次共享），不得合并")
         self.assertTrue(torch.equal(m.b.detach(), orig_b), "b 的数据被 a 覆盖 = 静默损坏")
 
-    def _slave_manager_for(self, module, handle_factory=None):
+    def _slave_manager_for(self, module, handle_factory=None, target_dtype=None):
         """构造 slave 侧 manager 桩：广播按轮返回（签名轮 + 逐 storage 句柄）。
 
         R2-4 引入"参数清单签名"首轮广播：slave 必须收到与本地签名一致的 payload，
@@ -1038,12 +1103,11 @@ class TestTiedStorageDedup(unittest.TestCase):
         mgr = MagicMock()
         mgr.instance_id = 1
         mgr.instance_world_size = 2
-        sig = msm._module_signature(module)
-        # 每个唯一 storage 组的首个参数名（= 该组签名条目的 rep 字段）
-        reps = []
-        for entry in sig:
-            if entry[4] not in reps:
-                reps.append(entry[4])
+        # 签名含"最终生效 dtype"（R5-1/R5-3）：桩必须与 share_memory 用同一个 target_dtype，
+        # 否则摘要先天不等、slave 会误判两端结构不同
+        sig = msm._module_signature(module, target_dtype)
+        # 每个唯一 storage 组的首个参数名（签名是摘要，名字改从模块直接算）
+        reps = _storage_rep_names(module)
         seq = [("__sig__", sig, None)]
         for i, rep in enumerate(reps):
             seq.append(handle_factory(i, rep))
@@ -1151,7 +1215,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.empty_like = _empty_like
         torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
         m = self._build_tied_module()  # p1/p2 同 storage（fp32），p3 独立
-        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
+        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep), target_dtype=torch.float16)
         share_memory(m, device="npu:0", dtype=torch.float16)  # 不得抛 ParametersInvalid
 
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "签名轮 + tie 组一次 + p3 一次")
