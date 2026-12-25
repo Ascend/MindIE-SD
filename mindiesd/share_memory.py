@@ -81,13 +81,6 @@ class ShareMemoryManager:
         self.rep_port = self.pub_port + 1
         _validate_derived_ports(self.device_id, self.base_port)
 
-        # issue #119 健壮性 4：推导端口范围校验（pub/rep 两个都要查）
-        for port in (self.pub_port, self.rep_port):
-            if not 0 < port <= 65535:
-                raise ParametersInvalid(
-                    f"derived port {port} out of range (base_port={base_port}, device_id={self.device_id})"
-                )
-
         if self.is_master:
             self.rep_socket = None
             self.pub_socket = None
@@ -413,10 +406,25 @@ def _restore_tie_groups(module: torch.nn.Module, groups: dict) -> None:
                 tensor.data = first.data
 
 
+def _first_param_device(module: torch.nn.Module) -> torch.device:
+    """取模块首个参数的设备；无参数时退化为首个 buffer 的设备；都没有则报 ParametersInvalid。
+
+    原先直接 `next(module.parameters())`：空模块/只有 buffer 的模块会抛裸 StopIteration
+    （调用方无法按约定捕获 ParametersInvalid）。
+    """
+    params = list(module.parameters())
+    if params:
+        return params[0].device
+    buffers = list(module.buffers())
+    if buffers:
+        return buffers[0].device
+    raise ParametersInvalid("share_memory: module has no parameters or buffers — nothing to migrate")
+
+
 def _check_device_and_dtype(
     module: torch.nn.Module, target_device: Optional[torch.device], target_dtype: Optional[torch.dtype]
 ):
-    cur_device = next(module.parameters()).device
+    cur_device = _first_param_device(module)
     cpu_device = torch.device("cpu")
     meta_device = torch.device("meta")
 
@@ -505,7 +513,7 @@ def share_memory(
     target_device = torch.device(device) if isinstance(device, str) else device
     target_dtype = dtype
 
-    cur_device = next(module.parameters()).device
+    cur_device = _first_param_device(module)
     logger.debug(
         "%s from device '%s' to device '%s' and dtype '%s'",
         type(module).__name__,

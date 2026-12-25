@@ -613,6 +613,111 @@ def _identity_to(self, *args, **kwargs):  # pylint: disable=unused-argument
     return self
 
 
+class TestModuleSignatureValidation(unittest.TestCase):
+    """R2-4 签名校验的护栏（此前仅有真机验证、无单测）。
+
+    变异敏感：删掉 _verify_parallel_module 的比对或调用点，这些用例必须倒。
+    """
+
+    def setUp(self):
+        _install_torch_shim(self)
+        self.orig_manager = msm.manager
+        self.orig_ctx = msm.ZMQ_CONTEXT
+        msm.ZMQ_CONTEXT = mock_zmq_ctx
+
+    def tearDown(self):
+        msm.ZMQ_CONTEXT = self.orig_ctx
+        msm.manager = self.orig_manager
+        _restore_torch_shim(self)
+
+    def _sig_of(self, build):
+        m = build()
+        return msm._module_signature(m)
+
+    def test_signature_captures_tie_grouping(self):
+        """签名必须反映 tie 分组：c 绑 a 与 c 绑 b 的签名必须不同。"""
+
+        def build_a():
+            m = nn.Module()
+            a = nn.Parameter(torch.randn(4, 4))
+            b = nn.Parameter(torch.randn(4, 4))
+            c = nn.Parameter(a.data)
+            m.a, m.b, m.c = a, b, c
+            return m
+
+        def build_b():
+            m = nn.Module()
+            a = nn.Parameter(torch.randn(4, 4))
+            b = nn.Parameter(torch.randn(4, 4))
+            c = nn.Parameter(b.data)
+            m.a, m.b, m.c = a, b, c
+            return m
+
+        sa, sb = self._sig_of(build_a), self._sig_of(build_b)
+        self.assertNotEqual(sa, sb, "tie 分组不同必须产出不同签名")
+        # 代表名字段（第 5 个元素）必须不同
+        self.assertNotEqual([e[4] for e in sa], [e[4] for e in sb])
+
+    def test_slave_rejects_mismatched_signature(self):
+        """slave 收到与本地不一致的签名 → 抛 ParametersInvalid。"""
+
+        def build(tie_target):
+            m = nn.Module()
+            a = nn.Parameter(torch.randn(4, 4))
+            b = nn.Parameter(torch.randn(4, 4))
+            c = nn.Parameter(tie_target(a, b).data)
+            m.a, m.b, m.c = a, b, c
+            return m
+
+        local = build(lambda a, b: a)  # 本地：c 绑 a
+        other = build(lambda a, b: b)  # 对端：c 绑 b
+        other_sig = msm._module_signature(other)
+
+        mgr = MagicMock()
+        mgr.instance_id = 1
+        mgr.instance_world_size = 2
+        mgr.broadcast_handle.return_value = ("__sig__", other_sig, None)
+        with self.assertRaises(msm.ParametersInvalid) as ctx:
+            msm._verify_parallel_module(local, mgr)
+        self.assertIn("structures of master and slave differ", str(ctx.exception))
+
+    def test_matching_signature_passes(self):
+        def build():
+            m = nn.Module()
+            a = nn.Parameter(torch.randn(4, 4))
+            c = nn.Parameter(a.data)
+            m.a, m.c = a, c
+            return m
+
+        local = build()
+        mgr = MagicMock()
+        mgr.instance_id = 1
+        mgr.instance_world_size = 2
+        mgr.broadcast_handle.return_value = ("__sig__", msm._module_signature(local), None)
+        msm._verify_parallel_module(local, mgr)  # 不抛 = 通过
+
+    def test_master_broadcasts_signature(self):
+        m = nn.Module()
+        m.a = nn.Parameter(torch.randn(4, 4))
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        mgr.instance_world_size = 2
+        msm._verify_parallel_module(m, mgr)
+        payload = mgr.broadcast_handle.call_args.args[0]
+        self.assertEqual(payload[0], "__sig__")
+        self.assertIsInstance(payload[1], tuple)
+
+    def test_empty_module_raises_parameters_invalid(self):
+        """确定性修复：空模块/仅有 buffer 的模块不再抛裸 StopIteration。"""
+        with self.assertRaises(msm.ParametersInvalid):
+            _check_device_and_dtype(nn.Module(), torch.device("cpu"), None)
+        m_buf = nn.Module()
+        m_buf.register_buffer("b", torch.randn(2))
+        # 有 buffer 的模块：走 buffer 的设备（cpu），不抛
+        should_fb, _, _, _ = _check_device_and_dtype(m_buf, None, None)
+        self.assertTrue(should_fb)
+
+
 class TestTiedStorageDedup(unittest.TestCase):
     """② 共享底层 storage 的参数去重：tie 保持、共享/广播恰一次。"""
 
