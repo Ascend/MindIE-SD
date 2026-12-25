@@ -216,25 +216,26 @@ class TestPortConflictDetection(unittest.TestCase):
             created_types.append(sock_type)
             return real_socket(sock_type, *a, **k)
 
-        real_ctx.socket = _recording_socket
+        # R6-7：清理必须覆盖**全过程**（构造 / 异常断言 / 顺序断言 / 端口重绑定）——
+        # 之前清理块在最外层、且断言先执行：任一断言失败就会跳过 occupier.close/ctx.destroy，
+        # 泄漏的套接字会让后续测试或进程 hang。
         try:
-            with self.assertRaises(msm.ParametersInvalid) as ctx:
-                ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 100)
-        finally:
-            real_ctx.socket = real_socket
+            real_ctx.socket = _recording_socket
+            try:
+                with self.assertRaises(msm.ParametersInvalid) as ctx:
+                    ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 100)
+            finally:
+                real_ctx.socket = real_socket
 
-        # R4-2：异常必须来自 **PUB**（REP 已绑定成功 → 回滚路径真的跑了）
-        self.assertIn(str(port), str(ctx.exception), "异常应指向 PUB 端口")
-        self.assertIn("pub", str(ctx.exception).lower(), "异常信息应指明是 pub socket 冲突")
-        # R4-2 的关键：确认构造过程真的创建并绑定过 REP，且顺序是 REP → PUB
-        self.assertIn(zmq.REP, created_types, "REP socket 应被创建（否则回滚路径根本没走）")
-        self.assertIn(zmq.PUB, created_types, "PUB socket 应被创建（冲突发生在这里）")
-        self.assertLess(created_types.index(zmq.REP), created_types.index(zmq.PUB), "绑定顺序必须先 REP 后 PUB")
-        # 若实现改成先绑 PUB，上述断言会立刻失败（正是 R4-2 要防的）
+            # R4-2：异常必须来自 **PUB**（REP 已绑定成功 → 回滚路径真的跑了）
+            self.assertIn(str(port), str(ctx.exception), "异常应指向 PUB 端口")
+            self.assertIn("pub", str(ctx.exception).lower(), "异常信息应指明是 pub socket 冲突")
+            # R4-2 的关键：确认构造过程真的创建并绑定过 REP，且顺序是 REP → PUB
+            self.assertIn(zmq.REP, created_types, "REP socket 应被创建（否则回滚路径根本没走）")
+            self.assertIn(zmq.PUB, created_types, "PUB socket 应被创建（冲突发生在这里）")
+            self.assertLess(created_types.index(zmq.REP), created_types.index(zmq.PUB), "绑定顺序必须先 REP 后 PUB")
 
-        # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
-        # R2-5：probe 的关闭用独立 try/finally 保证；绑定失败也不阻塞 term
-        try:
+            # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
             probe = real_ctx.socket(zmq.REP)
             try:
                 probe.bind(f"tcp://127.0.0.1:{port + 1}")
@@ -532,7 +533,13 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
             and not c.args[0].startswith(b"READY")
             and not c.args[0].startswith(b"RECV_OK")
         ]
-        self.assertGreaterEqual(len(payload_sends), 2, "超时后必须重发负载（R2-12）")
+        # R6-10：必须**恰好两次**——首次发送 + 超时后的那次重发。
+        # 用 >=2 的话，收到确认后继续发送也能通过（漏检"收满即止"）。
+        self.assertEqual(len(payload_sends), 2, "应恰好发送两次：首次 + 超时后重发一次（R6-10）")
+        self.assertTrue(
+            all(p.args[0] == payload_sends[0].args[0] for p in payload_sends),
+            "两次发送的负载必须相同（同一轮的同一份 payload）",
+        )
 
     def test_master_single_instance_sends_once(self):
         self.sock = make_mock_socket()
@@ -591,15 +598,42 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         self.assertEqual(h2, ("h2",))
 
     def test_slave_sends_recv_ok_after_receive(self):
+        """R6-8：不只是「包含 RECV_OK」，还要验证**顺序**——RECV_OK 必须在收到负载之后发出。
+
+        之前只 assertIn，实现若先发 RECV_OK 再收数据也能通过（语义完全反了）。
+        """
         sock = make_mock_socket(recv_seq=[b"ACK", safe_dumps((1, (1, 2))), b"ACK"])
         mock_zmq_ctx.reset_mock()
         mock_zmq_ctx.socket.return_value = sock
         mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
+
+        # 用同一个记录器同时记 send/recv，断言 RECV_OK 出现在"收到负载"之后
+        events = []
+        real_send = sock.send
+        real_recv = sock.recv
+
+        def _send(data, *a, **k):
+            events.append(("send", data))
+            return real_send(data, *a, **k)
+
+        def _recv(*a, **k):
+            out = real_recv(*a, **k)
+            events.append(("recv", out))
+            return out
+
+        # 用 MagicMock(wraps=...) 保留 call_args_list / call_count 等属性（否则 pylint E1101）
+        sock.send = MagicMock(side_effect=_send)
+        sock.recv = MagicMock(side_effect=_recv)
         handle = mgr.broadcast_handle(None)
         self.assertEqual(handle, (1, 2))
-        # 语义：slave 通过 REQ 发送带 seq/实例 id 的 READY 与 RECV_OK（master 按轮次区分消费）
-        self.assertIn(call(b"READY:1:1"), sock.send.call_args_list)
-        self.assertIn(call(b"RECV_OK:1:1"), sock.send.call_args_list)
+
+        recv_ok_idx = next(i for i, (kind, d) in enumerate(events) if kind == "send" and d == b"RECV_OK:1:1")
+        frame_idx = next(
+            i for i, (kind, d) in enumerate(events) if kind == "recv" and isinstance(d, bytes) and len(d) > 3
+        )
+        self.assertLess(frame_idx, recv_ok_idx, "RECV_OK 必须在收到负载（帧）之后发送（R6-8）")
+        # 也从记录里确认发过 READY（不再读 sock.send.call_args_list —— 已被替身覆盖）
+        self.assertTrue(any(k == "send" and d == b"READY:1:1" for k, d in events), "应发送 READY:1:1")
 
 
 def _storage_rep_names(module):
@@ -766,6 +800,12 @@ class TestModuleSignatureValidation(unittest.TestCase):
         self.assertIn("the module structure or the effective target dtype differs", str(ctx.exception))
 
     def test_matching_signature_passes(self):
+        """R6-9：匹配用例必须用**另一个独立模块**的摘要，不能自己比自己。
+
+        自己比自己的话，签名若误含存储地址之类"实例相关"的信息，自比永远通过，
+        而真实主从却会被拒绝（假绿灯）。
+        """
+
         def build():
             m = nn.Module()
             a = nn.Parameter(torch.randn(4, 4))
@@ -774,11 +814,15 @@ class TestModuleSignatureValidation(unittest.TestCase):
             return m
 
         local = build()
+        peer = build()  # 另一个实例：结构同构、但张量各自独立（存储地址不同）
+        peer_sig = msm._module_signature(peer)
+        self.assertIsInstance(peer_sig, str)
+
         mgr = MagicMock()
         mgr.instance_id = 1
         mgr.instance_world_size = 2
-        mgr.broadcast_handle.return_value = ("__sig__", msm._module_signature(local), None)
-        msm._verify_parallel_module(local, mgr)  # 不抛 = 通过
+        mgr.broadcast_handle.return_value = ("__sig__", peer_sig, None)
+        msm._verify_parallel_module(local, mgr)  # 不抛 = 通过（结构一致）
 
     def test_master_broadcasts_signature(self):
         m = nn.Module()

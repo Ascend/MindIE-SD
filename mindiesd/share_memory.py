@@ -344,7 +344,9 @@ def _module_matches_dtype(module: torch.nn.Module, target_dtype: torch.dtype) ->
 
     不能只看首个参数——混精度模块（部分层 fp32 + 部分 fp16）会被漏判。
     """
-    for _, tensor in list(module.named_parameters()) + list(module.named_buffers()):
+    for _, tensor in list(module.named_parameters(remove_duplicate=False)) + list(
+        module.named_buffers(remove_duplicate=False)
+    ):
         # 与 nn.Module.to 语义对齐：dtype 转换只作用于浮点/复数张量，
         # 整型参数/buffer（如 num_batches_tracked）不应使短路判定永远失效
         if tensor.dtype.is_floating_point or tensor.dtype.is_complex:
@@ -431,8 +433,10 @@ def _restore_tie_groups(module: torch.nn.Module, groups: dict) -> None:
     """dtype 转换后恢复 tie 绑定：同组参数重新指向首个成员的 tensor。"""
     if not groups:
         return
-    params = dict(module.named_parameters())
-    params.update(dict(module.named_buffers()))
+    # R6-5：必须保留重复注册的别名（默认 remove_duplicate=True 会丢掉别名，
+    # 导致别名恢复不回来 / 签名漏掉别名）
+    params = dict(module.named_parameters(remove_duplicate=False))
+    params.update(dict(module.named_buffers(remove_duplicate=False)))
     for names in groups.values():
         first = params.get(names[0])
         if first is None:
