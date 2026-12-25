@@ -683,15 +683,11 @@ class TestTiedStorageDedup(unittest.TestCase):
         self.assertTrue(torch.equal(m.b.detach(), orig_b), "b 的数据被 a 覆盖 = 静默损坏")
 
     def _slave_manager_for(self, module, handle_factory=None):
-        """构造 slave 侧 manager 桩。
-
-        广播序列 = [签名轮] + [每个唯一 storage 的 (handle, 参数名)]；
-        参数名按模块遍历顺序取每个 storage 组的首个出现者。
-        """
         """构造 slave 侧 manager 桩：广播按轮返回（签名轮 + 逐 storage 句柄）。
 
         R2-4 引入"参数清单签名"首轮广播：slave 必须收到与本地签名一致的 payload，
-        否则报 ParametersInvalid。这里直接用本地签名回灌，让测试聚焦在迁移行为上。
+        否则报 ParametersInvalid。广播序列 = [签名轮] + [每个唯一 storage 的
+        (handle, 参数名)]，参数名按模块遍历顺序取每个 storage 组的首个出现者。
         """
         mgr = MagicMock()
         mgr.instance_id = 1
