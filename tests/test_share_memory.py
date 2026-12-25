@@ -229,6 +229,22 @@ class TestCheckDeviceDtype(unittest.TestCase):
     os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
 )
 class TestAllInOnePipeline(unittest.TestCase):
+    def setUp(self):
+        """R2-3：全流程测试需要独立 socket 桩，按轮次提供 READY / RECV_OK。
+
+        新握手只接受合法 READY，旧的固定 MagicMock 返回值会让确认前无限等待
+        （recv() 既不返回合法 READY 也不抛 zmq.Again）。
+        """
+        self.sock = MagicMock()
+        self.sock.setsockopt.return_value = None
+        # 轮次 1: 参数清单签名；轮次 2/3: Linear 的 weight/bias 各一轮
+        replies = []
+        for seq in (1, 2, 3):
+            replies.append(b"READY:%d:1" % seq)
+            replies.append(b"RECV_OK:%d:1" % seq)
+        self.sock.recv.side_effect = replies * 10
+        mock_zmq_ctx.socket.return_value = self.sock
+
     def test_full_pipeline(self):
         manager = init_share_memory(
             instance_world_size=2,

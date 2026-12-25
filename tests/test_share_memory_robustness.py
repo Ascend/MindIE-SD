@@ -184,12 +184,15 @@ class TestPortConflictDetection(unittest.TestCase):
             with self.assertRaises(msm.ParametersInvalid):
                 ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 100)
             # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
+            # R2-5：probe 的关闭用独立 try/finally 保证；绑定失败也不阻塞 term
             probe = real_ctx.socket(zmq.REP)
-            probe.bind(f"tcp://127.0.0.1:{port + 1}")
-            probe.close(linger=0)
+            try:
+                probe.bind(f"tcp://127.0.0.1:{port + 1}")
+            finally:
+                probe.close(linger=0)
         finally:
             occupier.close(linger=0)
-            real_ctx.term()
+            real_ctx.destroy(linger=0)  # 用 destroy 兜底：残留 socket 不会让清理永久阻塞
 
     def test_derived_port_range_checked(self):
         # base_port 合法但 pub_port/base+100+device 越界（base=65535-100 → rep=65536 越界）
@@ -565,13 +568,14 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(self.data_ptr()) or ("h",)
         mgr = MagicMock()
         mgr.instance_id = 0
+        mgr.instance_world_size = 2
         msm.manager = mgr
 
         m = self._build_tied_module()
         share_memory(m, device="npu:0")
 
         self.assertEqual(len(share_calls), 2, "3 参数 2 个唯一 storage，_share_npu_ 应恰 2 次")
-        self.assertEqual(mgr.broadcast_handle.call_count, 2, "广播次数应等于唯一 storage 数")
+        self.assertEqual(mgr.broadcast_handle.call_count, 3, "广播次数 = 签名轮 + 唯一 storage 数(2)")
         self.assertEqual(m.p1.data_ptr(), m.p2.data_ptr(), "tie 被拆散：迁移后应仍共享 storage")
 
     def test_same_storage_different_offset_not_merged(self):
@@ -584,6 +588,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(self.data_ptr()) or ("h",)
         mgr = MagicMock()
         mgr.instance_id = 0
+        mgr.instance_world_size = 2
         msm.manager = mgr
 
         m = nn.Module()
@@ -598,7 +603,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         self.assertEqual(m.p1.storage_offset(), 0)
         self.assertNotEqual(m.p1.storage_offset(), m.p2.storage_offset(), "两参数应位于不同偏移")
         self.assertEqual(len(share_calls), 2, "不同 offset 的视图应各自迁移（2 次 share），不得合并成 1 次")
-        self.assertEqual(mgr.broadcast_handle.call_count, 2, "广播次数应为 2")
+        self.assertEqual(mgr.broadcast_handle.call_count, 3, "广播次数 = 签名轮 + 2（不同 offset 视图）")
         # 权重未被静默覆盖：两参数搬迁后仍指向不同源数据
         self.assertNotEqual(before_p1, before_p2, "源数据本就不同偏移")
 
@@ -608,6 +613,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(self.data_ptr()) or ("h",)
         mgr = MagicMock()
         mgr.instance_id = 0
+        mgr.instance_world_size = 2
         msm.manager = mgr
 
         m = nn.Module()
@@ -626,6 +632,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
         mgr = MagicMock()
         mgr.instance_id = 0
+        mgr.instance_world_size = 2
         msm.manager = mgr
 
         big = torch.randn(8, 8)
@@ -643,6 +650,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         """R1-1 回归：master 广播必须携带参数名，供 slave 校验两端 tie 分组同构。"""
         mgr = MagicMock()
         mgr.instance_id = 0
+        mgr.instance_world_size = 2
         msm.manager = mgr
         torch.UntypedStorage._share_npu_ = lambda self, *a, **k: ("h",)
         m = nn.Module()
@@ -662,6 +670,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
         mgr = MagicMock()
         mgr.instance_id = 0
+        mgr.instance_world_size = 2
         msm.manager = mgr
 
         big = torch.randn(8, 8)
@@ -673,6 +682,33 @@ class TestTiedStorageDedup(unittest.TestCase):
         self.assertEqual(len(share_calls), 2, "转置视图必须独立迁移（2 次共享），不得合并")
         self.assertTrue(torch.equal(m.b.detach(), orig_b), "b 的数据被 a 覆盖 = 静默损坏")
 
+    def _slave_manager_for(self, module, handle_factory=None):
+        """构造 slave 侧 manager 桩。
+
+        广播序列 = [签名轮] + [每个唯一 storage 的 (handle, 参数名)]；
+        参数名按模块遍历顺序取每个 storage 组的首个出现者。
+        """
+        """构造 slave 侧 manager 桩：广播按轮返回（签名轮 + 逐 storage 句柄）。
+
+        R2-4 引入"参数清单签名"首轮广播：slave 必须收到与本地签名一致的 payload，
+        否则报 ParametersInvalid。这里直接用本地签名回灌，让测试聚焦在迁移行为上。
+        """
+        mgr = MagicMock()
+        mgr.instance_id = 1
+        mgr.instance_world_size = 2
+        sig = msm._module_signature(module)
+        # 每个唯一 storage 组的首个参数名（= 该组签名条目的 rep 字段）
+        reps = []
+        for entry in sig:
+            if entry[4] not in reps:
+                reps.append(entry[4])
+        seq = [("__sig__", sig, None)]
+        for i, rep in enumerate(reps):
+            seq.append(handle_factory(i, rep))
+        mgr.broadcast_handle.side_effect = list(seq)
+        msm.manager = mgr
+        return mgr
+
     def test_slave_maps_tied_params_onto_same_storage(self):
         fake_storage = torch.UntypedStorage(64)
         torch.UntypedStorage._new_shared_npu = staticmethod(lambda *a, **k: fake_storage)
@@ -680,15 +716,11 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.empty_like = lambda p, device=None, dtype=None: torch.empty(p.shape, dtype=dtype)  # CPU 上替代 npu 分配
         self._orig_set_ = torch.Tensor.set_ if self._orig_set_ is None else self._orig_set_
         torch.Tensor.set_ = MagicMock()  # 防真实 set_；tie 断言基于 param.data 指向
-        mgr = MagicMock()
-        mgr.instance_id = 1
-        mgr.broadcast_handle.return_value = ("h",)
-        msm.manager = mgr
-
         m = self._build_tied_module()
+        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
         share_memory(m, device="npu:0")
 
-        self.assertEqual(mgr.broadcast_handle.call_count, 2, "slave 只应按唯一 storage 收广播")
+        self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
         # p2 应映射到与 p1 相同的共享 storage（.data 赋值会重建包装对象，以 data_ptr 判共享）
         self.assertEqual(m.p1.data_ptr(), m.p2.data_ptr(), "slave 侧 tie 被拆散")
 
@@ -705,15 +737,11 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.empty_like = lambda p, device=None, dtype=None: torch.empty(p.shape, dtype=dtype)
         self._orig_set_ = torch.Tensor.set_
         torch.Tensor.set_ = MagicMock()
-        mgr = MagicMock()
-        mgr.instance_id = 1
-        mgr.broadcast_handle.return_value = ("h",)
-        msm.manager = mgr
-
         m = self._build_tied_module()  # p1/p2 同 storage（fp32），p3 独立
+        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
         share_memory(m, device="npu:0", dtype=torch.float16)  # 不得抛 ParametersInvalid
 
-        self.assertEqual(mgr.broadcast_handle.call_count, 2, "tie 组只收一次广播 + p3 一次")
+        self.assertEqual(mgr.broadcast_handle.call_count, 3, "签名轮 + tie 组一次 + p3 一次")
         self.assertEqual(m.p1.data_ptr(), m.p2.data_ptr(), "slave 侧 tie 应保持")
         self.assertEqual(m.p1.dtype, torch.float16, "slave 侧应转换为目标 dtype")
         self.assertEqual(m.p3.dtype, torch.float16, "独立参数同样转换")

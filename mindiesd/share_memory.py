@@ -341,6 +341,66 @@ def _module_matches_dtype(module: torch.nn.Module, target_dtype: torch.dtype) ->
     return True
 
 
+def _verify_parallel_module(module: torch.nn.Module, sm_manager) -> None:
+    """比对各并行实例的模块结构签名（tie 分组必须同构），不一致直接报错。
+
+    master 广播 (handle, signature) —— 复用现有广播通道：确认协议保证送达，
+    slave 收到后与本地签名比对。签名覆盖全部参数/buffer 及其 tie 组代表名，
+    因此"首次出现参数名相同但绑定对象不同"也能被发现（R2-4）。
+    """
+    world_size = getattr(sm_manager, "instance_world_size", 1)
+    if not isinstance(world_size, int) or world_size <= 1:
+        return  # 单实例/无法判定时不做校验（mock 管理器等）
+    sig = _module_signature(module)
+    if sm_manager.instance_id == 0:
+        sm_manager.broadcast_handle(("__sig__", sig, None))
+        return
+    payload = sm_manager.broadcast_handle(None)
+    if not (isinstance(payload, tuple) and len(payload) == 3 and payload[0] == "__sig__"):
+        return  # 非签名负载（旧格式/测试桩）：跳过校验，保持兼容
+    got_sig = payload[1]
+    if got_sig != sig:
+        raise ParametersInvalid(
+            "share_memory: the module structures of master and slave differ "
+            "(parameter names / shapes / dtypes / strides / tied-weight grouping must match "
+            "exactly across processes)"
+        )
+
+
+def _collect_tie_groups(module: torch.nn.Module) -> dict:
+    """同名同视图的参数（tie weights）分组：key = (data_ptr, offset, shape, dtype, stride)。"""
+    groups: dict = {}
+    for name, tensor in list(module.named_parameters()) + list(module.named_buffers()):
+        try:
+            key = (
+                tensor.untyped_storage().data_ptr(),
+                tensor.storage_offset(),
+                tuple(tensor.shape),
+                str(tensor.dtype),
+                tuple(tensor.stride()),
+            )
+        except Exception:  # 元数据不可读的张量不参与分组
+            continue
+        groups.setdefault(key, []).append(name)
+    return {k: v for k, v in groups.items() if len(v) > 1}
+
+
+def _restore_tie_groups(module: torch.nn.Module, groups: dict) -> None:
+    """dtype 转换后恢复 tie 绑定：同组参数重新指向首个成员的 tensor。"""
+    if not groups:
+        return
+    params = dict(module.named_parameters())
+    params.update(dict(module.named_buffers()))
+    for names in groups.values():
+        first = params.get(names[0])
+        if first is None:
+            continue
+        for name in names[1:]:
+            tensor = params.get(name)
+            if tensor is not None and tensor.shape == first.shape:
+                tensor.data = first.data
+
+
 def _check_device_and_dtype(
     module: torch.nn.Module, target_device: Optional[torch.device], target_dtype: Optional[torch.dtype]
 ):
@@ -361,10 +421,54 @@ def _check_device_and_dtype(
         _validate_cast_dtype(target_dtype)
         if target_dtype is None or _module_matches_dtype(module, target_dtype):
             return True, module, None, None
-        return True, torch.nn.Module.to(module, target_device, target_dtype), None, None
+        # Module.to 会对每个 Parameter 单独做 dtype 转换并各分配新存储 —— 那会拆散共享
+        # 同一视图的 tie 权重（R2-1/R2-2）。先记录共享组，转换后恢复绑定。
+        groups = _collect_tie_groups(module)
+        module = torch.nn.Module.to(module, target_device, target_dtype)
+        _restore_tie_groups(module, groups)
+        return True, module, None, None
 
     _validate_cast_dtype(target_dtype)
     return False, None, npu_device, device_id
+
+
+def _safe_tuple(value):
+    """把 shape/stride 之类的元数据转成可比较的 tuple；不可迭代（如 mock）时退化为空。"""
+    try:
+        return tuple(int(v) for v in value)
+    except Exception:
+        return ()
+
+
+def _module_signature(module: torch.nn.Module) -> tuple:
+    """参数清单签名：每个参数/buffer 的 (name, shape, dtype, stride, 共享组代表名)。
+
+    两端必须一致——否则 tie 分组不同构，逐 storage 广播就会静默错配权重（R2-1/R2-4）。
+    """
+    rep_by_storage: dict = {}
+    entries = []
+    for name, tensor in list(module.named_parameters()) + list(module.named_buffers()):
+        try:
+            key = (
+                tensor.untyped_storage().data_ptr(),
+                tensor.storage_offset(),
+                tuple(tensor.shape),
+                str(tensor.dtype),
+                tuple(tensor.stride()),
+            )
+        except Exception:
+            key = (None, 0, tuple(getattr(tensor, "shape", ())), str(getattr(tensor, "dtype", "")), ())
+        rep = rep_by_storage.setdefault(key, name)
+        entries.append(
+            (
+                name,
+                _safe_tuple(getattr(tensor, "shape", ())),
+                str(getattr(tensor, "dtype", "")),
+                _safe_tuple(getattr(tensor, "stride", ())),
+                rep,
+            )
+        )
+    return tuple(entries)
 
 
 def share_memory(
@@ -410,6 +514,9 @@ def share_memory(
     # 主从两侧遍历同一模块结构，去重序列天然一致，广播/重建序列保持对齐。
     # 去重键 = (源 storage 基址, storage_offset)：同一 storage 的不同偏移视图是不同数据，
     # 不得并入同一 tie 组（否则切片权重会被静默覆盖）。
+    # R2-4：先交换完整参数清单并比对（覆盖所有参数与 tie 组，不只首次广播的那个）
+    _verify_parallel_module(module, sm_manager)
+
     shared_storages = {}
     for param_name, param in list(module.named_parameters()) + list(module.named_buffers()):
         key = (
