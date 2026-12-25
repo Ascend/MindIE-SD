@@ -16,22 +16,23 @@
 
 namespace ops {
 namespace {
-constexpr size_t kAttrIdxH = 5;
-constexpr size_t kAttrIdxS = 6;
-constexpr size_t kAttrIdxSPadSix = 12;
-constexpr size_t kAttrIdxBCap = 13;
-constexpr size_t kAttrIdxNCap = 14;
-constexpr size_t kAttrIdxTCap = 15;
-constexpr size_t kAttrIdxHDhead = 16;
-constexpr size_t kAttrIdxMSh = 19;
-constexpr size_t kAttrIdxShWsSlots = 24;
+constexpr size_t kAttrIdxH = 4;
+constexpr size_t kAttrIdxS = 5;
+constexpr size_t kAttrIdxSPadSix = 11;
+constexpr size_t kAttrIdxNCap = 12;
+constexpr size_t kAttrIdxTCap = 13;
+constexpr size_t kAttrIdxHDhead = 14;
+constexpr size_t kAttrIdxMShBuf = 18;
+constexpr size_t kAttrIdxShHSlots = 23;
 
 constexpr int64_t kDHead = 256;
-constexpr int64_t kShWsSlotRows = 128;
-constexpr int64_t kShWsCols = 128;
+constexpr int64_t kShHSlotRows = 128;
+constexpr int64_t kShHCols = 256;
+constexpr int64_t kShScaleCols = 8;
+constexpr int64_t kDHiddenSh = 3072;
+constexpr int64_t kKShScale = 96;
 constexpr int64_t kTileSchedCols = 4;
 constexpr int64_t kMetaOutCols = 16;
-constexpr int64_t kDHiddenSh = 3072;
 
 bool ReadPositiveInt64(const gert::RuntimeAttrs *attrs, size_t idx, int64_t &out) {
     const int64_t *ptr = attrs->GetAttrPointer<int64_t>(idx);
@@ -65,29 +66,28 @@ ge::graphStatus InferShape(gert::InferShapeContext *context) {
     int64_t H = 0;
     int64_t S = 0;
     int64_t sPadSix = 0;
-    int64_t bCap = 0;
     int64_t nCap = 0;
     int64_t tCap = 0;
     int64_t hDhead = 0;
-    int64_t mSh = 0;
-    int64_t shWsSlots = 0;
+    int64_t mShBuf = 0;
+    int64_t shHSlots = 0;
     if (!ReadPositiveInt64(attrs, kAttrIdxH, H) || !ReadPositiveInt64(attrs, kAttrIdxS, S) ||
-        !ReadPositiveInt64(attrs, kAttrIdxSPadSix, sPadSix) || !ReadPositiveInt64(attrs, kAttrIdxBCap, bCap) ||
-        !ReadPositiveInt64(attrs, kAttrIdxNCap, nCap) || !ReadPositiveInt64(attrs, kAttrIdxTCap, tCap) ||
-        !ReadPositiveInt64(attrs, kAttrIdxHDhead, hDhead) || !ReadPositiveInt64(attrs, kAttrIdxMSh, mSh) ||
-        !ReadPositiveInt64(attrs, kAttrIdxShWsSlots, shWsSlots)) {
+        !ReadPositiveInt64(attrs, kAttrIdxSPadSix, sPadSix) || !ReadPositiveInt64(attrs, kAttrIdxNCap, nCap) ||
+        !ReadPositiveInt64(attrs, kAttrIdxTCap, tCap) || !ReadPositiveInt64(attrs, kAttrIdxHDhead, hDhead) ||
+        !ReadPositiveInt64(attrs, kAttrIdxMShBuf, mShBuf) || !ReadPositiveInt64(attrs, kAttrIdxShHSlots, shHSlots)) {
         return ge::GRAPH_FAILED;
     }
 
-    if (shWsSlots > std::numeric_limits<int64_t>::max() / kShWsSlotRows) {
+    if (shHSlots > std::numeric_limits<int64_t>::max() / kShHSlotRows) {
         return ge::GRAPH_FAILED;
     }
 
-    if (!SetShape2D(context, 0, nCap, kDHead) || !SetShape2D(context, 1, shWsSlots * kShWsSlotRows, kShWsCols) ||
-        !SetShape2D(context, 2, 1, bCap) || !SetShape2D(context, 3, 1, bCap) || !SetShape2D(context, 4, 1, nCap) ||
-        !SetShape2D(context, 5, H, sPadSix) || !SetShape2D(context, 6, tCap, kTileSchedCols) ||
-        !SetShape2D(context, 7, 1, kMetaOutCols) || !SetShape2D(context, 8, S, hDhead) ||
-        !SetShape2D(context, 9, mSh, kDHiddenSh)) {
+    if (!SetShape2D(context, 0, nCap, kDHead) || !SetShape2D(context, 1, shHSlots * kShHSlotRows, kShHCols) ||
+        !SetShape2D(context, 2, shHSlots * kShHSlotRows, kShScaleCols) || !SetShape2D(context, 3, mShBuf, kDHiddenSh) ||
+        !SetShape2D(context, 4, mShBuf, kKShScale) || !SetShape2D(context, 5, 1, nCap) ||
+        !SetShape2D(context, 6, H, sPadSix) || !SetShape2D(context, 7, tCap, kTileSchedCols) ||
+        !SetShape2D(context, 8, 1, kMetaOutCols) || !SetShape2D(context, 9, S, hDhead) ||
+        !SetShape2D(context, 10, mShBuf, kDHiddenSh)) {
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -98,18 +98,19 @@ ge::graphStatus InferDataType(gert::InferDataTypeContext *context) {
         return ge::GRAPH_FAILED;
     }
     context->SetOutputDataType(0, ge::DT_BF16);
-    context->SetOutputDataType(1, ge::DT_BF16);
-    context->SetOutputDataType(2, ge::DT_INT32);
-    context->SetOutputDataType(3, ge::DT_INT32);
-    context->SetOutputDataType(4, ge::DT_INT32);
+    context->SetOutputDataType(1, ge::DT_UINT8);
+    context->SetOutputDataType(2, ge::DT_UINT8);
+    context->SetOutputDataType(3, ge::DT_UINT8);
+    context->SetOutputDataType(4, ge::DT_UINT8);
     context->SetOutputDataType(5, ge::DT_INT32);
     context->SetOutputDataType(6, ge::DT_INT32);
     context->SetOutputDataType(7, ge::DT_INT32);
-    context->SetOutputDataType(8, ge::DT_BF16);
+    context->SetOutputDataType(8, ge::DT_INT32);
     context->SetOutputDataType(9, ge::DT_BF16);
+    context->SetOutputDataType(10, ge::DT_BF16);
     return ge::GRAPH_SUCCESS;
 }
 } // namespace
 
-IMPL_OP_INFERSHAPE(LocalMoeFfn).InferShape(InferShape).InferDataType(InferDataType);
+IMPL_OP_INFERSHAPE(LocalMoeFfnMixedW4a4W8a8).InferShape(InferShape).InferDataType(InferDataType);
 } // namespace ops

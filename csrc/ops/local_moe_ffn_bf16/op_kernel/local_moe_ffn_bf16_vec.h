@@ -14,7 +14,7 @@
 #include "tensorutils_cce.h"
 using namespace ascrip;
 
-namespace local_moe_ffn_detail {
+namespace local_moe_ffn_bf16_detail {
 
 __simt_vf__ __launch_bounds__(256) inline void simt_bf16_route_hist(__gm__ int32_t *topk_indices,
     __gm__ int32_t *local_hist, __ubuf__ int32_t *hist_ub, int32_t vid, int32_t V, int32_t H, int32_t E_per_h,
@@ -888,16 +888,16 @@ __aicore__ inline void vf_unpermute_tail_batch_1(
     }
 }
 
-} // namespace local_moe_ffn_detail
+} // namespace local_moe_ffn_bf16_detail
 
-__aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_, GM_ADDR topk_probs_, GM_ADDR w_gate_,
-    GM_ADDR w_up_, GM_ADDR w_down_, GM_ADDR x_shared_, GM_ADDR w_sh_fc1_, GM_ADDR w_sh_fc2_, GM_ADDR w_mod_fc1_,
-    GM_ADDR w_mod_fc2_, GM_ADDR sorted_output_, GM_ADDR sh_ws_, GM_ADDR bucket_e_, GM_ADDR bucket_row_,
-    GM_ADDR sorted_token_row_, GM_ADDR row_to_sorted_pos_, GM_ADDR tile_sched_, GM_ADDR meta_out_, GM_ADDR out_routed_,
-    GM_ADDR out_shared_, int32_t G, int32_t V, int32_t G2_tile_m, int32_t G4_2tile_m, int32_t G2_hrows, int32_t H,
-    int32_t S, int32_t E_per_h, int32_t Eh_pad, int32_t VH, int32_t E_pad, int32_t S_six, int32_t S_pad_six,
-    int32_t B_cap, int32_t N_cap, int32_t T_cap, int32_t H_dhead, int32_t R, int32_t E, int32_t M_sh, int32_t M0,
-    int32_t M1, int32_t M2, int32_t M_max, int32_t SH_WS_SLOTS, int32_t has_mod, GM_ADDR workspace) {
+__aicore__ inline void local_moe_ffn_bf16_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_, GM_ADDR topk_probs_,
+    GM_ADDR w_gate_, GM_ADDR w_up_, GM_ADDR w_down_, GM_ADDR x_shared_, GM_ADDR w_sh_fc1_, GM_ADDR w_sh_fc2_,
+    GM_ADDR w_mod_fc1_, GM_ADDR w_mod_fc2_, GM_ADDR sorted_output_, GM_ADDR sh_ws_, GM_ADDR bucket_e_,
+    GM_ADDR bucket_row_, GM_ADDR sorted_token_row_, GM_ADDR row_to_sorted_pos_, GM_ADDR tile_sched_, GM_ADDR meta_out_,
+    GM_ADDR out_routed_, GM_ADDR out_shared_, int32_t G, int32_t V, int32_t G2_tile_m, int32_t G4_2tile_m,
+    int32_t G2_hrows, int32_t H, int32_t S, int32_t E_per_h, int32_t Eh_pad, int32_t VH, int32_t E_pad, int32_t S_six,
+    int32_t S_pad_six, int32_t B_cap, int32_t N_cap, int32_t T_cap, int32_t H_dhead, int32_t R, int32_t E, int32_t M_sh,
+    int32_t M0, int32_t M1, int32_t M2, int32_t M_max, int32_t SH_WS_SLOTS, int32_t has_mod, GM_ADDR workspace) {
     GMTensor<bfloat16_t> x_flat((__gm__ bfloat16_t *)x_flat_);
     GMTensor<int32_t> topk_indices((__gm__ int32_t *)topk_indices_);
     GMTensor<float> topk_probs((__gm__ float *)topk_probs_);
@@ -1033,7 +1033,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
         n_sh_pairs_state = 5; // #8162
     }
     const int32_t n_sh_pairs = (int32_t)(n_sh_pairs_state); // #8164
-    local_moe_ffn_detail::vf_fill_ones_f32_1(ones_f32_ub.ptr()); // #1518
+    local_moe_ffn_bf16_detail::vf_fill_ones_f32_1(ones_f32_ub.ptr()); // #1518
     const int32_t idiv_121 = S / 16; // #8417
     const int32_t idiv_122 = S % 16; // #8418
     const bool idiv_123 = idiv_122 != 0; // #8419
@@ -1066,12 +1066,12 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
     const Tensor<bfloat16_t, Position::UB> view_112 = ub_work.slot[0]; // #1542
     const Tensor<int32_t, Position::UB> view_113 = ub_work.slot[0].as<int32_t>(); // #1543
     const Tensor<int32_t, Position::UB> route_ub = ub_work.slot[0].as<int32_t>(); // #1544
-    simt::launch<local_moe_ffn_detail::simt_bf16_route_hist>(256, topk_indices.ptr(), local_hist.ptr(), route_ub.ptr(),
-        (int32_t)(vid), (int32_t)(V), (int32_t)(H), (int32_t)(E_per_h), (int32_t)(Eh_pad), (int32_t)(S_six),
-        (int32_t)(r_s_lo), (int32_t)(n_route_elems), (int32_t)(VH)); // #1573
+    simt::launch<local_moe_ffn_bf16_detail::simt_bf16_route_hist>(256, topk_indices.ptr(), local_hist.ptr(),
+        route_ub.ptr(), (int32_t)(vid), (int32_t)(V), (int32_t)(H), (int32_t)(E_per_h), (int32_t)(Eh_pad),
+        (int32_t)(S_six), (int32_t)(r_s_lo), (int32_t)(n_route_elems), (int32_t)(VH)); // #1573
     ALLVEC_READY<PIPE_V>(4); // #1574
     ALLVEC_WAIT<PIPE_S>(4); // #1575
-    simt::launch<local_moe_ffn_detail::simt_bf16_route_scan1>(64, local_hist.ptr(), core_base.ptr(),
+    simt::launch<local_moe_ffn_bf16_detail::simt_bf16_route_scan1>(64, local_hist.ptr(), core_base.ptr(),
         expert_counts.ptr(), (int32_t)(vid), (int32_t)(V), (int32_t)(H), (int32_t)(E_per_h), (int32_t)(Eh_pad),
         (int32_t)(VH)); // #1608
     ALLVEC_READY<PIPE_V>(5); // #1609
@@ -1100,8 +1100,8 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
         const Tensor<int32_t, Position::UB> meta_ub = ub_idx; // #1632
         ev_r_v2m2.set(); // #1633
         ev_r_v2m2.wait(); // #1634
-        local_moe_ffn_detail::vf_zero_i32_1(ub_idx.ptr()); // #1637
-        local_moe_ffn_detail::vf_zero_i32_4(zero_hd_i32.ptr()); // #1643
+        local_moe_ffn_bf16_detail::vf_zero_i32_1(ub_idx.ptr()); // #1637
+        local_moe_ffn_bf16_detail::vf_zero_i32_4(zero_hd_i32.ptr()); // #1643
         ev_r_v2m3.set(); // #1644
         ev_r_v2m3.wait(); // #1645
         ub_to_gm_pad(head_done, zero_hd_f32, 1, 1024, 0, 0); // #1646
@@ -1341,7 +1341,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                                 ub_cv_g.get(gu_beat_0a_v_carry_1); // #1849
                             const Tensor<bfloat16_t, Position::UB> view_134 =
                                 ub_cv_g.get(gu_beat_0a_v_carry_1)[8192]; // #1850
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_133.ptr(), view_134.ptr(), sh_h_ub0.ptr(), (int32_t)(local_vm0)); // #1877
                             ev_h_ready.set(); // #1878
                             ev_h_valid.wait(); // #1879
@@ -1353,7 +1353,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                                 ub_cv_u.get(gu_beat_0a_v_carry_1); // #1882
                             const Tensor<bfloat16_t, Position::UB> view_136 =
                                 ub_cv_u.get(gu_beat_0a_v_carry_1)[8192]; // #1883
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_135.ptr(), view_136.ptr(), sh_h_ub1.ptr(), (int32_t)(local_vm1)); // #1884
                             ev_h_ready.set(); // #1885
                             VEC_READY<PIPE_V>(1); // #1886
@@ -1383,7 +1383,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> view_139 = ub_cv_g.get(gb_carry); // #1911
                             const Tensor<bfloat16_t, Position::UB> slot_228 = ub_cv_g.get(gb_carry); // #1912
                             const Tensor<bfloat16_t, Position::UB> view_140 = ub_cv_g.get(gb_carry)[8192]; // #1913
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_139.ptr(), view_140.ptr(), sh_h_ub0.ptr(), (int32_t)(local_vm0)); // #1914
                             ev_h_ready.set(); // #1915
                             VEC_READY<PIPE_V>(1); // #1916
@@ -1400,7 +1400,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> view_142 = ub_cv_g.get(gb); // #1929
                             const Tensor<bfloat16_t, Position::UB> slot_230 = ub_cv_g.get(gb); // #1930
                             const Tensor<bfloat16_t, Position::UB> view_143 = ub_cv_g.get(gb)[8192]; // #1931
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_142.ptr(), view_143.ptr(), sh_h_ub1.ptr(), (int32_t)(local_vm0)); // #1932
                             ev_h_ready.set(); // #1933
                             VEC_READY<PIPE_V>(1); // #1934
@@ -1430,7 +1430,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> view_145 = ub_cv_u.get(gb_carry_1); // #1955
                             const Tensor<bfloat16_t, Position::UB> slot_232 = ub_cv_u.get(gb_carry_1); // #1956
                             const Tensor<bfloat16_t, Position::UB> view_146 = ub_cv_u.get(gb_carry_1)[8192]; // #1957
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_145.ptr(), view_146.ptr(), sh_h_ub0.ptr(), (int32_t)(local_vm1)); // #1958
                             ev_h_ready.set(); // #1959
                             VEC_READY<PIPE_V>(1); // #1960
@@ -1447,7 +1447,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> view_148 = ub_cv_u.get(gb_2); // #1973
                             const Tensor<bfloat16_t, Position::UB> slot_234 = ub_cv_u.get(gb_2); // #1974
                             const Tensor<bfloat16_t, Position::UB> view_149 = ub_cv_u.get(gb_2)[8192]; // #1975
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_148.ptr(), view_149.ptr(), sh_h_ub1.ptr(), (int32_t)(local_vm1)); // #1976
                             ev_h_ready.set(); // #1977
                             VEC_READY<PIPE_V>(1); // #1978
@@ -1517,7 +1517,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> view_151 = ub_cv_g.get(gb_carry_2); // #2052
                             const Tensor<bfloat16_t, Position::UB> slot_236 = ub_cv_g.get(gb_carry_2); // #2053
                             const Tensor<bfloat16_t, Position::UB> view_152 = ub_cv_g.get(gb_carry_2)[8192]; // #2054
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_151.ptr(), view_152.ptr(), sh_h_ub0.ptr(), (int32_t)(local_vm)); // #2055
                             ev_h_ready.set(); // #2056
                             VEC_READY<PIPE_V>(1); // #2057
@@ -1534,7 +1534,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> view_154 = ub_cv_g.get(gb_4); // #2070
                             const Tensor<bfloat16_t, Position::UB> slot_238 = ub_cv_g.get(gb_4); // #2071
                             const Tensor<bfloat16_t, Position::UB> view_155 = ub_cv_g.get(gb_4)[8192]; // #2072
-                            local_moe_ffn_detail::vf_swiglu7(
+                            local_moe_ffn_bf16_detail::vf_swiglu7(
                                 view_154.ptr(), view_155.ptr(), sh_h_ub1.ptr(), (int32_t)(local_vm)); // #2073
                             ev_h_ready.set(); // #2074
                             VEC_READY<PIPE_V>(1); // #2075
@@ -1565,7 +1565,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
         }
         PipeBarrier<PIPE_ALL>(); // #2102
     }
-    simt::launch<local_moe_ffn_detail::simt_bf16_route_scatter>(256, topk_indices.ptr(), core_base.ptr(),
+    simt::launch<local_moe_ffn_bf16_detail::simt_bf16_route_scatter>(256, topk_indices.ptr(), core_base.ptr(),
         expert_counts.ptr(), expert_offsets.ptr(), tile_base_ws.ptr(), tile_sched.ptr(), row_to_sorted_pos.ptr(),
         sorted_token_row.ptr(), route_ub.ptr(), (int32_t)(vid), (int32_t)(V), (int32_t)(H), (int32_t)(E_per_h),
         (int32_t)(Eh_pad), (int32_t)(S_six), (int32_t)(S_pad_six), (int32_t)(r_s_lo), (int32_t)(n_route_elems),
@@ -1983,7 +1983,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                                     ub_h_bf16.get(h_ub_slot_carry_1); // #2649
                                 ev_gu_ready.wait(); // #2650
                                 ev_h_valid.wait(); // #2651
-                                local_moe_ffn_detail::vf_unpermute_8x6_batch(
+                                local_moe_ffn_bf16_detail::vf_unpermute_8x6_batch(
                                     y_in0_1.ptr(), y_in1_1.ptr(), view_174.ptr(), out_slot.ptr()); // #2755
                                 ev_gu_valid.set(); // #2756
                                 ev_h_ready.set(); // #2757
@@ -2042,7 +2042,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                                 ev_gu_ready.set(); // #2844
                                 ev_gu_ready.wait(); // #2845
                                 ev_h_valid.wait(); // #2846
-                                local_moe_ffn_detail::vf_unpermute_tail_batch(
+                                local_moe_ffn_bf16_detail::vf_unpermute_tail_batch(
                                     slot_243.ptr(), view_174.ptr(), out_slot_1.ptr(), (int32_t)(chunk)); // #2962
                                 ev_gu_valid.set(); // #2963
                                 ev_h_ready.set(); // #2964
@@ -2192,8 +2192,8 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                                 const Tensor<bfloat16_t, Position::UB> slot_301 = ub_cv_u.get(gu_beat_carry_1); // #3312
                                 const Tensor<bfloat16_t, Position::UB> slot_302 =
                                     ub_h_bf16.get(h_ub_slot_carry_3); // #3313
-                                local_moe_ffn_detail::vf_swiglu7_slice(slot_300.ptr(), slot_301.ptr(), slot_302.ptr(),
-                                    (int32_t)(rc_lo_1), (int32_t)(rc_n_1)); // #3345
+                                local_moe_ffn_bf16_detail::vf_swiglu7_slice(slot_300.ptr(), slot_301.ptr(),
+                                    slot_302.ptr(), (int32_t)(rc_lo_1), (int32_t)(rc_n_1)); // #3345
                                 ev_h_ready.set(); // #3346
                                 ev_h_ready.wait(); // #3347
                                 const int32_t h_row = ((j * 256) + sb_row) + rc_lo_1; // #3348 #3349 #3350
@@ -2229,7 +2229,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> slot_357 = ub_cv_g.get(gu_beat_2); // #3609
                             const Tensor<bfloat16_t, Position::UB> slot_358 = ub_cv_u.get(gu_beat_2); // #3610
                             const Tensor<bfloat16_t, Position::UB> slot_359 = ub_h_bf16.get(h_ub_slot_carry_4); // #3611
-                            local_moe_ffn_detail::vf_swiglu7_slice(slot_357.ptr(), slot_358.ptr(), slot_359.ptr(),
+                            local_moe_ffn_bf16_detail::vf_swiglu7_slice(slot_357.ptr(), slot_358.ptr(), slot_359.ptr(),
                                 (int32_t)(rc_lo_2), (int32_t)(rc_n_2)); // #3612
                             ev_h_ready.set(); // #3613
                             ev_h_ready.wait(); // #3614
@@ -2661,7 +2661,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> out_slot_2 = ub_h_bf16.get(h_s_carry_1); // #5628
                             ev_gu_ready.wait(); // #5629
                             ev_h_valid.wait(); // #5630
-                            local_moe_ffn_detail::vf_unpermute_8x6_batch_1(
+                            local_moe_ffn_bf16_detail::vf_unpermute_8x6_batch_1(
                                 y_in0_4.ptr(), y_in1_4.ptr(), view_473.ptr(), out_slot_2.ptr()); // #5734
                             ev_gu_valid.set(); // #5735
                             ev_h_ready.set(); // #5736
@@ -2689,7 +2689,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                         const Tensor<bfloat16_t, Position::UB> out_slot_3 = ub_h_bf16.get(h_s_4); // #5760
                         ev_gu_ready.wait(); // #5761
                         ev_h_valid.wait(); // #5762
-                        local_moe_ffn_detail::vf_unpermute_8x6_batch_1(
+                        local_moe_ffn_bf16_detail::vf_unpermute_8x6_batch_1(
                             y_in0_5.ptr(), y_in1_5.ptr(), view_475.ptr(), out_slot_3.ptr()); // #5763
                         ev_gu_valid.set(); // #5764
                         ev_h_ready.set(); // #5765
@@ -2775,7 +2775,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                         ev_gu_ready.set(); // #5864
                         ev_gu_ready.wait(); // #5865
                         ev_h_valid.wait(); // #5866
-                        local_moe_ffn_detail::vf_unpermute_tail_batch_1(
+                        local_moe_ffn_bf16_detail::vf_unpermute_tail_batch_1(
                             slot_589.ptr(), view_477.ptr(), out_slot_4.ptr(), (int32_t)(rem_w)); // #5982
                         ev_gu_valid.set(); // #5983
                         ev_h_ready.set(); // #5984
@@ -3181,7 +3181,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                                 const Tensor<bfloat16_t, Position::UB> out_slot_5 = ub_h_bf16.get(h_s_carry_3); // #6451
                                 ev_gu_ready.wait(); // #6452
                                 ev_h_valid.wait(); // #6453
-                                local_moe_ffn_detail::vf_unpermute_8x6_batch_1(
+                                local_moe_ffn_bf16_detail::vf_unpermute_8x6_batch_1(
                                     y_in0_8.ptr(), y_in1_8.ptr(), view_557.ptr(), out_slot_5.ptr()); // #6454
                                 ev_gu_valid.set(); // #6455
                                 ev_h_ready.set(); // #6456
@@ -3210,7 +3210,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             const Tensor<bfloat16_t, Position::UB> out_slot_6 = ub_h_bf16.get(h_s_11); // #6480
                             ev_gu_ready.wait(); // #6481
                             ev_h_valid.wait(); // #6482
-                            local_moe_ffn_detail::vf_unpermute_8x6_batch_1(
+                            local_moe_ffn_bf16_detail::vf_unpermute_8x6_batch_1(
                                 y_in0_9.ptr(), y_in1_9.ptr(), view_559.ptr(), out_slot_6.ptr()); // #6483
                             ev_gu_valid.set(); // #6484
                             ev_h_ready.set(); // #6485
@@ -3298,7 +3298,7 @@ __aicore__ inline void local_moe_ffn_vec(GM_ADDR x_flat_, GM_ADDR topk_indices_,
                             ev_gu_ready.set(); // #6584
                             ev_gu_ready.wait(); // #6585
                             ev_h_valid.wait(); // #6586
-                            local_moe_ffn_detail::vf_unpermute_tail_batch_1(
+                            local_moe_ffn_bf16_detail::vf_unpermute_tail_batch_1(
                                 slot_597.ptr(), view_561.ptr(), out_slot_7.ptr(), (int32_t)(rem_w_1)); // #6587
                             ev_gu_valid.set(); // #6588
                             ev_h_ready.set(); // #6589

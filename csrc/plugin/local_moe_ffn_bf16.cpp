@@ -10,7 +10,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#include "local_moe_ffn.h"
+#include "local_moe_ffn_bf16.h"
 
 #include <algorithm>
 #include <c10/core/DeviceGuard.h>
@@ -22,7 +22,7 @@
 
 namespace {
 
-constexpr std::string_view kLocalMoeFfnOpName = "aclnnLocalMoeFfn";
+constexpr std::string_view kLocalMoeFfnBf16OpName = "aclnnLocalMoeFfnBf16";
 
 constexpr int64_t kMaxNumAic = 32;
 constexpr int64_t kMaxExpertsPerHead = 256;
@@ -58,11 +58,12 @@ inline void CheckSameDevice(const at::Tensor &ref, const at::Tensor &t, const ch
 
 } // namespace
 
-std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mindie_sd_impl_npu(const at::Tensor &x, const at::Tensor &topk_probs,
-    const at::Tensor &topk_indices, int64_t num_experts, const at::Tensor &w_gate, const at::Tensor &w_up,
-    const at::Tensor &w_down, const c10::optional<at::Tensor> &x_shared, const c10::optional<at::Tensor> &w_shared_fc1,
-    const c10::optional<at::Tensor> &w_shared_fc2, c10::OptionalIntArrayRef shared_group_sizes, int64_t num_aic) {
-    constexpr const char *kOpLabel = "LocalMoeFfn";
+std::tuple<at::Tensor, at::Tensor> local_moe_ffn_bf16_mindie_sd_impl_npu(const at::Tensor &x,
+    const at::Tensor &topk_probs, const at::Tensor &topk_indices, int64_t num_experts, const at::Tensor &w_gate,
+    const at::Tensor &w_up, const at::Tensor &w_down, const c10::optional<at::Tensor> &x_shared,
+    const c10::optional<at::Tensor> &w_shared_fc1, const c10::optional<at::Tensor> &w_shared_fc2,
+    c10::OptionalIntArrayRef shared_group_sizes, int64_t num_aic) {
+    constexpr const char *kOpLabel = "LocalMoeFfnBf16";
     TORCH_CHECK(num_aic >= 1 && num_aic <= kMaxNumAic, kOpLabel, " requires 1 <= num_aic <= ", kMaxNumAic,
         ", got num_aic=", num_aic);
     TORCH_CHECK(x.device().is_privateuseone(), kOpLabel, " requires NPU tensors; got x.device=", x.device());
@@ -237,10 +238,10 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mindie_sd_impl_npu(const at::Te
     at::Tensor outRouted2d = outRouted.view({S, hDhead});
     at::Tensor outShared = at::empty({mSh, kDHiddenSh}, bf16Opts);
 
-    EXEC_NPU_CMD<kLocalMoeFfnOpName>(xFlat, topk2d, probs2d, wGate2d, wUp2d, wDown2d, xSharedC, wShFc1View, wShFc2View,
-        wModFc1View, wModFc2View, G, V, g2TileM, g4TwoTileM, g2Hrows, H, S, ePerH, ehPad, vH, ePad, sSix, sPadSix, bCap,
-        nCap, tCap, hDhead, R, eTotal, mSh, M0, M1, M2, mMax, shWsSlots, hasMod, sortedOutput, shWs, bucketE, bucketRow,
-        sortedTokenRow, rowToSortedPos, tileSched, metaOut, outRouted2d, outShared);
+    EXEC_NPU_CMD<kLocalMoeFfnBf16OpName>(xFlat, topk2d, probs2d, wGate2d, wUp2d, wDown2d, xSharedC, wShFc1View,
+        wShFc2View, wModFc1View, wModFc2View, G, V, g2TileM, g4TwoTileM, g2Hrows, H, S, ePerH, ehPad, vH, ePad, sSix,
+        sPadSix, bCap, nCap, tCap, hDhead, R, eTotal, mSh, M0, M1, M2, mMax, shWsSlots, hasMod, sortedOutput, shWs,
+        bucketE, bucketRow, sortedTokenRow, rowToSortedPos, tileSched, metaOut, outRouted2d, outShared);
 
     return std::make_tuple(squeezeOutput ? outRouted.squeeze(1) : outRouted, outShared);
 }

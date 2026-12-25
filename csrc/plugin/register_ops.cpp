@@ -37,7 +37,8 @@
 #include "eagle_quant_batch_matmul_swiglu.h"
 #include "quant_four_over_six_a5.h"
 #include "sigmoid_mul_dynamic_mx_quant.h"
-#include "local_moe_ffn.h"
+#include "local_moe_ffn_bf16.h"
+#include "local_moe_ffn_mixed_w4a4_w8a8.h"
 
 TORCH_LIBRARY(mindiesd, m) {
     m.def("sigmoid_mul_dynamic_mx_quant(Tensor x, Tensor gate, int precision_mode=0, int scale_alg=0) -> "
@@ -192,9 +193,14 @@ TORCH_LIBRARY(mindiesd, m) {
         int norm_type=0, int norm_added_type=0, int rope_type=0, int concat_order=0, \
         float eps=1e-5, bool is_training=False) \
         -> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)");
-    m.def("local_moe_ffn(Tensor x, Tensor topk_probs, Tensor topk_indices, int num_experts, "
+    m.def("local_moe_ffn_bf16(Tensor x, Tensor topk_probs, Tensor topk_indices, int num_experts, "
           "Tensor w_gate, Tensor w_up, Tensor w_down, Tensor? x_shared=None, "
           "Tensor? w_shared_fc1=None, Tensor? w_shared_fc2=None, int[]? shared_group_sizes=None, "
+          "int num_aic=28) -> (Tensor, Tensor)");
+    m.def("local_moe_ffn_mixed_w4a4_w8a8(Tensor x, Tensor topk_probs, Tensor topk_indices, int num_experts, "
+          "Tensor w_gate, Tensor w_gate_scale, Tensor w_up, Tensor w_up_scale, Tensor w_down, Tensor w_down_scale, "
+          "Tensor? x_shared=None, Tensor? w_shared_fc1=None, Tensor? w_shared_fc1_scale=None, "
+          "Tensor? w_shared_fc2=None, Tensor? w_shared_fc2_scale=None, int[]? shared_group_sizes=None, "
           "int num_aic=28) -> (Tensor, Tensor)");
 }
 
@@ -228,7 +234,8 @@ TORCH_LIBRARY_IMPL(mindiesd, PrivateUse1, m) {
     m.impl("norm_rope_concat", &norm_rope_concat_mindie_sd_impl_npu);
     m.impl("eagle_split_norm_rope_concat_mx_quant", &eagleSplitNormRopeConcatMxQuant);
     m.impl("eagle_split_norm_rope_concat", &eagle_split_norm_rope_concat_impl_npu);
-    m.impl("local_moe_ffn", &local_moe_ffn_mindie_sd_impl_npu);
+    m.impl("local_moe_ffn_bf16", &local_moe_ffn_bf16_mindie_sd_impl_npu);
+    m.impl("local_moe_ffn_mixed_w4a4_w8a8", &local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_npu);
 }
 
 TORCH_LIBRARY_IMPL(mindiesd, CatchAll, m) { m.impl("quant_flash_attn_metadata", &quant_flash_attn_metadata_impl_npu); }

@@ -95,7 +95,8 @@ function(op_add_subdirectory OP_LIST OP_DIR_LIST)
         endif()
 
         if((OP_NAME STREQUAL "eagle_hadamard_quant" OR
-            OP_NAME STREQUAL "local_moe_ffn") AND
+            OP_NAME STREQUAL "local_moe_ffn_bf16" OR
+            OP_NAME STREQUAL "local_moe_ffn_mixed_w4a4_w8a8") AND
             NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT)
             continue()
         endif()

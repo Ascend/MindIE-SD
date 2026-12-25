@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
-#include "local_moe_ffn_tiling.h"
+#include "local_moe_ffn_bf16_tiling.h"
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "tiling/tiling_api.h"
@@ -98,7 +98,7 @@ ge::graphStatus TilingFunc(gert::TilingContext *context) {
         return ge::GRAPH_FAILED;
     }
 
-    LocalMoeFfnTilingData tiling;
+    LocalMoeFfnBf16TilingData tiling;
     tiling.set_G(G);
     tiling.set_V(V);
     tiling.set_G2_tile_m(G2_tile_m);
@@ -130,7 +130,7 @@ ge::graphStatus TilingFunc(gert::TilingContext *context) {
         return ge::GRAPH_FAILED;
     }
 
-    // Exact workspace footprint matching local_moe_ffn_{cube,vec}.h:
+    // Exact workspace footprint matching local_moe_ffn_bf16_{cube,vec}.h:
     //   x_ws:           G2_tile_m * 256 * 2
     //   h_ws:           G2_hrows * 128 * 2
     //   head_done:      256 * 4 (1024 B)
@@ -180,5 +180,5 @@ ge::graphStatus TilingFunc(gert::TilingContext *context) {
 }
 } // namespace
 
-IMPL_OP_OPTILING(LocalMoeFfn).Tiling(TilingFunc);
+IMPL_OP_OPTILING(LocalMoeFfnBf16).Tiling(TilingFunc);
 } // namespace optiling

@@ -14,14 +14,14 @@
 #include "tensorutils_cce.h"
 using namespace ascrip;
 
-__aicore__ inline void local_moe_ffn_cube(GM_ADDR x_flat_, GM_ADDR topk_indices_, GM_ADDR topk_probs_, GM_ADDR w_gate_,
-    GM_ADDR w_up_, GM_ADDR w_down_, GM_ADDR x_shared_, GM_ADDR w_sh_fc1_, GM_ADDR w_sh_fc2_, GM_ADDR w_mod_fc1_,
-    GM_ADDR w_mod_fc2_, GM_ADDR sorted_output_, GM_ADDR sh_ws_, GM_ADDR bucket_e_, GM_ADDR bucket_row_,
-    GM_ADDR sorted_token_row_, GM_ADDR row_to_sorted_pos_, GM_ADDR tile_sched_, GM_ADDR meta_out_, GM_ADDR out_routed_,
-    GM_ADDR out_shared_, int32_t G, int32_t V, int32_t G2_tile_m, int32_t G4_2tile_m, int32_t G2_hrows, int32_t H,
-    int32_t S, int32_t E_per_h, int32_t Eh_pad, int32_t VH, int32_t E_pad, int32_t S_six, int32_t S_pad_six,
-    int32_t B_cap, int32_t N_cap, int32_t T_cap, int32_t H_dhead, int32_t R, int32_t E, int32_t M_sh, int32_t M0,
-    int32_t M1, int32_t M2, int32_t M_max, int32_t SH_WS_SLOTS, int32_t has_mod, GM_ADDR workspace) {
+__aicore__ inline void local_moe_ffn_bf16_cube(GM_ADDR x_flat_, GM_ADDR topk_indices_, GM_ADDR topk_probs_,
+    GM_ADDR w_gate_, GM_ADDR w_up_, GM_ADDR w_down_, GM_ADDR x_shared_, GM_ADDR w_sh_fc1_, GM_ADDR w_sh_fc2_,
+    GM_ADDR w_mod_fc1_, GM_ADDR w_mod_fc2_, GM_ADDR sorted_output_, GM_ADDR sh_ws_, GM_ADDR bucket_e_,
+    GM_ADDR bucket_row_, GM_ADDR sorted_token_row_, GM_ADDR row_to_sorted_pos_, GM_ADDR tile_sched_, GM_ADDR meta_out_,
+    GM_ADDR out_routed_, GM_ADDR out_shared_, int32_t G, int32_t V, int32_t G2_tile_m, int32_t G4_2tile_m,
+    int32_t G2_hrows, int32_t H, int32_t S, int32_t E_per_h, int32_t Eh_pad, int32_t VH, int32_t E_pad, int32_t S_six,
+    int32_t S_pad_six, int32_t B_cap, int32_t N_cap, int32_t T_cap, int32_t H_dhead, int32_t R, int32_t E, int32_t M_sh,
+    int32_t M0, int32_t M1, int32_t M2, int32_t M_max, int32_t SH_WS_SLOTS, int32_t has_mod, GM_ADDR workspace) {
     GMTensor<bfloat16_t> x_flat((__gm__ bfloat16_t *)x_flat_);
     GMTensor<int32_t> topk_indices((__gm__ int32_t *)topk_indices_);
     GMTensor<float> topk_probs((__gm__ float *)topk_probs_);

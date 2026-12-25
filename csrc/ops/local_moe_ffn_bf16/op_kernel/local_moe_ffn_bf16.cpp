@@ -12,10 +12,10 @@
 
 #include "tensorutils_cce.h"
 using namespace ascrip;
-#include "local_moe_ffn_cube.h"
-#include "local_moe_ffn_vec.h"
+#include "local_moe_ffn_bf16_cube.h"
+#include "local_moe_ffn_bf16_vec.h"
 
-extern "C" __global__ __aicore__ void local_moe_ffn(GM_ADDR x_flat, GM_ADDR topk_indices, GM_ADDR topk_probs,
+extern "C" __global__ __aicore__ void local_moe_ffn_bf16(GM_ADDR x_flat, GM_ADDR topk_indices, GM_ADDR topk_probs,
     GM_ADDR w_gate, GM_ADDR w_up, GM_ADDR w_down, GM_ADDR x_shared, GM_ADDR w_sh_fc1, GM_ADDR w_sh_fc2,
     GM_ADDR w_mod_fc1, GM_ADDR w_mod_fc2, GM_ADDR sorted_output, GM_ADDR sh_ws, GM_ADDR bucket_e, GM_ADDR bucket_row,
     GM_ADDR sorted_token_row, GM_ADDR row_to_sorted_pos, GM_ADDR tile_sched, GM_ADDR meta_out, GM_ADDR out_routed,
@@ -49,14 +49,14 @@ extern "C" __global__ __aicore__ void local_moe_ffn(GM_ADDR x_flat, GM_ADDR topk
     const int32_t SH_WS_SLOTS = tiling_data.SH_WS_SLOTS;
     const int32_t has_mod = tiling_data.has_mod;
     if ASCEND_IS_AIC {
-        local_moe_ffn_cube(x_flat, topk_indices, topk_probs, w_gate, w_up, w_down, x_shared, w_sh_fc1, w_sh_fc2,
+        local_moe_ffn_bf16_cube(x_flat, topk_indices, topk_probs, w_gate, w_up, w_down, x_shared, w_sh_fc1, w_sh_fc2,
             w_mod_fc1, w_mod_fc2, sorted_output, sh_ws, bucket_e, bucket_row, sorted_token_row, row_to_sorted_pos,
             tile_sched, meta_out, out_routed, out_shared, G, V, G2_tile_m, G4_2tile_m, G2_hrows, H, S, E_per_h, Eh_pad,
             VH, E_pad, S_six, S_pad_six, B_cap, N_cap, T_cap, H_dhead, R, E, M_sh, M0, M1, M2, M_max, SH_WS_SLOTS,
             has_mod, workspace);
     }
     if ASCEND_IS_AIV {
-        local_moe_ffn_vec(x_flat, topk_indices, topk_probs, w_gate, w_up, w_down, x_shared, w_sh_fc1, w_sh_fc2,
+        local_moe_ffn_bf16_vec(x_flat, topk_indices, topk_probs, w_gate, w_up, w_down, x_shared, w_sh_fc1, w_sh_fc2,
             w_mod_fc1, w_mod_fc2, sorted_output, sh_ws, bucket_e, bucket_row, sorted_token_row, row_to_sorted_pos,
             tile_sched, meta_out, out_routed, out_shared, G, V, G2_tile_m, G4_2tile_m, G2_hrows, H, S, E_per_h, Eh_pad,
             VH, E_pad, S_six, S_pad_six, B_cap, N_cap, T_cap, H_dhead, R, E, M_sh, M0, M1, M2, M_max, SH_WS_SLOTS,

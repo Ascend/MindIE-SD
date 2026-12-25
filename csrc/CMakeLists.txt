@@ -85,7 +85,8 @@ add_library(PTAExtensionOPS SHARED
     ./plugin/quant_four_over_six_a5.cpp
     ./plugin/sigmoid_mul_dynamic_mx_quant.cpp
     ./plugin/sol_attn.cpp
-    ./plugin/local_moe_ffn.cpp)
+    ./plugin/local_moe_ffn_bf16.cpp
+    ./plugin/local_moe_ffn_mixed_w4a4_w8a8.cpp)
 
 target_compile_features(PTAExtensionOPS PRIVATE cxx_std_17)
 if(DEFINED ENV{USER_ABI_VERSION})

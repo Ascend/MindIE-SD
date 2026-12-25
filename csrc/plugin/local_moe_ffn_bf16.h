@@ -10,17 +10,18 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#ifndef MINDIE_SD_LOCAL_MOE_FFN_H
-#define MINDIE_SD_LOCAL_MOE_FFN_H
+#ifndef MINDIE_SD_LOCAL_MOE_FFN_BF16_H
+#define MINDIE_SD_LOCAL_MOE_FFN_BF16_H
 
 #include <ATen/ATen.h>
 #include <c10/util/Optional.h>
 #include <cstdint>
 #include <tuple>
 
-std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mindie_sd_impl_npu(const at::Tensor &x, const at::Tensor &topk_probs,
-    const at::Tensor &topk_indices, int64_t num_experts, const at::Tensor &w_gate, const at::Tensor &w_up,
-    const at::Tensor &w_down, const c10::optional<at::Tensor> &x_shared, const c10::optional<at::Tensor> &w_shared_fc1,
-    const c10::optional<at::Tensor> &w_shared_fc2, c10::OptionalIntArrayRef shared_group_sizes, int64_t num_aic);
+std::tuple<at::Tensor, at::Tensor> local_moe_ffn_bf16_mindie_sd_impl_npu(const at::Tensor &x,
+    const at::Tensor &topk_probs, const at::Tensor &topk_indices, int64_t num_experts, const at::Tensor &w_gate,
+    const at::Tensor &w_up, const at::Tensor &w_down, const c10::optional<at::Tensor> &x_shared,
+    const c10::optional<at::Tensor> &w_shared_fc1, const c10::optional<at::Tensor> &w_shared_fc2,
+    c10::OptionalIntArrayRef shared_group_sizes, int64_t num_aic);
 
-#endif // MINDIE_SD_LOCAL_MOE_FFN_H
+#endif // MINDIE_SD_LOCAL_MOE_FFN_BF16_H

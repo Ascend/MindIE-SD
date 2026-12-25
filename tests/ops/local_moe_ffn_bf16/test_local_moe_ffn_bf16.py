@@ -10,7 +10,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Ascend 950 (A5) silicon verification suite for internal BF16 ``local_moe_ffn``."""
+"""Ascend 950 (A5) silicon verification suite for internal BF16 ``local_moe_ffn_bf16``."""
 
 from __future__ import annotations
 
@@ -21,20 +21,24 @@ import statistics
 import pytest
 import torch
 
-from mindiesd.layers._local_moe_ffn import (
+from mindiesd.layers.mhmoe import is_local_moe_ffn_bf16_supported, local_moe_ffn_bf16
+from mindiesd.layers.mhmoe.mhmoe_common import probe_device_num_groups
+from mindiesd.utils import ParametersInvalid
+from mindiesd.utils.get_platform import NPUDevice, get_npu_device
+from tests.UT.layers.mhmoe.mhmoe_ref_common import (
     D_EXPERT,
     D_HEAD,
     D_HIDDEN_SHARED,
     D_INTER_SHARED,
-    _get_device_num_groups,
-    is_local_moe_ffn_bf16_weights,
-    is_local_moe_ffn_supported,
-    local_moe_ffn,
     torch_dense_moe_ffn_bf16_ref,
     torch_routed_moe_ffn_bf16_ref,
 )
-from mindiesd.utils import ParametersInvalid
-from mindiesd.utils.get_platform import NPUDevice, get_npu_device
+
+
+def _device_groups(device: torch.device) -> int:
+    groups = probe_device_num_groups(device)
+    assert groups is not None, f"Failed to probe Ascend 950 core groups on {device}"
+    return groups
 
 
 def _has_a5_npu() -> bool:
@@ -250,74 +254,47 @@ def test_assert_close_rejects_single_element_perturbation():
         _assert_close("SinglePoint_513_3_256", got, ref, rel_l2_tol=4e-3)
 
 
-def test_weight_validation_and_dispatch_npu():
+def test_dispatch_and_direct_op_npu():
     device = torch.device("npu")
     group_sizes = (1500, 800, 300)
     x, probs, idx, wg, wu, wd, x_sh, wsh1, wsh2 = _make_inputs(
         device, s_len=4096, heads=3, num_experts=64, shared_group_sizes=group_sizes, seed=101
     )
 
-    assert is_local_moe_ffn_bf16_weights(
-        num_heads=3,
-        num_experts=64,
-        device=device,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
-        w_shared_fc1=wsh1,
-        w_shared_fc2=wsh2,
-        num_shared_experts=4,
-    )
-    assert is_local_moe_ffn_supported(
+    r_fused, s_fused = local_moe_ffn_bf16(
         x,
         probs,
         idx,
         64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh,
         w_shared_fc1=wsh1,
         w_shared_fc2=wsh2,
         shared_group_sizes=group_sizes,
-    )
-
-    r_fused, s_fused = local_moe_ffn(
-        x,
-        probs,
-        idx,
-        64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
-        x_shared=x_sh,
-        w_shared_fc1=wsh1,
-        w_shared_fc2=wsh2,
-        shared_group_sizes=group_sizes,
-        fused=True,
     )
     torch.npu.synchronize()
-    r_ref, s_ref = local_moe_ffn(
-        x.cpu(),
-        probs.cpu(),
-        idx.cpu(),
-        64,
-        w_gate=wg.cpu(),
-        w_up=wu.cpu(),
-        w_down=wd.cpu(),
-        x_shared=x_sh.cpu(),
-        w_shared_fc1=wsh1.cpu(),
-        w_shared_fc2=wsh2.cpu(),
-        shared_group_sizes=group_sizes,
-        fused=False,
-    )
+    r_ref = torch_routed_moe_ffn_bf16_ref(x.cpu(), probs.cpu(), idx.cpu(), 64, wg.cpu(), wu.cpu(), wd.cpu())
+    s_ref = torch_dense_moe_ffn_bf16_ref(x_sh.cpu(), wsh1.cpu(), wsh2.cpu(), group_sizes)
     assert s_fused is not None and s_ref is not None
     _assert_close("Core_4096_3mod_routed", r_fused, r_ref, rel_l2_tol=4e-3)
     _assert_close("Core_4096_3mod_shared", s_fused, s_ref, rel_l2_tol=5e-3)
 
-    # Direct torch.ops.mindiesd.local_moe_ffn call with unified shared/modality weights
-    r_op, s_op = torch.ops.mindiesd.local_moe_ffn(
-        x, probs, idx, 64, wg, wu, wd, x_sh, wsh1, wsh2, list(group_sizes), _get_device_num_groups(device)
+    # Direct torch.ops.mindiesd.local_moe_ffn_bf16 call with unified shared/modality weights
+    r_op, s_op = torch.ops.mindiesd.local_moe_ffn_bf16(
+        x,
+        probs,
+        idx,
+        64,
+        wg,
+        wu,
+        wd,
+        x_sh,
+        wsh1,
+        wsh2,
+        list(group_sizes),
+        _device_groups(device),
     )
     torch.npu.synchronize()
     assert torch.equal(r_op, r_fused) and torch.equal(s_op, s_fused)
@@ -348,19 +325,18 @@ def test_edge_shapes_bf16(name, s_len, heads, num_experts, group_sizes, m_sh, ro
         skew_experts=skew,
         seed=202,
     )
-    out_r, out_s = local_moe_ffn(
+    out_r, out_s = local_moe_ffn_bf16(
         x,
         probs,
         idx,
         num_experts,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh,
         w_shared_fc1=wsh1,
         w_shared_fc2=wsh2,
         shared_group_sizes=group_sizes,
-        fused=True,
     )
     torch.npu.synchronize()
     assert out_r.shape == x.shape and out_s is not None
@@ -376,22 +352,35 @@ def test_group_invariance_and_strict_guards():
     x, probs, idx, wg, wu, wd, x_sh, wsh1, wsh2 = _make_inputs(
         device, s_len=4096, heads=3, num_experts=64, shared_group_sizes=group_sizes, seed=303
     )
-    max_groups = _get_device_num_groups(x.device)
+    max_groups = _device_groups(x.device)
 
-    r_base, s_base = local_moe_ffn(
+    assert is_local_moe_ffn_bf16_supported(
         x,
         probs,
         idx,
         64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh,
         w_shared_fc1=wsh1,
         w_shared_fc2=wsh2,
         shared_group_sizes=group_sizes,
         num_aic=max_groups,
-        fused=True,
+    )
+    r_base, s_base = local_moe_ffn_bf16(
+        x,
+        probs,
+        idx,
+        64,
+        wg,
+        wu,
+        wd,
+        x_shared=x_sh,
+        w_shared_fc1=wsh1,
+        w_shared_fc2=wsh2,
+        shared_group_sizes=group_sizes,
+        num_aic=max_groups,
     )
     torch.npu.synchronize()
     assert s_base is not None
@@ -399,34 +388,33 @@ def test_group_invariance_and_strict_guards():
     # Explicit smaller num_aic within hardware limit matches CPU reference
     if max_groups > 1:
         alt_aic = max(1, max_groups // 2)
-        assert is_local_moe_ffn_supported(
+        assert is_local_moe_ffn_bf16_supported(
             x,
             probs,
             idx,
             64,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
+            wg,
+            wu,
+            wd,
             x_shared=x_sh,
             w_shared_fc1=wsh1,
             w_shared_fc2=wsh2,
             shared_group_sizes=group_sizes,
             num_aic=alt_aic,
         )
-        r_alt, s_alt = local_moe_ffn(
+        r_alt, s_alt = local_moe_ffn_bf16(
             x,
             probs,
             idx,
             64,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
+            wg,
+            wu,
+            wd,
             x_shared=x_sh,
             w_shared_fc1=wsh1,
             w_shared_fc2=wsh2,
             shared_group_sizes=group_sizes,
             num_aic=alt_aic,
-            fused=True,
         )
         torch.npu.synchronize()
         assert s_alt is not None
@@ -435,180 +423,138 @@ def test_group_invariance_and_strict_guards():
         _assert_close(f"AltAic_{alt_aic}_routed", r_alt, ref_r_cpu, rel_l2_tol=4e-3)
         _assert_close(f"AltAic_{alt_aic}_shared", s_alt, ref_s_cpu, rel_l2_tol=5e-3)
 
-    # Adjacent num_aic boundary (max_groups vs max_groups + 1) across query / fused=True / fused=None
-    assert is_local_moe_ffn_supported(
+    # Adjacent num_aic boundary (max_groups vs max_groups + 1): query=False and fail-fast ParametersInvalid
+    assert is_local_moe_ffn_bf16_supported(
         x[:16],
         probs[:, :16],
         idx[:, :16],
         64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh[:16],
         w_shared_fc1=wsh1[:1],
         w_shared_fc2=wsh2[:1],
         num_aic=max_groups,
     )
-    assert not is_local_moe_ffn_supported(
+    assert not is_local_moe_ffn_bf16_supported(
         x[:16],
         probs[:, :16],
         idx[:, :16],
         64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh[:16],
         w_shared_fc1=wsh1[:1],
         w_shared_fc2=wsh2[:1],
         num_aic=max_groups + 1,
     )
     with pytest.raises(ParametersInvalid, match=rf"device limit={max_groups}"):
-        local_moe_ffn(
+        local_moe_ffn_bf16(
             x[:16],
             probs[:, :16],
             idx[:, :16],
             64,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
+            wg,
+            wu,
+            wd,
             x_shared=x_sh[:16],
             w_shared_fc1=wsh1[:1],
             w_shared_fc2=wsh2[:1],
             num_aic=max_groups + 1,
-            fused=True,
         )
-    r_over_fb, s_over_fb = local_moe_ffn(
-        x[:16],
-        probs[:, :16],
-        idx[:, :16],
-        64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
-        x_shared=x_sh[:16],
-        w_shared_fc1=wsh1[:1],
-        w_shared_fc2=wsh2[:1],
-        num_aic=max_groups + 1,
-        fused=None,
-    )
-    r_over_ref, s_over_ref = local_moe_ffn(
-        x[:16],
-        probs[:, :16],
-        idx[:, :16],
-        64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
-        x_shared=x_sh[:16],
-        w_shared_fc1=wsh1[:1],
-        w_shared_fc2=wsh2[:1],
-        fused=False,
-    )
-    torch.npu.synchronize()
-    assert torch.equal(r_over_fb, r_over_ref)
-    assert s_over_fb is not None and s_over_ref is not None and torch.equal(s_over_fb, s_over_ref)
 
     # N=1 (shared-only) produces bit-identical out_routed
-    r_nm, s_nm = local_moe_ffn(
-        x,
-        probs,
-        idx,
-        64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
-        x_shared=x_sh,
-        w_shared_fc1=wsh1[:1],
-        w_shared_fc2=wsh2[:1],
-        fused=True,
+    r_nm, s_nm = local_moe_ffn_bf16(
+        x, probs, idx, 64, wg, wu, wd, x_shared=x_sh, w_shared_fc1=wsh1[:1], w_shared_fc2=wsh2[:1]
     )
     torch.npu.synchronize()
     assert torch.equal(r_nm, r_base) and s_nm is not None
     _assert_close("Group_N1_shared", s_nm, torch_dense_moe_ffn_bf16_ref(x_sh.cpu(), wsh1[:1].cpu(), wsh2[:1].cpu()))
 
-    # Pure routed (x_shared=None): strict guard with fused=True, fallback with fused=None
-    with pytest.raises(ParametersInvalid, match="requires x_shared"):
-        local_moe_ffn(x[:16], probs[:, :16], idx[:, :16], 64, w_gate=wg, w_up=wu, w_down=wd, fused=True)
-    r_only, s_none = local_moe_ffn(x[:16], probs[:, :16], idx[:, :16], 64, w_gate=wg, w_up=wu, w_down=wd, fused=None)
-    assert r_only.shape == (16, 3, D_HEAD) and s_none is None
+    # Pure routed (x_shared=None): unsupported and strict C++ plugin guard
+    assert not is_local_moe_ffn_bf16_supported(x[:16], probs[:, :16], idx[:, :16], 64, wg, wu, wd)
+    with pytest.raises(RuntimeError, match="requires non-empty x_shared"):
+        local_moe_ffn_bf16(x[:16], probs[:, :16], idx[:, :16], 64, wg, wu, wd)
 
-    # Strict fail-fast guards when fused=True and M_sh == 0
+    # Strict C++ plugin guard when M_sh == 0
     x_sh_empty = torch.empty((0, D_HIDDEN_SHARED), dtype=torch.bfloat16, device=device)
-    with pytest.raises(ParametersInvalid, match="M_sh > 0"):
-        local_moe_ffn(
-            x,
-            probs,
-            idx,
-            64,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
-            x_shared=x_sh_empty,
-            w_shared_fc1=wsh1,
-            w_shared_fc2=wsh2,
-            shared_group_sizes=(0, 0, 0),
-            fused=True,
-        )
-    # Auto fallback when fused=None and M_sh == 0
-    r_fb, s_fb = local_moe_ffn(
-        x[:16],
-        probs[:, :16],
-        idx[:, :16],
+    assert not is_local_moe_ffn_bf16_supported(
+        x,
+        probs,
+        idx,
         64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh_empty,
         w_shared_fc1=wsh1,
         w_shared_fc2=wsh2,
         shared_group_sizes=(0, 0, 0),
-        fused=None,
     )
-    assert r_fb.shape == (16, 3, D_HEAD) and s_fb is not None and s_fb.shape == (0, D_HIDDEN_SHARED)
+    with pytest.raises(RuntimeError, match="M_sh > 0"):
+        local_moe_ffn_bf16(
+            x,
+            probs,
+            idx,
+            64,
+            wg,
+            wu,
+            wd,
+            x_shared=x_sh_empty,
+            w_shared_fc1=wsh1,
+            w_shared_fc2=wsh2,
+            shared_group_sizes=(0, 0, 0),
+        )
 
-    # S=0 strict guard
+    # S=0 strict C++ plugin guard
     x_s0 = torch.empty((0, 3, D_HEAD), dtype=torch.bfloat16, device=device)
     p_s0 = torch.empty((3, 0, 6), dtype=torch.float32, device=device)
     i_s0 = torch.empty((3, 0, 6), dtype=torch.int32, device=device)
-    with pytest.raises(ParametersInvalid, match="S > 0"):
-        local_moe_ffn(
-            x_s0,
-            p_s0,
-            i_s0,
-            64,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
-            x_shared=x_sh,
-            w_shared_fc1=wsh1[:1],
-            w_shared_fc2=wsh2[:1],
-            fused=True,
+    assert not is_local_moe_ffn_bf16_supported(
+        x_s0, p_s0, i_s0, 64, wg, wu, wd, x_shared=x_sh, w_shared_fc1=wsh1[:1], w_shared_fc2=wsh2[:1]
+    )
+    with pytest.raises(RuntimeError, match="S > 0"):
+        local_moe_ffn_bf16(
+            x_s0, p_s0, i_s0, 64, wg, wu, wd, x_shared=x_sh, w_shared_fc1=wsh1[:1], w_shared_fc2=wsh2[:1]
         )
 
-    # M_max > 20 strict guard
-    num_aic = _get_device_num_groups(x.device)
+    # M_max > 20 strict C++ plugin guard
+    num_aic = _device_groups(x.device)
     m_sh_overflow = (num_aic * 20 + 1) * 128
     x_bigsh = torch.empty((m_sh_overflow, D_HIDDEN_SHARED), dtype=torch.bfloat16, device=device)
-    with pytest.raises(ParametersInvalid, match="M_max=21"):
-        local_moe_ffn(
+    assert not is_local_moe_ffn_bf16_supported(
+        x[:16],
+        probs[:, :16],
+        idx[:, :16],
+        64,
+        wg,
+        wu,
+        wd,
+        x_shared=x_bigsh,
+        w_shared_fc1=wsh1[:1],
+        w_shared_fc2=wsh2[:1],
+    )
+    with pytest.raises(RuntimeError, match="M_max=21"):
+        local_moe_ffn_bf16(
             x[:16],
             probs[:, :16],
             idx[:, :16],
             64,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
+            wg,
+            wu,
+            wd,
             x_shared=x_bigsh,
             w_shared_fc1=wsh1[:1],
             w_shared_fc2=wsh2[:1],
-            fused=True,
         )
     del x_bigsh
 
 
 def test_dual_stream_concurrent_bf16():
     device = torch.device("npu")
-    max_groups = _get_device_num_groups(device)
+    max_groups = _device_groups(device)
     group_sizes = (1100, 500, 150)
     x0, p0, idx0, wg, wu, wd, x_sh0, wsh1, wsh2 = _make_inputs(
         device, s_len=2048, heads=3, num_experts=64, shared_group_sizes=group_sizes, seed=601
@@ -624,35 +570,33 @@ def test_dual_stream_concurrent_bf16():
     )
 
     # Serial baselines at full device group count G = max_groups
-    r0_serial, s0_serial = local_moe_ffn(
+    r0_serial, s0_serial = local_moe_ffn_bf16(
         x0,
         p0,
         idx0,
         64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh0,
         w_shared_fc1=wsh1,
         w_shared_fc2=wsh2,
         shared_group_sizes=group_sizes,
         num_aic=max_groups,
-        fused=True,
     )
-    r1_serial, s1_serial = local_moe_ffn(
+    r1_serial, s1_serial = local_moe_ffn_bf16(
         x1,
         p1,
         idx1,
         64,
-        w_gate=wg,
-        w_up=wu,
-        w_down=wd,
+        wg,
+        wu,
+        wd,
         x_shared=x_sh1,
         w_shared_fc1=wsh1,
         w_shared_fc2=wsh2,
         shared_group_sizes=group_sizes,
         num_aic=max_groups,
-        fused=True,
     )
     torch.npu.synchronize()
     assert s0_serial is not None and s1_serial is not None
@@ -662,36 +606,34 @@ def test_dual_stream_concurrent_bf16():
     stream1 = torch.npu.Stream(device=device)
     for round_idx in range(10):
         with torch.npu.stream(stream0):
-            r0_cur, s0_cur = local_moe_ffn(
+            r0_cur, s0_cur = local_moe_ffn_bf16(
                 x0,
                 p0,
                 idx0,
                 64,
-                w_gate=wg,
-                w_up=wu,
-                w_down=wd,
+                wg,
+                wu,
+                wd,
                 x_shared=x_sh0,
                 w_shared_fc1=wsh1,
                 w_shared_fc2=wsh2,
                 shared_group_sizes=group_sizes,
                 num_aic=max_groups,
-                fused=True,
             )
         with torch.npu.stream(stream1):
-            r1_cur, s1_cur = local_moe_ffn(
+            r1_cur, s1_cur = local_moe_ffn_bf16(
                 x1,
                 p1,
                 idx1,
                 64,
-                w_gate=wg,
-                w_up=wu,
-                w_down=wd,
+                wg,
+                wu,
+                wd,
                 x_shared=x_sh1,
                 w_shared_fc1=wsh1,
                 w_shared_fc2=wsh2,
                 shared_group_sizes=group_sizes,
                 num_aic=max_groups,
-                fused=True,
             )
         stream0.synchronize()
         stream1.synchronize()
@@ -722,19 +664,18 @@ def test_determinism_100x_bf16():
     for it in range(100):
         slot = it % 2
         xi, pi, idxi, xshi = (x1, p1, idx1, x_sh1) if slot else (x0, p0, idx0, x_sh0)
-        r_out, s_out = local_moe_ffn(
+        r_out, s_out = local_moe_ffn_bf16(
             xi,
             pi,
             idxi,
             64,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
+            wg,
+            wu,
+            wd,
             x_shared=xshi,
             w_shared_fc1=wsh1,
             w_shared_fc2=wsh2,
             shared_group_sizes=group_sizes,
-            fused=True,
         )
         torch.npu.synchronize()
         assert s_out is not None
@@ -787,7 +728,7 @@ def test_production_magi2_shapes_and_timing_bf16():
     x, probs, idx, wg, wu, wd, x_sh, wsh1, wsh2 = _make_inputs(
         device, s_len=s_len, heads=heads, num_experts=num_experts, shared_group_sizes=(m_sh, 0, 0), seed=777
     )
-    num_aic = _get_device_num_groups(x.device)
+    num_aic = _device_groups(x.device)
     ref_r = torch_routed_moe_ffn_bf16_ref(x, probs, idx, num_experts, wg, wu, wd)
     torch.npu.synchronize()
 
@@ -796,50 +737,38 @@ def test_production_magi2_shapes_and_timing_bf16():
 
     # 1) N=2 (1 shared + 1 modality: (30253,))
     def _run_1m():
-        return local_moe_ffn(
+        return local_moe_ffn_bf16(
             x,
             probs,
             idx,
             num_experts,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
+            wg,
+            wu,
+            wd,
             x_shared=x_sh,
             w_shared_fc1=wsh1[:2],
             w_shared_fc2=wsh2[:2],
             shared_group_sizes=(m_sh,),
-            fused=True,
         )
 
     def _run_3m():
-        return local_moe_ffn(
+        return local_moe_ffn_bf16(
             x,
             probs,
             idx,
             num_experts,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
+            wg,
+            wu,
+            wd,
             x_shared=x_sh,
             w_shared_fc1=wsh1,
             w_shared_fc2=wsh2,
             shared_group_sizes=(28000, 1800, 453),
-            fused=True,
         )
 
     def _run_nm():
-        return local_moe_ffn(
-            x,
-            probs,
-            idx,
-            num_experts,
-            w_gate=wg,
-            w_up=wu,
-            w_down=wd,
-            x_shared=x_sh,
-            w_shared_fc1=wsh1[:1],
-            w_shared_fc2=wsh2[:1],
-            fused=True,
+        return local_moe_ffn_bf16(
+            x, probs, idx, num_experts, wg, wu, wd, x_shared=x_sh, w_shared_fc1=wsh1[:1], w_shared_fc2=wsh2[:1]
         )
 
     r_1m, s_1m = _run_1m()
@@ -887,19 +816,18 @@ def test_production_magi2_shapes_and_timing_bf16():
         v = slab[off : off + t.numel()].view(t.shape)
         v.copy_(t)
         views[k] = v
-    r_dlo, s_dlo = local_moe_ffn(
+    r_dlo, s_dlo = local_moe_ffn_bf16(
         x,
         probs,
         idx,
         num_experts,
-        w_gate=views["wg"],
-        w_up=views["wu"],
-        w_down=views["wd"],
+        views["wg"],
+        views["wu"],
+        views["wd"],
         x_shared=x_sh,
         w_shared_fc1=views["wsh1"],
         w_shared_fc2=views["wsh2"],
         shared_group_sizes=(m_sh,),
-        fused=True,
     )
     torch.npu.synchronize()
     assert s_dlo is not None and torch.equal(r_dlo, r_1m_base) and torch.equal(s_dlo, s_1m_base)

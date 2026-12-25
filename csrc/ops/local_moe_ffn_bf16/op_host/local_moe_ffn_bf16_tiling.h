@@ -10,13 +10,13 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#ifndef LOCAL_MOE_FFN_TILING_H
-#define LOCAL_MOE_FFN_TILING_H
+#ifndef LOCAL_MOE_FFN_BF16_TILING_H
+#define LOCAL_MOE_FFN_BF16_TILING_H
 
 #include "register/tilingdata_base.h"
 
 namespace optiling {
-BEGIN_TILING_DATA_DEF(LocalMoeFfnTilingData)
+BEGIN_TILING_DATA_DEF(LocalMoeFfnBf16TilingData)
 TILING_DATA_FIELD_DEF(int32_t, G);
 TILING_DATA_FIELD_DEF(int32_t, V);
 TILING_DATA_FIELD_DEF(int32_t, G2_tile_m);
@@ -45,7 +45,7 @@ TILING_DATA_FIELD_DEF(int32_t, SH_WS_SLOTS);
 TILING_DATA_FIELD_DEF(int32_t, has_mod);
 END_TILING_DATA_DEF;
 
-REGISTER_TILING_DATA_CLASS(LocalMoeFfn, LocalMoeFfnTilingData)
+REGISTER_TILING_DATA_CLASS(LocalMoeFfnBf16, LocalMoeFfnBf16TilingData)
 } // namespace optiling
 
-#endif // LOCAL_MOE_FFN_TILING_H
+#endif // LOCAL_MOE_FFN_BF16_TILING_H

@@ -1,3 +1,5 @@
+#!/usr/bin/env python
+# coding=utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
 # MindIE-SD is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -8,12 +10,18 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-set(local_moe_ffn_depends local_moe_ffn PARENT_SCOPE)
-target_sources(op_host_aclnn PRIVATE local_moe_ffn_def.cpp)
-target_sources(optiling PRIVATE local_moe_ffn_tiling.cpp)
-target_sources(opsproto PRIVATE local_moe_ffn_proto.cpp)
-target_include_directories(optiling PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+"""Internal Ascend 950 multi-head MoE (MH-MoE) operators."""
 
-if (NOT BUILD_OPEN_PROJECT)
-    target_sources(opmaster_ct PRIVATE local_moe_ffn_tiling.cpp)
-endif ()
+from .local_moe_ffn import (
+    is_local_moe_ffn_bf16_supported,
+    is_local_moe_ffn_mixed_w4a4_w8a8_supported,
+    local_moe_ffn_bf16,
+    local_moe_ffn_mixed_w4a4_w8a8,
+)
+
+__all__ = [
+    "is_local_moe_ffn_bf16_supported",
+    "is_local_moe_ffn_mixed_w4a4_w8a8_supported",
+    "local_moe_ffn_bf16",
+    "local_moe_ffn_mixed_w4a4_w8a8",
+]
