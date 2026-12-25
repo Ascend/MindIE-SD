@@ -379,20 +379,48 @@ def _verify_parallel_module(module: torch.nn.Module, sm_manager, target_dtype: O
         )
 
 
+def _view_key(tensor) -> tuple:
+    """视图身份键：区分**共轭/负视图**（R6-2）。
+
+    `t.conj()` 与 `t` 共享同一 storage，data_ptr/offset/shape/dtype/stride 全都相同，
+    但值不同（虚部取反）——不把 is_conj/is_neg 纳入键，会把后者静默并到前者（数据丢失）。
+    """
+    return (
+        tensor.untyped_storage().data_ptr(),
+        tensor.storage_offset(),
+        tuple(tensor.shape),
+        str(tensor.dtype),
+        tuple(tensor.stride()),
+        bool(getattr(tensor, "is_conj", lambda: False)()),
+        bool(getattr(tensor, "is_neg", lambda: False)()),
+    )
+
+
+def _collect_migration_entries(module: torch.nn.Module) -> list:
+    """迁移前一次性采集 (参数名, 张量, 源视图键)。
+
+    R6-1/R6-3：必须**在改动任何 param.data 之前**把键全部算完，否则被多次注册的
+    同一对象（buffer 别名 / Parameter 别名）第二次会读到迁移后的地址、命中不了缓存，
+    被当成新条目再共享一次 → 广播轮次错位。
+    """
+    entries = []
+    for name, tensor in list(module.named_parameters(remove_duplicate=False)) + list(
+        module.named_buffers(remove_duplicate=False)
+    ):
+        entries.append((name, tensor, _view_key(tensor)))
+    return entries
+
+
 def _collect_tie_groups(module: torch.nn.Module) -> dict:
     """同名同视图的参数（tie weights）分组：key = (data_ptr, offset, shape, dtype, stride)。"""
     groups: dict = {}
     # R5-6：named_buffers() 默认 remove_duplicate=True —— 同一 buffer 以两个名字注册时
     # 只会枚举到一个名字，恢复时无法重新绑定。这里显式保留全部注册名。
-    for name, tensor in list(module.named_parameters()) + list(module.named_buffers(remove_duplicate=False)):
+    for name, tensor in list(module.named_parameters(remove_duplicate=False)) + list(
+        module.named_buffers(remove_duplicate=False)
+    ):
         try:
-            key = (
-                tensor.untyped_storage().data_ptr(),
-                tensor.storage_offset(),
-                tuple(tensor.shape),
-                str(tensor.dtype),
-                tuple(tensor.stride()),
-            )
+            key = _view_key(tensor)
         except Exception:  # 元数据不可读的张量不参与分组
             continue
         groups.setdefault(key, []).append(name)
@@ -437,6 +465,11 @@ def _check_device_and_dtype(
     cpu_device = torch.device("cpu")
     meta_device = torch.device("meta")
 
+    # R6-6：dtype 合法性校验必须在设备回退判断**之前**统一做一遍。
+    # 否则 cpu / meta 路径会先调 Module.to，对整型 dtype 抛裸 TypeError
+    # （而文档承诺的是 ParametersInvalid）。
+    _validate_cast_dtype(target_dtype)
+
     if cur_device == cpu_device and (target_device is None or target_device == cpu_device):
         return True, torch.nn.Module.to(module, target_device, target_dtype), None, None
     if meta_device in (cur_device, target_device):
@@ -447,7 +480,6 @@ def _check_device_and_dtype(
     if cur_device == npu_device:
         # 设备命中时不再无条件短路（issue #119 bug）：dtype 需要转换时执行转换。
         # dtype 已一致（或未指定）时保持原短路语义——已在目标设备的模型跳过共享路径。
-        _validate_cast_dtype(target_dtype)
         if target_dtype is None or _module_matches_dtype(module, target_dtype):
             return True, module, None, None
         # Module.to 会对每个 Parameter 单独做 dtype 转换并各分配新存储 —— 那会拆散共享
@@ -457,7 +489,6 @@ def _check_device_and_dtype(
         _restore_tie_groups(module, groups)
         return True, module, None, None
 
-    _validate_cast_dtype(target_dtype)
     return False, None, npu_device, device_id
 
 
@@ -490,19 +521,15 @@ def _module_signature(module: torch.nn.Module, target_dtype: Optional[torch.dtyp
     """
     rep_by_storage: dict = {}
     entries = []
-    for name, tensor in list(module.named_parameters()) + list(module.named_buffers(remove_duplicate=False)):
+    for name, tensor in list(module.named_parameters(remove_duplicate=False)) + list(
+        module.named_buffers(remove_duplicate=False)
+    ):
         try:
             stride = tuple(int(v) for v in tensor.stride())  # R5-5：务必"调用"stride()
         except Exception:
             stride = ()
         try:
-            key = (
-                tensor.untyped_storage().data_ptr(),
-                tensor.storage_offset(),
-                tuple(tensor.shape),
-                str(tensor.dtype),
-                stride,
-            )
+            key = _view_key(tensor)
         except Exception:
             key = (None, 0, tuple(getattr(tensor, "shape", ())), str(getattr(tensor, "dtype", "")), stride)
         rep = rep_by_storage.setdefault(key, name)
@@ -565,26 +592,19 @@ def share_memory(
     # R2-4：先交换完整参数清单并比对（覆盖所有参数与 tie 组，不只首次广播的那个）
     _verify_parallel_module(module, sm_manager, target_dtype)
 
+    # R6-1/R6-3：**迁移前一次性**把所有条目的源视图键算好。
+    # 边迁边算会出错：同一对象（如被两个名字注册的 buffer、或同一 Parameter 的别名）
+    # 第一次迁移后就改了 param.data，第二次再算 key 时地址已变、命中不了缓存
+    # → 会被当成新条目**再共享一次**，导致广播轮次与从端错位。
+    entries = _collect_migration_entries(module)
+
     shared_storages = {}
-    for param_name, param in list(module.named_parameters()) + list(module.named_buffers(remove_duplicate=False)):
-        key = (
-            param.untyped_storage().data_ptr(),
-            param.storage_offset(),
-            tuple(param.shape),
-            str(param.dtype),
-            tuple(param.stride()),
-        )
+    for param_name, param, key in entries:
         # 源侧属性必须在迁移前捕获：迁移后 param.data = <cast 结果> 会让 param.dtype 变成
         # cast_dtype，若此时再记录/比较会导致 slave 侧 tie 判定恒不相等（评审 #905-③）。
         src_dtype = param.dtype
-        # R5-8：缓存只保留迁移结果（key 已含视图身份），不再保留 shape/stride 副本
-        # dtype 转换只作用于浮点/复数张量（与 nn.Module.to 及 _module_matches_dtype 一致）：
-        # 整型参数/buffer（如 BatchNorm 的 num_batches_tracked）必须保持原 dtype，
-        # 否则两条路径（已在 NPU 短路 vs 共享迁移）会产生不同 dtype
-        if target_dtype is not None and (src_dtype.is_floating_point or src_dtype.is_complex):
-            cast_dtype = target_dtype
-        else:
-            cast_dtype = src_dtype
+        # R6-11：统一走 _effective_dtype，避免"签名"与"迁移"两处各自维护同一规则
+        cast_dtype = _effective_dtype(src_dtype, target_dtype)
 
         if key in shared_storages:
             # key 已含 (data_ptr, offset, shape, dtype, stride)：命中等价于同一数据视图，

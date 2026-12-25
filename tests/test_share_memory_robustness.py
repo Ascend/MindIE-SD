@@ -912,6 +912,22 @@ class TestModuleSignatureValidation(unittest.TestCase):
         self.assertIn("b1", names)
         self.assertIn("b2", names)
 
+    def test_conjugate_view_not_merged(self):
+        """R6-2 护栏：共轭视图与源张量共享 storage、元数据全同，但值不同，
+        不得被去重逻辑当成同一视图合并（否则数据丢失）。
+        """
+        t = torch.tensor([1 + 2j, 3 + 4j])
+        c = t.conj()  # 同 storage / 同 offset / 同 stride / 同 shape，但虚部取反
+        self.assertEqual(t.untyped_storage().data_ptr(), c.untyped_storage().data_ptr())
+        self.assertNotEqual(t.tolist(), c.tolist(), "共轭视图的值不同（前件）")
+        self.assertNotEqual(msm._view_key(t), msm._view_key(c), "视图键必须区分共轭状态（R6-2）")
+
+    def test_invalid_dtype_on_cpu_raises_parameters_invalid(self):
+        """R6-6 护栏：cpu 回退路径上的非法 dtype 也必须抛 ParametersInvalid（不是 TypeError）。"""
+        m = nn.Linear(2, 2).cpu()
+        with self.assertRaises(msm.ParametersInvalid):
+            _check_device_and_dtype(m, torch.device("cpu"), torch.int32)
+
     def test_split_handle_forms(self):
         """_split_handle 的两种负载形态：带名字的 (handle, name) 与裸 handle。"""
         h, n = msm._split_handle((("h",), "p1"))
@@ -1182,6 +1198,30 @@ class TestTiedStorageDedup(unittest.TestCase):
 
         # 3 次广播（签名轮 + 2 个唯一 storage）
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
+
+    def test_duplicate_buffer_registered_twice_shares_once(self):
+        """R6-1/R6-3 护栏：同一 buffer 以两个名字注册时，只能共享/广播一次。
+
+        边迁边算 key 时，第二次读到的已是迁移后的地址 → 命中不了缓存 → 会再共享一次，
+        导致广播轮次与从端错位。
+        """
+        share_calls = []
+        torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        mgr.instance_world_size = 2
+        msm.manager = mgr
+
+        m = nn.Module()
+        t = torch.randn(4)
+        m.register_buffer("b1", t)
+        m.register_buffer("b2", t)  # 同一 buffer 的第二个注册名
+
+        share_memory(m, device="npu:0")
+
+        self.assertEqual(len(share_calls), 1, "同一 buffer 的两个注册名只能共享一次（R6-1/R6-3）")
+        self.assertEqual(mgr.broadcast_handle.call_count, 2, "签名轮 + 该 buffer 一次")
+        self.assertEqual(m.b1.data_ptr(), m.b2.data_ptr(), "两个注册名应指向同一共享存储")
 
     def test_no_global_torch_patch_leaks_after_slave_tests(self):
         """R4-1 护栏：这些用例不得把 torch.empty_like / Tensor.set_ 的替换泄漏到外面。
