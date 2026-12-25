@@ -172,24 +172,28 @@ class TestGetShareMemoryManager(unittest.TestCase):
 )
 class TestMemoryShareTo(unittest.TestCase):
     def setUp(self):
-        global global_manager
-        self.original_manager = global_manager
+        # R2-3：本类此前沿用旧协议的固定响应（recv 恒返回 safe_dumps(123456)），
+        # 新握手只接受合法 READY → 会无限等待；且直接给 global_manager 赋值、未做单例隔离。
+        # 现在：按轮次准备响应（签名轮 + 每个参数的 READY/RECV_OK），并用 saved manager 恢复。
         self.device = f'npu:{DEVICE_ID}'
         self.dtype = torch.float16
 
-        mock_socket = MagicMock()
-        mock_socket.setsockopt.return_value = None
-        # recv() now returns SafeUnpickler-serialized bytes (the NPU share handle).
-        mock_socket.recv.return_value = safe_dumps(123456)
-        mock_zmq_ctx.socket.return_value = mock_socket
-        global_manager = ShareMemoryManager(
-            instance_world_size=2,
-            instance_id=0,
-        )
+        self._saved_manager = msm.manager
+        msm.manager = None
+        self.mock_socket = MagicMock()
+        self.mock_socket.setsockopt.return_value = None
+        # 三轮：签名轮 + weight + bias（每轮 READY:{seq}:1 + RECV_OK:{seq}:1）
+        self._replies = []
+        for seq in (1, 2, 3):
+            self._replies.append(b"READY:%d:1" % seq)
+            self._replies.append(b"RECV_OK:%d:1" % seq)
+        self.mock_socket.recv.side_effect = list(self._replies) * 5
+        mock_zmq_ctx.socket.return_value = self.mock_socket
+        # 只通过 msm.manager 设置本类的管理器（不污染全局 global_manager）
+        msm.manager = ShareMemoryManager(instance_world_size=2, instance_id=0)
 
     def tearDown(self):
-        global global_manager
-        global_manager = self.original_manager
+        msm.manager = self._saved_manager
 
     def test_share_memory_basic(self):
         module = nn.Linear(10, 10).cpu()

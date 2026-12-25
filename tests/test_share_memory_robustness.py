@@ -207,15 +207,34 @@ class TestPortConflictDetection(unittest.TestCase):
         real_ctx = zmq.Context()
         msm.ZMQ_CONTEXT = real_ctx
         port, occupier = self._pick_port_pair(zmq.PUB, real_ctx)  # 占住 pub 端口（rep 邻位空闲）
+        # R4-2：除了异常文本，还要证明 **REP 确实先绑定成功过**（回滚路径才真被执行）。
+        # 用 ctx.socket 的记录看创建顺序：REP 必须在 PUB 之前建，且两者都被创建过。
+        created_types = []
+        real_socket = real_ctx.socket
+
+        def _recording_socket(sock_type, *a, **k):
+            created_types.append(sock_type)
+            return real_socket(sock_type, *a, **k)
+
+        real_ctx.socket = _recording_socket
         try:
             with self.assertRaises(msm.ParametersInvalid) as ctx:
                 ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 100)
-            # R4-2：必须确认异常来自 **PUB** 端口（说明 REP 已绑定成功、回滚路径真的跑了）——
-            # 若在 REP 阶段就抛错，异常断言与后续重绑定同样通过，回滚根本没被验证
-            self.assertIn(str(port), str(ctx.exception), "异常应指向 PUB 端口")
-            self.assertIn("pub", str(ctx.exception).lower(), "异常信息应指明是 pub socket 冲突")
-            # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
-            # R2-5：probe 的关闭用独立 try/finally 保证；绑定失败也不阻塞 term
+        finally:
+            real_ctx.socket = real_socket
+
+        # R4-2：异常必须来自 **PUB**（REP 已绑定成功 → 回滚路径真的跑了）
+        self.assertIn(str(port), str(ctx.exception), "异常应指向 PUB 端口")
+        self.assertIn("pub", str(ctx.exception).lower(), "异常信息应指明是 pub socket 冲突")
+        # R4-2 的关键：确认构造过程真的创建并绑定过 REP，且顺序是 REP → PUB
+        self.assertIn(zmq.REP, created_types, "REP socket 应被创建（否则回滚路径根本没走）")
+        self.assertIn(zmq.PUB, created_types, "PUB socket 应被创建（冲突发生在这里）")
+        self.assertLess(created_types.index(zmq.REP), created_types.index(zmq.PUB), "绑定顺序必须先 REP 后 PUB")
+        # 若实现改成先绑 PUB，上述断言会立刻失败（正是 R4-2 要防的）
+
+        # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
+        # R2-5：probe 的关闭用独立 try/finally 保证；绑定失败也不阻塞 term
+        try:
             probe = real_ctx.socket(zmq.REP)
             try:
                 probe.bind(f"tcp://127.0.0.1:{port + 1}")
