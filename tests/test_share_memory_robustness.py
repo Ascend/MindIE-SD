@@ -208,8 +208,12 @@ class TestPortConflictDetection(unittest.TestCase):
         msm.ZMQ_CONTEXT = real_ctx
         port, occupier = self._pick_port_pair(zmq.PUB, real_ctx)  # 占住 pub 端口（rep 邻位空闲）
         try:
-            with self.assertRaises(msm.ParametersInvalid):
+            with self.assertRaises(msm.ParametersInvalid) as ctx:
                 ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 100)
+            # R4-2：必须确认异常来自 **PUB** 端口（说明 REP 已绑定成功、回滚路径真的跑了）——
+            # 若在 REP 阶段就抛错，异常断言与后续重绑定同样通过，回滚根本没被验证
+            self.assertIn(str(port), str(ctx.exception), "异常应指向 PUB 端口")
+            self.assertIn("pub", str(ctx.exception).lower(), "异常信息应指明是 pub socket 冲突")
             # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
             # R2-5：probe 的关闭用独立 try/finally 保证；绑定失败也不阻塞 term
             probe = real_ctx.socket(zmq.REP)
@@ -1058,7 +1062,11 @@ class TestTiedStorageDedup(unittest.TestCase):
         # 并且不再吞异常——p3 的重建失败必须暴露出来
         storages = []
         shape_ctx = {"need": 0}
-        _orig_empty_like_here = torch.empty_like
+        # R4-1：原函数必须存到 self._orig_empty_like（tearDown 读的就是它）——
+        # 之前存在局部变量里，tearDown 拿不到 → 替换会泄漏到后续所有测试
+        if self._orig_empty_like is None:
+            self._orig_empty_like = torch.empty_like
+        _orig_empty_like_here = self._orig_empty_like
 
         def _empty_like(p, device=None, dtype=None):
             # 实现先 empty_like 再 set_；这里顺带记下当前参数所需字节数
@@ -1092,6 +1100,29 @@ class TestTiedStorageDedup(unittest.TestCase):
         # 3 次广播（签名轮 + 2 个唯一 storage）
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
 
+    def test_no_global_torch_patch_leaks_after_slave_tests(self):
+        """R4-1 护栏：这些用例不得把 torch.empty_like / Tensor.set_ 的替换泄漏到外面。
+
+        泄漏只能靠"跑完之后看全局是否被改"来发现（用例彼此不干扰时功能断言抓不住）。
+        """
+        orig_empty_like = torch.empty_like
+        orig_set_ = torch.Tensor.set_
+
+        # 依次跑两个会做替换的用例（用它们自己的 setUp/tearDown 生命周期）
+        for name in (
+            "test_slave_maps_tied_params_onto_same_storage",
+            "test_slave_tied_with_dtype_cast",
+        ):
+            case = self.__class__(name)
+            case.setUp()
+            try:
+                getattr(case, name)()
+            finally:
+                case.tearDown()
+
+        self.assertIs(torch.empty_like, orig_empty_like, "torch.empty_like 被替换后未还原（泄漏）")
+        self.assertIs(torch.Tensor.set_, orig_set_, "torch.Tensor.set_ 被替换后未还原（泄漏）")
+
     def test_slave_tied_with_dtype_cast(self):
         """评审③回归：slave 侧同时启用 tie 保持 + dtype 转换时不得误判为冲突。
 
@@ -1099,12 +1130,26 @@ class TestTiedStorageDedup(unittest.TestCase):
         而 slave 侧 shared_storages 存的 first.dtype 是源 dtype（fp32），两者恒不相等
         → 第二个 tied 参数直接抛 ParametersInvalid，把合法 tie 判成冲突。
         """
-        fake_storage = torch.UntypedStorage(64)
-        torch.UntypedStorage._new_shared_npu = staticmethod(lambda *a, **k: fake_storage)
-        self._orig_empty_like = torch.empty_like
-        torch.empty_like = lambda p, device=None, dtype=None: torch.empty(p.shape, dtype=dtype)
-        self._orig_set_ = torch.Tensor.set_
-        torch.Tensor.set_ = MagicMock()
+        # R2-16：本用例此前用 MagicMock 替换 set_（空操作），只检查本地指针 → 删掉句柄映射
+        # 也照样通过。改为真实 set_，并按参数实际字节数造独立存储、核对绑定结果。
+        storages = []
+        shape_ctx = {"need": 0}
+        if self._orig_empty_like is None:
+            self._orig_empty_like = torch.empty_like
+        _orig_empty_like_here = self._orig_empty_like
+
+        def _empty_like(p, device=None, dtype=None):
+            shape_ctx["need"] = int(p.numel()) * 2  # fp16 = 2 字节
+            return _orig_empty_like_here(p, dtype=dtype)
+
+        def _new_shared(*handle_args):
+            need = shape_ctx["need"] or 64
+            st = torch.UntypedStorage(need)
+            storages.append(st)
+            return st
+
+        torch.empty_like = _empty_like
+        torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
         m = self._build_tied_module()  # p1/p2 同 storage（fp32），p3 独立
         mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
         share_memory(m, device="npu:0", dtype=torch.float16)  # 不得抛 ParametersInvalid
@@ -1113,6 +1158,12 @@ class TestTiedStorageDedup(unittest.TestCase):
         self.assertEqual(m.p1.data_ptr(), m.p2.data_ptr(), "slave 侧 tie 应保持")
         self.assertEqual(m.p1.dtype, torch.float16, "slave 侧应转换为目标 dtype")
         self.assertEqual(m.p3.dtype, torch.float16, "独立参数同样转换")
+        # R2-16：真实句柄映射——p1 与 p3 的指针必须来自所建的两个共享存储（不是本地张量）
+        bound = {st.data_ptr() for st in storages}
+        self.assertEqual(len(storages), 2, "应建 2 个共享存储（tie 组 + p3）")
+        self.assertIn(m.p1.data_ptr(), bound, "p1 未映射到共享句柄")
+        self.assertIn(m.p3.data_ptr(), bound, "p3 未映射到共享句柄")
+        self.assertNotEqual(m.p1.data_ptr(), m.p3.data_ptr(), "独立参数不应与 tie 组共用存储")
 
 
 if __name__ == "__main__":
