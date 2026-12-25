@@ -194,27 +194,43 @@ class TestPortConflictDetection(unittest.TestCase):
         real_ctx = zmq.Context()
         msm.ZMQ_CONTEXT = real_ctx
         port, occupier = self._pick_port_pair(zmq.REP, real_ctx)
+        # R7-5：清理要覆盖"选端口之后的一切"（含选端口本身失败的情况），
+        # 且用 destroy(linger=0) 兜底——term() 会等待仍被引用的未关闭套接字而挂起。
         try:
             with self.assertRaises(msm.ParametersInvalid) as ctx:
                 ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 101)
             self.assertIn(str(port), str(ctx.exception))  # 错误信息含端口，可诊断
         finally:
             occupier.close(linger=0)
-            real_ctx.term()
+            real_ctx.destroy(linger=0)
 
     def test_pub_conflict_rolls_back_rep_socket(self):
         """P2 回归：rep 绑定成功、pub 失败时，已绑定的 rep 必须被回滚关闭（不再泄漏）。"""
         real_ctx = zmq.Context()
         msm.ZMQ_CONTEXT = real_ctx
         port, occupier = self._pick_port_pair(zmq.PUB, real_ctx)  # 占住 pub 端口（rep 邻位空闲）
-        # R4-2：除了异常文本，还要证明 **REP 确实先绑定成功过**（回滚路径才真被执行）。
-        # 用 ctx.socket 的记录看创建顺序：REP 必须在 PUB 之前建，且两者都被创建过。
-        created_types = []
+        # R4-2（第 3 次）：必须证明 **REP 真的绑定成功过**（不只是"socket 被创建过"）。
+        # 第 2 次修法只判 `zmq.REP in created_types`——若实现只 socket(REP) 而不 bind，
+        # 断言仍成立、回滚路径其实没跑。这次记录 bind() 的端口，逐个核验：
+        #   rep_port (port+1) 曾被成功 bind —— 说明 REP 阶段真的过去了
+        #   pub_port (port) 的 bind 失败 —— 冲突发生在 PUB 阶段
+        bound_ports = []
         real_socket = real_ctx.socket
 
         def _recording_socket(sock_type, *a, **k):
-            created_types.append(sock_type)
-            return real_socket(sock_type, *a, **k)
+            sock = real_socket(sock_type, *a, **k)
+            real_bind = sock.bind
+
+            def _bind(addr, *ba, **bk):
+                try:
+                    real_bind(addr, *ba, **bk)
+                except Exception:
+                    bound_ports.append((sock_type, addr, "FAILED"))
+                    raise
+                bound_ports.append((sock_type, addr, "OK"))
+
+            sock.bind = _bind
+            return sock
 
         # R6-7：清理必须覆盖**全过程**（构造 / 异常断言 / 顺序断言 / 端口重绑定）——
         # 之前清理块在最外层、且断言先执行：任一断言失败就会跳过 occupier.close/ctx.destroy，
@@ -230,10 +246,18 @@ class TestPortConflictDetection(unittest.TestCase):
             # R4-2：异常必须来自 **PUB**（REP 已绑定成功 → 回滚路径真的跑了）
             self.assertIn(str(port), str(ctx.exception), "异常应指向 PUB 端口")
             self.assertIn("pub", str(ctx.exception).lower(), "异常信息应指明是 pub socket 冲突")
-            # R4-2 的关键：确认构造过程真的创建并绑定过 REP，且顺序是 REP → PUB
-            self.assertIn(zmq.REP, created_types, "REP socket 应被创建（否则回滚路径根本没走）")
-            self.assertIn(zmq.PUB, created_types, "PUB socket 应被创建（冲突发生在这里）")
-            self.assertLess(created_types.index(zmq.REP), created_types.index(zmq.PUB), "绑定顺序必须先 REP 后 PUB")
+            # R4-2（第3次）的关键：REP 必须**成功 bind**过（回滚路径才真被执行），
+            # 且 PUB 的 bind 是失败的那一步。
+            rep_binds = [b for b in bound_ports if b[0] == zmq.REP]
+            pub_binds = [b for b in bound_ports if b[0] == zmq.PUB]
+            self.assertTrue(rep_binds, "构造过程必须真的 bind 过 REP socket（否则回滚路径没走）")
+            self.assertEqual(rep_binds[0][2], "OK", "REP 的 bind 必须成功（回滚路径的前提）")
+            self.assertTrue(pub_binds, "构造过程必须尝试 bind PUB socket（冲突发生在这里）")
+            self.assertEqual(pub_binds[0][2], "FAILED", "PUB 的 bind 必须失败（冲突点）")
+            # 顺序：REP 的 bind 成功发生在 PUB 的 bind 之前
+            self.assertLess(
+                bound_ports.index(rep_binds[0]), bound_ports.index(pub_binds[0]), "必须先 bind REP 再 bind PUB"
+            )
 
             # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
             probe = real_ctx.socket(zmq.REP)
@@ -294,11 +318,42 @@ class TestDeserializationCap(unittest.TestCase):
             mock_zmq_ctx.socket.side_effect = None
 
     def test_oversized_frame_rejected_before_safe_loads(self):
+        """R7-3：必须证明超限帧**根本没进 safe_loads**（不是解析失败后才转异常）。"""
         mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
         big = b"x" * (EXPECTED_FRAME_CAP + 1)
         self.sock.recv.side_effect = [b"ACK", big]  # req.recv(ACK) → sub.recv(超限帧)
-        with self.assertRaises(msm.ParametersInvalid):
-            mgr.broadcast_handle(None)
+
+        calls = []
+        real_loads = msm.safe_loads
+
+        def _spy(data, *a, **k):
+            calls.append(len(data))
+            return real_loads(data, *a, **k)
+
+        msm.safe_loads = _spy
+        try:
+            with self.assertRaises(msm.ParametersInvalid):
+                mgr.broadcast_handle(None)
+        finally:
+            msm.safe_loads = real_loads
+
+        self.assertEqual(calls, [], "超限帧不得进入 safe_loads（应在长度检查处就被拒，R7-3）")
+
+        # 对照：合法限内帧必须真的走 safe_loads（证明监视点本身有效）
+        ok_calls = []
+        self.sock.recv.side_effect = [b"ACK", safe_dumps((1, ("h",))), b"ACK"]
+        mgr2 = ShareMemoryManager(instance_world_size=2, instance_id=1)
+
+        def _spy2(data, *a, **k):
+            ok_calls.append(len(data))
+            return real_loads(data, *a, **k)
+
+        msm.safe_loads = _spy2
+        try:
+            mgr2.broadcast_handle(None)
+        finally:
+            msm.safe_loads = real_loads
+        self.assertTrue(ok_calls, "限内帧应进入 safe_loads（监视点有效性自证）")
 
 
 class TestBroadcastConfirmProtocol(unittest.TestCase):
@@ -1191,6 +1246,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         for i, rep in enumerate(reps):
             seq.append(handle_factory(i, rep))
         mgr.broadcast_handle.side_effect = list(seq)
+        mgr.broadcast_sequence = list(seq)  # R7-4：留一份原始序列供断言读取
         msm.manager = mgr
         return mgr
 
@@ -1216,10 +1272,19 @@ class TestTiedStorageDedup(unittest.TestCase):
             shape_ctx["need"] = int(p.numel()) * (p.element_size() if hasattr(p, "element_size") else 4)
             return _orig_empty_like_here(p, dtype=dtype)
 
+        # R7-4：句柄与存储必须建立**对应关系**——每个代表参数发唯一句柄，
+        # 重建桩按句柄返回**预建**的对应存储；否则"重复使用首个句柄"的错误实现
+        # 也能通过（旧桩忽略句柄内容、每次新造一个存储）。
+        by_handle = {}
+
         def _new_shared(*handle_args):
+            h = handle_args[0] if handle_args else None
             need = shape_ctx["need"] or 64
-            st = torch.UntypedStorage(need)
-            storages.append(st)
+            st = by_handle.get(h)
+            if st is None:
+                st = torch.UntypedStorage(need)
+                by_handle[h] = st
+                storages.append(st)
             return st
 
         torch.empty_like = _empty_like
@@ -1228,8 +1293,23 @@ class TestTiedStorageDedup(unittest.TestCase):
         m = self._build_tied_module()
         before_p1 = m.p1.data_ptr()
         before_p3 = m.p3.data_ptr()
-        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
+        # 每个 rep 参数一个唯一句柄（(name, 序号) 保证互不相同）
+        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: ((f"h{i}", rep), rep))
         share_memory(m, device="npu:0")  # 不得抛错（含 p3 的重建）
+
+        # R7-4：每个参数用的必须是**它自己那个句柄**对应的存储，不是别人的
+        # R7-4：masked 句柄是 broadcast_handle 的**返回值**（helper 存的原始序列）
+        handles = getattr(mgr, "broadcast_sequence", [])
+        # 句柄形如 (("h{i}", rep), rep)：从 rep 反推该参数用的句柄
+        by_rep = {}
+        for h in handles:
+            if len(h) == 2 and isinstance(h[0], tuple):
+                by_rep[h[1]] = h[0]
+        self.assertIn("p1", by_rep, "p1 应拿到自己的句柄")
+        self.assertIn("p3", by_rep, "p3 应拿到自己的句柄")
+        self.assertEqual(m.p1.data_ptr(), by_handle[by_rep["p1"][0]].data_ptr(), "p1 应映射到其句柄对应的存储（R7-4）")
+        self.assertEqual(m.p3.data_ptr(), by_handle[by_rep["p3"][0]].data_ptr(), "p3 应映射到其句柄对应的存储（R7-4）")
+        self.assertNotEqual(m.p1.data_ptr(), m.p3.data_ptr(), "两个参数不应共用一个存储")
 
         bound_ptrs = {st.data_ptr() for st in storages}
         self.assertEqual(len(storages), 2, "应为 2 个唯一 storage 各建一次（tie 组 p1/p2 + p3）")
@@ -1260,9 +1340,22 @@ class TestTiedStorageDedup(unittest.TestCase):
         t = torch.randn(4)
         m.register_buffer("b1", t)
         m.register_buffer("b2", t)  # 同一 buffer 的第二个注册名
+        before_ptr = t.data_ptr()
 
-        share_memory(m, device="npu:0")
+        # R7-2：必须让迁移**真的换掉地址**（否则"边迁边算 key"的错误实现也能通过：
+        # 地址没变，第二次算 key 当然还命中）。让 to() 返回独立副本、_share_npu_ 返新句柄。
+        _orig_to = torch.Tensor.to
 
+        def _to(self, *a, **k):
+            return self.clone()  # 独立副本（地址不同）
+
+        torch.Tensor.to = _to
+        try:
+            share_memory(m, device="npu:0")
+        finally:
+            torch.Tensor.to = _orig_to
+
+        self.assertNotEqual(m.b1.data_ptr(), before_ptr, "迁移后地址应发生变化（前件）")
         self.assertEqual(len(share_calls), 1, "同一 buffer 的两个注册名只能共享一次（R6-1/R6-3）")
         self.assertEqual(mgr.broadcast_handle.call_count, 2, "签名轮 + 该 buffer 一次")
         self.assertEqual(m.b1.data_ptr(), m.b2.data_ptr(), "两个注册名应指向同一共享存储")

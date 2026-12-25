@@ -224,8 +224,14 @@ class ShareMemoryManager:
                         # slave 路径全同步（READY→等ACK→收帧→RECV_OK→等ACK），
                         # 不可能在 master 仍在第 N 轮确认时发出第 N+1 轮的 RECV_OK。
                         sid_idx = self._sid_index(sid)
-                        if kind in ("RECV_OK", "READY") and sid_idx < 0:
+                        if kind in ("RECV_OK", "READY", "SIG_BAD") and sid_idx < 0:
                             logger.warning("Ignoring %s from out-of-range instance id %r", kind, sid)
+                        elif kind == "SIG_BAD" and mseq == seq:
+                            # R7-1：从端报告签名不一致 —— 立即中止（此时还没改任何参数）
+                            raise ParametersInvalid(
+                                "share_memory: an instance reported a module-structure or "
+                                "effective-dtype mismatch; aborting before any parameter is modified"
+                            )
                         elif kind == "RECV_OK" and mseq == seq:
                             confirmed.add(sid_idx)
                         elif kind == "READY" and mseq > seq:
@@ -264,6 +270,13 @@ class ShareMemoryManager:
             self._req_send(f"RECV_OK:{expected_seq}:{self.instance_id}")
             logger.debug("Device %s received handle: %s", self.device_id, recv_handle)
             return recv_handle
+
+    def notify_signature_mismatch(self):
+        """R7-1：从端在签名比对失败时通知主端（主端据此在任何参数被改动前中止）。"""
+        try:
+            self._req_send(f"SIG_BAD:{self._bcast_seq}:{self.instance_id}")
+        except Exception:  # 通知失败不掩盖原始问题
+            logger.warning("failed to notify master about the signature mismatch", exc_info=True)
 
     def _req_send(self, msg: str):
         """REQ 通道发送并等待 ACK；超时转 TimeoutError（master 超时/退出后不永久阻塞）。"""
@@ -309,10 +322,9 @@ def init_share_memory(
         ShareMemoryManager: 单例管理器实例
     """
     global manager
-    # 先做参数校验：非法参数不得破坏既有管理器（此前 close() 后构造失败会留下僵尸单例）
-    master_addr = _validate_init_args(instance_world_size, instance_id, master_addr, base_port)
-    # 推导端口校验同样要在关闭旧管理器之前完成（base_port + device_id + 101 可能越界）
-    _validate_derived_ports(torch.npu.current_device(), base_port)
+    # R7-6：入口不再重复校验 —— 构造器（__init__）里已做参数与推导端口的全部校验，
+    # 且"先构造新实例、成功后再替换 manager"的顺序（R2-6）本身就保证
+    # "非法参数不破坏既有管理器"。这里再校验一遍会重复查 torch.npu.current_device()。
     old = manager
     # R2-6：先构造新管理器，成功后才关闭旧实例——新端口被占用（bind 失败）时旧管理器仍可用。
     # 旧实例占用的端口若与新实例重叠，构造会失败；此时保持 old 不变并上抛，调用方可原地重试。
@@ -367,6 +379,8 @@ def _verify_parallel_module(module: torch.nn.Module, sm_manager, target_dtype: O
         return  # 单实例/无法判定时不做校验（mock 管理器等）
     sig = _module_signature(module, target_dtype)
     if sm_manager.instance_id == 0:
+        # 主端广播签名；若从端回报"不匹配"，broadcast_handle 会抛 ParametersInvalid
+        # （说明此刻尚未改动任何参数，R7-1）
         sm_manager.broadcast_handle(("__sig__", sig, None))
         return
     payload = sm_manager.broadcast_handle(None)
@@ -374,6 +388,9 @@ def _verify_parallel_module(module: torch.nn.Module, sm_manager, target_dtype: O
         return  # 非签名负载（旧格式/测试桩）：跳过校验，保持兼容
     got_sig = payload[1]
     if got_sig != sig:
+        # R7-1：告诉主端"校验失败"，让它在**动参数之前**就停（否则主端会改完首个参数
+        # 再等下一轮 READY 直到超时，留下半迁移状态）。用 REQ 通道发 SIG_BAD。
+        sm_manager.notify_signature_mismatch()
         raise ParametersInvalid(
             "share_memory: the module structure or the effective target dtype differs between "
             "instances (parameter names / shapes / effective dtypes / strides / tied-weight "
