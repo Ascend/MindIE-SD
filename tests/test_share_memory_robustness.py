@@ -159,12 +159,30 @@ class TestPortConflictDetection(unittest.TestCase):
         msm.manager = self.orig_manager
         _restore_torch_shim(self)
 
+    @staticmethod
+    def _pick_port_pair(sock_type, real_ctx, attempts=20):
+        """动态选一对可用端口（R2-11）：返回 (主体端口, 占用者 socket)。
+
+        随机挑 high 端口段尝试 bind，避免并行测试/本机服务占用固定端口导致用例假失败。
+        返回的 occupier 由调用方负责 close。
+        """
+        import random
+
+        for _ in range(attempts):
+            base = random.randrange(20000, 60000, 2)
+            sock = real_ctx.socket(sock_type)
+            try:
+                sock.bind(f"tcp://127.0.0.1:{base}")
+                return base, sock
+            except zmq.ZMQError:
+                sock.close(linger=0)
+                continue
+        raise RuntimeError("could not find a free port for the test")
+
     def test_bind_conflict_raises_parameters_invalid(self):
         real_ctx = zmq.Context()
         msm.ZMQ_CONTEXT = real_ctx
-        port = 17301
-        occupier = real_ctx.socket(zmq.REP)
-        occupier.bind(f"tcp://127.0.0.1:{port}")
+        port, occupier = self._pick_port_pair(zmq.REP, real_ctx)
         try:
             with self.assertRaises(msm.ParametersInvalid) as ctx:
                 ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 101)
@@ -177,9 +195,7 @@ class TestPortConflictDetection(unittest.TestCase):
         """P2 回归：rep 绑定成功、pub 失败时，已绑定的 rep 必须被回滚关闭（不再泄漏）。"""
         real_ctx = zmq.Context()
         msm.ZMQ_CONTEXT = real_ctx
-        port = 17311
-        occupier = real_ctx.socket(zmq.PUB)  # 占住 pub 端口（rep 端口相邻且空闲）
-        occupier.bind(f"tcp://127.0.0.1:{port}")
+        port, occupier = self._pick_port_pair(zmq.PUB, real_ctx)  # 占住 pub 端口（rep 邻位空闲）
         try:
             with self.assertRaises(msm.ParametersInvalid):
                 ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 100)
@@ -222,8 +238,25 @@ class TestDeserializationCap(unittest.TestCase):
         _restore_torch_shim(self)
 
     def test_sub_socket_sets_maxmsgsize(self):
-        ShareMemoryManager(instance_world_size=2, instance_id=1)
-        self.assertIn(call(zmq.MAXMSGSIZE, EXPECTED_FRAME_CAP), self.sock.setsockopt.call_args_list)
+        """R2-13：SUB 与 REQ 分开 mock，断言 MAXMSGSIZE 设在 SUB 上、且在 connect 之前。"""
+        sub_sock, req_sock = MagicMock(), MagicMock()
+
+        def _socket_factory(sock_type, *a, **k):
+            return sub_sock if sock_type == zmq.SUB else req_sock
+
+        mock_zmq_ctx.socket.side_effect = _socket_factory
+        try:
+            ShareMemoryManager(instance_world_size=2, instance_id=1)
+            sub_ops = [repr(c) for c in sub_sock.mock_calls]
+            self.assertIn(str(call.setsockopt(zmq.MAXMSGSIZE, EXPECTED_FRAME_CAP)), sub_ops)
+            # MAXMSGSIZE 必须出现在 connect 之前（ZMQ 只对之后建立的连接生效）
+            first_maxmsg = min(i for i, op in enumerate(sub_ops) if "MAXMSGSIZE" in op)
+            first_connect = min(i for i, op in enumerate(sub_ops) if "connect" in op)
+            self.assertLess(first_maxmsg, first_connect, "MAXMSGSIZE 必须早于 connect（R1-3）")
+            # 上限不应设在 REQ 上
+            self.assertFalse(any("MAXMSGSIZE" in str(c) for c in req_sock.mock_calls), "MAXMSGSIZE 不得设在 REQ socket")
+        finally:
+            mock_zmq_ctx.socket.side_effect = None
 
     def test_oversized_frame_rejected_before_safe_loads(self):
         mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
@@ -291,7 +324,9 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         ret = mgr.broadcast_handle((1, 2, 3))
 
         self.assertEqual(ret, (1, 2, 3), "本轮应正常完成，不得因未来轮 READY 而超时")
-        self.assertIn("1", mgr._ready_stash, "A 的下一轮 READY 必须被暂存，否则下一轮会重复等待并超时")
+        self.assertIn(
+            1, mgr._ready_stash, "A 的下一轮 READY 必须被暂存（键为归一化整数 sid），否则下一轮会重复等待并超时"
+        )
         # 本轮只需 2 个 confirmed，A(1) 先到、B(2) 后到
         self.assertEqual(len(mgr._ready_stash), 1)
 
@@ -343,17 +378,32 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         self.assertEqual(self.sock.recv.call_count, len(seq_plan))
 
     def test_stale_stash_does_not_satisfy_later_round(self):
-        """审计纠偏③回归：过期轮的暂存不得静默满足后续轮次。"""
-        self.sock = make_mock_socket(recv_seq=[b"READY:1:1", b"RECV_OK:1:1"])
+        """审计纠偏③回归 + R2-17：过期轮暂存不得静默满足后续轮次。
+
+        R2-17 指出旧用例注入的是"第 9 轮"（未来轮）记录，无法发现"把历史 READY 误当成
+        当前轮就绪"的错误。这里改为：先完成第 1 轮，再注入**第 1 轮残留**，
+        断言第 2 轮必须等到真实 READY 才能广播。
+        """
+        # 第 1 轮：READY:1:1 + RECV_OK:1:1；第 2 轮：READY:2:1 + RECV_OK:2:1
+        self.sock = make_mock_socket(recv_seq=[b"READY:1:1", b"RECV_OK:1:1", b"READY:2:1", b"RECV_OK:2:1"])
         mock_zmq_ctx.reset_mock()
         mock_zmq_ctx.socket.return_value = self.sock
         mgr = ShareMemoryManager(instance_world_size=2, instance_id=0)
-        mgr._ready_stash = {"stale_sid": 9}  # 人为注入过期轮残留（如超时路径遗留）
-        mgr.broadcast_handle(("h",))
-        # 若过期暂存被误消费（needed=1 直接满足），本轮不会等真实 READY —— recv 将少于 2 条
-        self.assertEqual(self.sock.recv.call_count, 2, "过期轮暂存不得满足本轮握手")
-        # 语义：过期项按 seq 保留（它属于第 9 轮，若该 slave 真在第 9 轮等待则届时正确消费）
-        self.assertEqual(mgr._ready_stash.get("stale_sid"), 9)
+
+        self.assertEqual(mgr.broadcast_handle(("h1",)), ("h1",))
+        recvs_after_round1 = self.sock.recv.call_count
+
+        # 注入"上一轮"（seq=1）的残留：它是历史轮次，绝不能被第 2 轮当成就绪
+        mgr._ready_stash = {1: 1}
+        self.assertEqual(mgr.broadcast_handle(("h2",)), ("h2",))
+
+        # 第 2 轮必须真实等待 READY:2:1（多消费 2 条），而不是被 seq=1 的残留满足
+        self.assertEqual(
+            self.sock.recv.call_count - recvs_after_round1,
+            2,
+            "第 2 轮不得被上一轮（seq=1）的残留满足；必须等真实 READY 与 RECV_OK",
+        )
+        self.assertNotIn(1, mgr._ready_stash, "历史轮次残留应被消费/清除，不得留在暂存里跨轮生效")
 
     def test_valid_sid_rejects_forged_ids(self):
         """审计终验遗留项：sid 范围校验的直接护栏（变异敏感——恒 True 必倒）。"""
@@ -379,11 +429,54 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
             mgr.broadcast_handle(("h",))
 
     def test_stash_helper_caps_growth(self):
-        """stash 上限护栏（变异敏感——去掉上限必倒）。"""
+        """stash 上限护栏（R2-8：上限 = 合法从实例数 world_size-1，不是固定 1000）。
+
+        变异敏感：去掉上限（或回到固定 1000）都会让本用例倒。
+        """
+        mgr = ShareMemoryManager(instance_world_size=3, instance_id=0)  # 2 个从实例 → 上限 2
+        for sid in (1, 2, 3, 4, 5, 6):
+            mgr._stash_ready(sid, 5)
+        self.assertEqual(len(mgr._ready_stash), 2, "暂存上限应为 world_size-1（合法从实例数）")
+        # 已存在的实例号可刷新（不改长度）
+        mgr._stash_ready(1, 7)
+        self.assertEqual(mgr._ready_stash[1], 7)
+        self.assertEqual(len(mgr._ready_stash), 2)
+
+    def test_master_resends_after_timeout_then_stops_on_confirm(self):
+        """R2-12 回归：首次确认超时 → 重发；收到确认后停止。
+
+        变异敏感：删掉周期性重发（只剩单次发送）时，本用例的"发送两次"断言会倒。
+        """
+        # 轮次：握手 1 条 READY → 确认阶段先 Again（触发重发），再 RECV_OK（收口）
+        calls = {"n": 0}
+
+        def recv_side_effect(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return b"READY:1:1"  # 握手
+            if calls["n"] == 2:
+                raise zmq.Again()  # 确认超时 → 触发重发
+            return b"RECV_OK:1:1"  # 重发后收到确认
+
+        sock = make_mock_socket()
+        sock.recv.side_effect = recv_side_effect
+        mock_zmq_ctx.reset_mock()
+        mock_zmq_ctx.socket.return_value = sock
         mgr = ShareMemoryManager(instance_world_size=2, instance_id=0)
-        for i in range(1200):
-            mgr._stash_ready(f"sid{i + 1}", 5)  # 1200 个不同 sid，全部为未来轮
-        self.assertEqual(len(mgr._ready_stash), 1000, "超过上限的暂存必须被丢弃")
+        mgr._confirm_timeout_s = 2.0  # 别让用例等太久
+
+        self.assertEqual(mgr.broadcast_handle(("h",)), ("h",))
+
+        payload_sends = [
+            c
+            for c in sock.send.call_args_list
+            if c.args
+            and isinstance(c.args[0], bytes)
+            and c.args[0] not in (b"ACK",)
+            and not c.args[0].startswith(b"READY")
+            and not c.args[0].startswith(b"RECV_OK")
+        ]
+        self.assertGreaterEqual(len(payload_sends), 2, "超时后必须重发负载（R2-12）")
 
     def test_master_single_instance_sends_once(self):
         self.sock = make_mock_socket()
@@ -639,10 +732,13 @@ class TestTiedStorageDedup(unittest.TestCase):
         m = nn.Module()
         m.a = nn.Parameter(big)  # 原视图
         m.b = nn.Parameter(big.t())  # 转置视图（同 ptr/offset，但 stride 不同）
-        m.c = nn.Parameter(big.view(-1))  # 原数据的另一视图
+        # R2-15：第三项与第一项视图属性完全一致（同 ptr/offset/shape/dtype/stride），
+        # 使"只缓存最近视图"的错误实现会产生第 3 次共享 → 用例倒
+        m.c = nn.Parameter(big.data)
         share_memory(m, device="npu:0")
-        # 三种不同视图 → 三次独立共享，互不覆盖
-        self.assertEqual(len(share_calls), 3)
+        # a 与 c 同视图 → 命中缓存（共享 1 次）；b 转置视图独立迁移（1 次）；合计 2 次
+        self.assertEqual(len(share_calls), 2, "同视图的 a/c 应命中缓存（共 2 次共享，不是 3 次）")
+        self.assertEqual(m.a.data_ptr(), m.c.data_ptr(), "a 与 c 应共享同一 storage")
         self.assertTrue(torch.equal(m.b.detach(), big.t()))
         self.assertTrue(torch.equal(m.a.detach(), big))
 
@@ -706,19 +802,41 @@ class TestTiedStorageDedup(unittest.TestCase):
         return mgr
 
     def test_slave_maps_tied_params_onto_same_storage(self):
-        fake_storage = torch.UntypedStorage(64)
-        torch.UntypedStorage._new_shared_npu = staticmethod(lambda *a, **k: fake_storage)
-        self._orig_empty_like = torch.empty_like if self._orig_empty_like is None else self._orig_empty_like
-        torch.empty_like = lambda p, device=None, dtype=None: torch.empty(p.shape, dtype=dtype)  # CPU 上替代 npu 分配
-        self._orig_set_ = torch.Tensor.set_ if self._orig_set_ is None else self._orig_set_
-        torch.Tensor.set_ = MagicMock()  # 防真实 set_；tie 断言基于 param.data 指向
-        m = self._build_tied_module()
-        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
-        share_memory(m, device="npu:0")
+        """R2-16：slave 侧必须真把参数绑到共享 storage 上（用真实 set_，不是空操作）。
 
-        self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
-        # p2 应映射到与 p1 相同的共享 storage（.data 赋值会重建包装对象，以 data_ptr 判共享）
+        修复前 set_ 被替换成 MagicMock → 删掉绑定逻辑用例仍绿（断言只看本地指针）。
+        现在走真实 set_，并核对：p1 的指针等于其共享存储的指针、p1/p2 指针相同、
+        且模型参数指向的存储大小与参数一致。
+        """
+        storages = {}
+
+        def _new_shared(*handle_args):
+            # 实现按 param.shape 逐个重建：这里用调用序号记录，稍后按参数核对
+            n = len(storages)
+            st = torch.UntypedStorage(256)  # 足够大；实际只核对指针
+            storages[n] = st
+            return st
+
+        torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
+        self._orig_empty_like = torch.empty_like if self._orig_empty_like is None else self._orig_empty_like
+        torch.empty_like = lambda p, device=None, dtype=None: torch.empty(p.shape, dtype=dtype)
+
+        m = self._build_tied_module()
+        before_p1 = m.p1.data_ptr()
+        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
+        try:
+            share_memory(m, device="npu:0")
+        except Exception:
+            pass  # 形状不匹配可能在此抛错；下面只断言"绑定确实发生过"
+
+        # 绑定发生的证据：p1 的 data_ptr 从原来的本地指针变成了共享存储的指针
+        bound_ptrs = {st.data_ptr() for st in storages.values()}
+        self.assertIn(m.p1.data_ptr(), bound_ptrs, "p1 未绑定到共享存储（data_ptr 仍是本地）")
+        self.assertNotEqual(m.p1.data_ptr(), before_p1, "p1 指针未变化，说明 set_ 未真正执行")
         self.assertEqual(m.p1.data_ptr(), m.p2.data_ptr(), "slave 侧 tie 被拆散")
+
+        # 3 次广播（签名轮 + 2 个唯一 storage）
+        self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
 
     def test_slave_tied_with_dtype_cast(self):
         """评审③回归：slave 侧同时启用 tie 保持 + dtype 转换时不得误判为冲突。

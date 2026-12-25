@@ -147,20 +147,29 @@ class ShareMemoryManager:
             ZMQ_CONTEXT.term()
             ZMQ_CONTEXT = None
 
-    def _valid_sid(self, sid) -> bool:
-        """REQ 消息的 sid 必须是本部署的合法实例号（1..world_size-1）。
+    def _sid_index(self, sid) -> int:
+        """把 REQ 消息的 sid 归一化为整数实例号；非法返回 -1。
 
-        注：这是范围校验，不是身份认证——协议假定同一调度域内无恶意进程（见文档"安全边界"）。
-        伪造 sid 只要落在范围内仍可能计票，真正的认证需要 nonce/密钥，超出本 PR 范围。
+        归一化是必须的："1" 与 "01" 都会通过 isdigit，若不归一会被当作两个实例重复计票
+        （R2-9）。合法范围 1..instance_world_size-1。
         """
-        if not (isinstance(sid, str) and sid.isdigit()):
-            return False
+        if not (isinstance(sid, str) and sid.isascii() and sid.isdigit()):
+            return -1
         idx = int(sid)
-        return 1 <= idx < self.instance_world_size
+        return idx if 1 <= idx < self.instance_world_size else -1
+
+    def _valid_sid(self, sid) -> bool:
+        """sid 是否为合法实例号（范围校验，非身份认证；信任模型见文档"安全边界"）。"""
+        return self._sid_index(sid) >= 0
 
     def _stash_ready(self, sid, seq: int):
-        """暂存未来轮 READY（统一入口，两处调用点共享同一上限保护）。"""
-        if len(self._ready_stash) < 1000:  # 防御上限：异常/伪造场景下防无界增长
+        """暂存未来轮 READY（统一入口，两处调用点共享同一上限保护）。
+
+        上限取"合法从实例数"而非固定 1000：超过 1000 个从实例时，固定上限会丢掉
+        已 ACK 的合法 READY（R2-8）。归一化后的 sid 天然去重，每个实例只占一项。
+        """
+        limit = max(self.instance_world_size - 1, 1)
+        if len(self._ready_stash) < limit or sid in self._ready_stash:
             self._ready_stash[sid] = seq
 
     def _wait_ready(self, needed: int, seq: int):
@@ -177,12 +186,13 @@ class ShareMemoryManager:
                 raise TimeoutError("Master timeout waiting for child processes ready") from e
             self.rep_socket.send(b"ACK")
             kind, mseq, sid = _parse_req_msg(msg)
-            if kind == "READY" and not self._valid_sid(sid):
+            sid_idx = self._sid_index(sid)
+            if kind == "READY" and sid_idx < 0:
                 logger.warning("Ignoring READY from out-of-range instance id %r", sid)
             elif kind == "READY" and mseq == seq:
-                ready_ids.add(sid)
+                ready_ids.add(sid_idx)
             elif kind == "READY" and mseq > seq:
-                self._stash_ready(sid, mseq)  # 快进 slave 的未来轮 READY：绑定轮次暂存
+                self._stash_ready(sid_idx, mseq)  # 快进 slave 的未来轮 READY：绑定轮次暂存
 
     def broadcast_handle(self, handle: int) -> int:
         if self.is_master:
@@ -213,12 +223,13 @@ class ShareMemoryManager:
                         # 注：RECV_OK 的未来轮不暂存（与 READY 不对称）——这是安全的：
                         # slave 路径全同步（READY→等ACK→收帧→RECV_OK→等ACK），
                         # 不可能在 master 仍在第 N 轮确认时发出第 N+1 轮的 RECV_OK。
-                        if kind in ("RECV_OK", "READY") and not self._valid_sid(sid):
+                        sid_idx = self._sid_index(sid)
+                        if kind in ("RECV_OK", "READY") and sid_idx < 0:
                             logger.warning("Ignoring %s from out-of-range instance id %r", kind, sid)
                         elif kind == "RECV_OK" and mseq == seq:
-                            confirmed.add(sid)
+                            confirmed.add(sid_idx)
                         elif kind == "READY" and mseq > seq:
-                            self._stash_ready(sid, mseq)
+                            self._stash_ready(sid_idx, mseq)
                     except zmq.Again:
                         self.pub_socket.send(payload)  # 本窗口无回执，重发
             finally:
@@ -303,14 +314,12 @@ def init_share_memory(
     # 推导端口校验同样要在关闭旧管理器之前完成（base_port + device_id + 101 可能越界）
     _validate_derived_ports(torch.npu.current_device(), base_port)
     old = manager
-    manager = None
-    if old is not None:
+    # R2-6：先构造新管理器，成功后才关闭旧实例——新端口被占用（bind 失败）时旧管理器仍可用。
+    # 旧实例占用的端口若与新实例重叠，构造会失败；此时保持 old 不变并上抛，调用方可原地重试。
+    new = ShareMemoryManager(instance_world_size, instance_id, master_addr, base_port)
+    manager = new
+    if old is not None and old is not new:
         old.close()
-    try:
-        manager = ShareMemoryManager(instance_world_size, instance_id, master_addr, base_port)
-    except Exception:
-        manager = None  # 不留"已关闭但非 None"的僵尸单例
-        raise
     return manager
 
 
@@ -321,6 +330,9 @@ def get_share_memory_manager() -> ShareMemoryManager:
 
 
 def _validate_cast_dtype(target_dtype: Optional[torch.dtype]):
+    # R2-7：非 torch.dtype 对象（如字符串）会以 AttributeError 泄漏，必须转成约定的 ParametersInvalid
+    if target_dtype is not None and not isinstance(target_dtype, torch.dtype):
+        raise ParametersInvalid(f"dtype must be a torch.dtype or None, but got {type(target_dtype).__name__}")
     if target_dtype is not None and not (target_dtype.is_floating_point or target_dtype.is_complex):
         raise ParametersInvalid(
             f'nn.Module.to only accepts floating point or complex dtypes, but got desired dtype={target_dtype}'
