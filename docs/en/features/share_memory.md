@@ -64,9 +64,9 @@ the module is returned without entering the sharing path. Parameters sharing one
 migration; each unique storage is shared/rebuilt once. **Views with differing
 shape/dtype/stride (e.g. transposes) are not merged and migrate independently.**
 
-Invalid arguments (module type, dtype type, or parameters sharing one storage with conflicting
-shape/dtype) raise `ParametersInvalid`; a timeout while waiting for the shared handle raises
-`TimeoutError`.
+Invalid arguments (module type, dtype type) raise `ParametersInvalid`; different views of one
+storage (differing shape/dtype/stride) migrate independently and are not treated as a conflict;
+a timeout while waiting for the shared handle raises `TimeoutError`.
 
 ### Usage Example
 

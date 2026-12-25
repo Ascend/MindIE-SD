@@ -171,14 +171,24 @@ class TestPortConflictDetection(unittest.TestCase):
 
         for _ in range(attempts):
             base = random.randrange(20000, 60000, 2)
-            sock = real_ctx.socket(sock_type)
+            # R2-11：用例构造器会推导 base+100 / base+101 两个端口（本用例用作 base_port = port-101，
+            # 于是用到 port 与 port+1）。只验 port 不够——相邻端口被占用时用例会在错误阶段失败。
+            probe = real_ctx.socket(sock_type)
             try:
-                sock.bind(f"tcp://127.0.0.1:{base}")
-                return base, sock
+                probe.bind(f"tcp://127.0.0.1:{base}")
             except zmq.ZMQError:
-                sock.close(linger=0)
+                probe.close(linger=0)
                 continue
-        raise RuntimeError("could not find a free port for the test")
+            neighbour = real_ctx.socket(zmq.REP)
+            try:
+                neighbour.bind(f"tcp://127.0.0.1:{base + 1}")
+            except zmq.ZMQError:
+                neighbour.close(linger=0)
+                probe.close(linger=0)
+                continue
+            neighbour.close(linger=0)
+            return base, probe
+        raise RuntimeError("could not find a free port pair for the test")
 
     def test_bind_conflict_raises_parameters_invalid(self):
         real_ctx = zmq.Context()
@@ -432,6 +442,9 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         self.assertTrue(mgr._valid_sid("2"))
         for bad in ("a", "0", "3", "99", "", " 1", "1.0", "-1", "1 ", None, 1, 1.0):
             self.assertFalse(mgr._valid_sid(bad), f"非本部署实例号应被拒: {bad!r}")
+        # R3-1：超长数字串（超过 CPython 的 int(str) 4300 位限制）不得抛出 ValueError，
+        # 必须按"非法实例号"处理 —— 否则它会逃出去打断主端握手
+        self.assertFalse(mgr._valid_sid("9" * 5000), "超长数字串应被判为非法而不是抛异常")
 
     def test_forged_ready_does_not_satisfy_handshake(self):
         """判别式输入（审计第五轮给出）：伪造 READY 不得让 master 完成握手。
@@ -608,6 +621,13 @@ class TestDtypeShortCircuitFix(unittest.TestCase):
         self.assertTrue(should_fb)
         self.assertIs(result, self.converted)  # bug 修复：不再吞 dtype
         self.to_mock.assert_called_once()
+        # R2-14：必须核对目标 dtype 与设备真的传给了 Module.to
+        # （只 assert_called_once 的话，"调用了但传错 dtype" 也能通过）
+        _args, _kwargs = self.to_mock.call_args
+        target_dtype_seen = _kwargs.get("dtype", _args[2] if len(_args) > 2 else None)
+        self.assertIs(target_dtype_seen, torch.float16, "Module.to 未收到目标 dtype")
+        target_dev_seen = _kwargs.get("device", _args[1] if len(_args) > 1 else None)
+        self.assertEqual(str(target_dev_seen), "privateuseone:0", "Module.to 未收到目标设备")
 
     def test_mixed_precision_module_needs_cast(self):
         # PR#381 机器人审查的 P2 回归用例：不能只看首个参数
@@ -615,6 +635,9 @@ class TestDtypeShortCircuitFix(unittest.TestCase):
         _, result, _, _ = _check_device_and_dtype(m, npu_dev(0), torch.float16)
         self.assertIs(result, self.converted)
         self.to_mock.assert_called_once()
+        _args, _kwargs = self.to_mock.call_args
+        target_dtype_seen = _kwargs.get("dtype", _args[2] if len(_args) > 2 else None)
+        self.assertIs(target_dtype_seen, torch.float16, "混合精度用例未把目标 dtype 传给 Module.to")
 
     def test_invalid_dtype_rejected_on_device_match(self):
         m = _fake_module([_fake_param("npu:0", torch.float32)])
@@ -728,30 +751,62 @@ class TestModuleSignatureValidation(unittest.TestCase):
         self.assertIsInstance(payload[1], tuple)
 
     def test_same_device_dtype_cast_keeps_tie(self):
-        """R2-1/R2-2 的单元护栏：同设备 dtype 转换后 tie 必须仍共享。
+        """R2-1/R2-2 护栏（经生产入口，R3-3）。
 
-        变异敏感：删掉 _restore_tie_groups 的调用或让 _collect_tie_groups 返回 {} 都会倒。
+        之前这个用例自己调 _collect/_restore —— 把生产代码里那两行删掉它仍然通过。
+        现在用 monkeypatch 让 _check_device_and_dtype 真的走到「设备命中 + dtype 不同」
+        分支（绕开 cpu/meta 两条早退分支），从而守住生产路径。
         """
         m = nn.Module()
         a = nn.Parameter(torch.randn(4, 4))
         c = nn.Parameter(a.data)  # tie
         m.a, m.c = a, c
-        before = m.a.data_ptr() == m.c.data_ptr()
-        self.assertTrue(before, "构造后应共享")
+        self.assertTrue(m.a.data_ptr() == m.c.data_ptr(), "构造后应共享")
 
-        # 走"设备命中 + dtype 不同"分支：Module.to 会拆 tie，_restore_tie_groups 要把它接回去
-        groups = msm._collect_tie_groups(m)
-        self.assertTrue(groups, "_collect_tie_groups 应发现 tie 组")
-        m = torch.nn.Module.to(m, torch.device("cpu"), torch.float16)
-        msm._restore_tie_groups(m, groups)
-        self.assertEqual(m.a.data_ptr(), m.c.data_ptr(), "转换后 tie 被拆散（_restore_tie_groups 失效）")
-        self.assertEqual(str(m.a.dtype), "torch.float16")
+        # 关键：本测试场景里 msm.torch 已被 setUp 换成 _TorchShim，函数内部的 torch.device
+        # 走的是 shim —— 所以必须 patch shim 的 device，而不是全局 torch.device。
+        shim = msm.torch
+
+        class _FakeDev:
+            """既非 cpu 也非 meta 的伪设备，避免被前面两条早退分支截走。"""
+
+            def __init__(self, name):
+                self.name = name
+
+            def __eq__(self, other):
+                return isinstance(other, _FakeDev) and other.name == self.name
+
+            def __hash__(self):
+                return hash(self.name)
+
+            def __str__(self):
+                return self.name
+
+        fake_dev = _FakeDev("npu:0")
+        real_ctor = torch.device
+        orig_npu_cur = torch.npu.current_device
+        orig_first = msm._first_param_device
+        orig_shim_device = shim.device
+        orig_to = torch.nn.Module.to
+
+        shim.device = lambda spec: fake_dev if isinstance(spec, str) and spec.startswith("npu") else real_ctor(spec)
+        torch.npu.current_device = lambda: 0
+        msm._first_param_device = lambda _m: fake_dev
+        torch.nn.Module.to = lambda self, *args, **kwargs: orig_to(self, real_ctor("cpu"), torch.float16)
+        try:
+            should_fb, result, _, _ = _check_device_and_dtype(m, fake_dev, torch.float16)
+        finally:
+            shim.device = orig_shim_device
+            torch.npu.current_device = orig_npu_cur
+            msm._first_param_device = orig_first
+            torch.nn.Module.to = orig_to
+
+        self.assertTrue(should_fb)
+        self.assertEqual(result.a.data_ptr(), result.c.data_ptr(), "生产路径未恢复 tie（_restore_tie_groups 失效）")
+        self.assertEqual(str(result.a.dtype), "torch.float16")
 
     def test_slave_req_send_timeout_raises(self):
-        """_req_send 的异常路径：REQ 收不到 ACK 时转 TimeoutError（不裸抛 zmq.Again）。
-
-        变异敏感：把 except zmq.Again 改成 return（吞掉）后，本用例会通过 → 必须先确认会倒。
-        """
+        """_req_send 的异常路径：REQ 收不到 ACK 时转 TimeoutError（不裸抛 zmq.Again）。"""
         mgr = ShareMemoryManager.__new__(ShareMemoryManager)
         mgr.instance_id = 1
         req = MagicMock()
@@ -874,6 +929,11 @@ class TestTiedStorageDedup(unittest.TestCase):
         m.p2 = nn.Parameter(base[1])  # 同 storage, offset 64*8
         before_p1 = m.p1.data_ptr()
         before_p2 = m.p2.data_ptr()
+        # R3-4：迁移**前**保存两份权重的内容副本，迁移后逐项比对——
+        # 只比"迁移前的指针"对"迁移后权重被覆盖"完全看不出来。
+        want_p1 = m.p1.detach().clone()
+        want_p2 = m.p2.detach().clone()
+        self.assertFalse(torch.equal(want_p1, want_p2), "两份源数据本就不同（前件）")
 
         share_memory(m, device="npu:0")
 
@@ -881,7 +941,9 @@ class TestTiedStorageDedup(unittest.TestCase):
         self.assertNotEqual(m.p1.storage_offset(), m.p2.storage_offset(), "两参数应位于不同偏移")
         self.assertEqual(len(share_calls), 2, "不同 offset 的视图应各自迁移（2 次 share），不得合并成 1 次")
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "广播次数 = 签名轮 + 2（不同 offset 视图）")
-        # 权重未被静默覆盖：两参数搬迁后仍指向不同源数据
+        # R3-4 的关键：迁移后的权重内容必须与各自的源一致（不同视图不得互相覆盖 / 错配）
+        self.assertTrue(torch.equal(m.p1.detach(), want_p1), "p1 权重被覆盖（不同 offset 视图错配）")
+        self.assertTrue(torch.equal(m.p2.detach(), want_p2), "p2 权重被覆盖（不同 offset 视图错配）")
         self.assertNotEqual(before_p1, before_p2, "源数据本就不同偏移")
 
     def test_view_with_different_shape_not_merged(self):
@@ -992,32 +1054,40 @@ class TestTiedStorageDedup(unittest.TestCase):
         现在走真实 set_，并核对：p1 的指针等于其共享存储的指针、p1/p2 指针相同、
         且模型参数指向的存储大小与参数一致。
         """
-        storages = {}
+        # R3-2：按各参数真实字节数建独立存储（不再用一个"够大就行"的 256B 共用存储），
+        # 并且不再吞异常——p3 的重建失败必须暴露出来
+        storages = []
+        shape_ctx = {"need": 0}
+        _orig_empty_like_here = torch.empty_like
+
+        def _empty_like(p, device=None, dtype=None):
+            # 实现先 empty_like 再 set_；这里顺带记下当前参数所需字节数
+            shape_ctx["need"] = int(p.numel()) * (p.element_size() if hasattr(p, "element_size") else 4)
+            return _orig_empty_like_here(p, dtype=dtype)
 
         def _new_shared(*handle_args):
-            # 实现按 param.shape 逐个重建：这里用调用序号记录，稍后按参数核对
-            n = len(storages)
-            st = torch.UntypedStorage(256)  # 足够大；实际只核对指针
-            storages[n] = st
+            need = shape_ctx["need"] or 64
+            st = torch.UntypedStorage(need)
+            storages.append(st)
             return st
 
+        torch.empty_like = _empty_like
         torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
-        self._orig_empty_like = torch.empty_like if self._orig_empty_like is None else self._orig_empty_like
-        torch.empty_like = lambda p, device=None, dtype=None: torch.empty(p.shape, dtype=dtype)
 
         m = self._build_tied_module()
         before_p1 = m.p1.data_ptr()
+        before_p3 = m.p3.data_ptr()
         mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
-        try:
-            share_memory(m, device="npu:0")
-        except Exception:
-            pass  # 形状不匹配可能在此抛错；下面只断言"绑定确实发生过"
+        share_memory(m, device="npu:0")  # 不得抛错（含 p3 的重建）
 
-        # 绑定发生的证据：p1 的 data_ptr 从原来的本地指针变成了共享存储的指针
-        bound_ptrs = {st.data_ptr() for st in storages.values()}
+        bound_ptrs = {st.data_ptr() for st in storages}
+        self.assertEqual(len(storages), 2, "应为 2 个唯一 storage 各建一次（tie 组 p1/p2 + p3）")
         self.assertIn(m.p1.data_ptr(), bound_ptrs, "p1 未绑定到共享存储（data_ptr 仍是本地）")
         self.assertNotEqual(m.p1.data_ptr(), before_p1, "p1 指针未变化，说明 set_ 未真正执行")
         self.assertEqual(m.p1.data_ptr(), m.p2.data_ptr(), "slave 侧 tie 被拆散")
+        # R3-2 的关键：独立参数 p3 也必须完成绑定（此前重建失败会被 at 吞掉）
+        self.assertIn(m.p3.data_ptr(), bound_ptrs, "p3 未绑定到共享存储（重建被吞掉了）")
+        self.assertNotEqual(m.p3.data_ptr(), before_p3, "p3 指针未变化，说明 set_ 未真正执行")
 
         # 3 次广播（签名轮 + 2 个唯一 storage）
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")

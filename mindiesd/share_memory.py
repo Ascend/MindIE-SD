@@ -148,7 +148,12 @@ class ShareMemoryManager:
         """
         if not (isinstance(sid, str) and sid.isascii() and sid.isdigit()):
             return -1
-        idx = int(sid)
+        # R3-1：CPython 3.11+ 对 int(str) 有 4300 位限制，超长数字串会抛 ValueError；
+        # 任何转换失败都必须退化为"非法实例号"，不能让它逃出去打断主端握手
+        try:
+            idx = int(sid)
+        except ValueError:
+            return -1
         return idx if 1 <= idx < self.instance_world_size else -1
 
     def _valid_sid(self, sid) -> bool:
