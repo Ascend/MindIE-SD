@@ -100,8 +100,10 @@ def test_internal_only_and_minimal_exports():
     assert mhmoe_pkg.__all__ == [
         "is_local_moe_ffn_bf16_supported",
         "is_local_moe_ffn_mixed_w4a4_w8a8_supported",
+        "is_moe_gating_top_k_supported",
         "local_moe_ffn_bf16",
         "local_moe_ffn_mixed_w4a4_w8a8",
+        "moe_gating_top_k",
     ]
 
 

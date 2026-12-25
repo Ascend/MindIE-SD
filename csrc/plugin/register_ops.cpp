@@ -39,6 +39,7 @@
 #include "sigmoid_mul_dynamic_mx_quant.h"
 #include "local_moe_ffn_bf16.h"
 #include "local_moe_ffn_mixed_w4a4_w8a8.h"
+#include "moe_gating_top_k.h"
 
 TORCH_LIBRARY(mindiesd, m) {
     m.def("sigmoid_mul_dynamic_mx_quant(Tensor x, Tensor gate, int precision_mode=0, int scale_alg=0) -> "
@@ -202,6 +203,9 @@ TORCH_LIBRARY(mindiesd, m) {
           "Tensor? x_shared=None, Tensor? w_shared_fc1=None, Tensor? w_shared_fc1_scale=None, "
           "Tensor? w_shared_fc2=None, Tensor? w_shared_fc2_scale=None, int[]? shared_group_sizes=None, "
           "int num_aic=28) -> (Tensor, Tensor)");
+    m.def("moe_gating_top_k(Tensor x_heads, Tensor gate_hi, Tensor? gate_lo=None, Tensor? expert_bias=None, "
+          "int num_experts=0, int top_k=6, bool route_norm=True, float route_scale=4.9, float norm_eps=1e-12, "
+          "int num_aic=28) -> (Tensor, Tensor)");
 }
 
 TORCH_LIBRARY_IMPL(mindiesd, Meta, m) { m.impl("eagle_hadamard_quant", &eagle_hadamard_quant_impl_meta); }
@@ -236,6 +240,7 @@ TORCH_LIBRARY_IMPL(mindiesd, PrivateUse1, m) {
     m.impl("eagle_split_norm_rope_concat", &eagle_split_norm_rope_concat_impl_npu);
     m.impl("local_moe_ffn_bf16", &local_moe_ffn_bf16_mindie_sd_impl_npu);
     m.impl("local_moe_ffn_mixed_w4a4_w8a8", &local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_npu);
+    m.impl("moe_gating_top_k", &moe_gating_top_k_mindie_sd_impl_npu);
 }
 
 TORCH_LIBRARY_IMPL(mindiesd, CatchAll, m) { m.impl("quant_flash_attn_metadata", &quant_flash_attn_metadata_impl_npu); }

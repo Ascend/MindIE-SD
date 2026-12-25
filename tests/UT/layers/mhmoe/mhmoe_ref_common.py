@@ -814,3 +814,143 @@ def torch_dense_moe_ffn_w8a8_ref(
             out_bf16[c0:c1] = (sh_h @ w_sh2_t).to(torch.bfloat16)
 
     return out_bf16
+
+
+DEFAULT_ROUTE_SCALE: float = 4.9
+DEFAULT_NORM_EPS: float = 1e-12
+MAX_ROUTER_TOP_K: int = 64
+
+
+def split_gate_dual_bf16(
+    gate: torch.Tensor,
+    *,
+    use_dual_bf16: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Split an FP32 router weight ``[H*E, D]`` or ``[H, E, D]`` into ``(gate_hi, gate_lo)``."""
+    gate_f32 = gate.to(torch.float32)
+    gate_hi = gate_f32.to(torch.bfloat16).contiguous()
+    gate_lo = (gate_f32 - gate_hi.to(torch.float32)).to(torch.bfloat16).contiguous() if use_dual_bf16 else None
+    return gate_hi, gate_lo
+
+
+def _resolve_router_gate(
+    gate: torch.Tensor, heads: int, d_head: int, num_experts: int | None
+) -> tuple[torch.Tensor, int]:
+    if gate.dim() == 3:
+        if gate.shape[0] != heads or gate.shape[2] != d_head:
+            raise ValueError(f"3D gate must be [{heads}, E, {d_head}], got {tuple(gate.shape)}")
+        resolved_e = int(gate.shape[1])
+        if num_experts is not None and resolved_e != int(num_experts):
+            raise ValueError(f"gate E={resolved_e} != num_experts={num_experts}")
+        return gate, resolved_e
+    if gate.dim() == 2:
+        if gate.shape[1] != d_head or gate.shape[0] % heads != 0:
+            raise ValueError(f"2D gate must be [H*E, {d_head}] with H={heads}, got {tuple(gate.shape)}")
+        resolved_e = int(gate.shape[0] // heads)
+        if num_experts is not None and resolved_e != int(num_experts):
+            raise ValueError(f"inferred E={resolved_e} != num_experts={num_experts}")
+        return gate.reshape(heads, resolved_e, d_head), resolved_e
+    raise ValueError(f"gate must be 2D or 3D, got shape={tuple(gate.shape)}")
+
+
+def _router_post_logits_ref(
+    logits: torch.Tensor,
+    expert_bias: torch.Tensor | None,
+    *,
+    heads: int,
+    num_experts: int,
+    top_k: int,
+    route_norm: bool,
+    route_scale: float,
+    norm_eps: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if not (1 <= int(top_k) <= min(num_experts, MAX_ROUTER_TOP_K)):
+        raise ValueError(f"top_k must satisfy 1 <= top_k <= min(E={num_experts}, {MAX_ROUTER_TOP_K}), got {top_k}")
+    scores = torch.sigmoid(logits)
+    if expert_bias is not None:
+        if expert_bias.dim() == 2:
+            if tuple(expert_bias.shape) != (heads, num_experts):
+                raise ValueError(f"2D expert_bias must be [{heads}, {num_experts}], got {tuple(expert_bias.shape)}")
+            bias_3d = expert_bias.to(torch.float32).unsqueeze(1)
+        elif expert_bias.dim() == 1:
+            if expert_bias.shape[0] != heads * num_experts:
+                raise ValueError(f"1D expert_bias must have length {heads * num_experts}, got {expert_bias.shape[0]}")
+            bias_3d = expert_bias.to(torch.float32).reshape(heads, 1, num_experts)
+        else:
+            raise ValueError(f"expert_bias must be 1D or 2D, got shape={tuple(expert_bias.shape)}")
+        selection = scores + bias_3d
+    else:
+        selection = scores
+
+    # Stable descending sort guarantees strict smallest-expert-id tie-breaking.
+    sorted_indices = torch.argsort(selection, dim=-1, descending=True, stable=True)
+    topk_indices = sorted_indices[..., :top_k].contiguous()
+    topk_probs = scores.gather(-1, topk_indices)
+    if route_norm:
+        topk_probs = torch.nn.functional.normalize(topk_probs, p=1, dim=-1, eps=float(norm_eps))
+    topk_probs = (topk_probs * float(route_scale)).to(torch.float32).contiguous()
+    return topk_probs, topk_indices.to(torch.int32).contiguous()
+
+
+def torch_moe_gating_top_k_ref(
+    x_heads: torch.Tensor,
+    gate: torch.Tensor,
+    expert_bias: torch.Tensor | None = None,
+    *,
+    num_experts: int | None = None,
+    top_k: int = 6,
+    route_norm: bool = True,
+    route_scale: float = DEFAULT_ROUTE_SCALE,
+    norm_eps: float = DEFAULT_NORM_EPS,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Exact FP32 PyTorch reference for ``moe_gating_top_k`` (strict smallest-id tie-breaking)."""
+    if x_heads.dim() != 3:
+        raise ValueError(f"x_heads must be 3D [S, H, D], got shape={tuple(x_heads.shape)}")
+    _, heads, d_head = x_heads.shape
+    gate_3d, resolved_e = _resolve_router_gate(gate, heads, d_head, num_experts)
+    x_f32 = x_heads.transpose(0, 1).to(torch.float32, memory_format=torch.contiguous_format)
+    logits = torch.einsum("hsd,hed->hse", x_f32, gate_3d.to(torch.float32))
+    return _router_post_logits_ref(
+        logits,
+        expert_bias,
+        heads=heads,
+        num_experts=resolved_e,
+        top_k=top_k,
+        route_norm=route_norm,
+        route_scale=route_scale,
+        norm_eps=norm_eps,
+    )
+
+
+def torch_moe_gating_top_k_dual_bf16_ref(
+    x_heads: torch.Tensor,
+    gate_hi: torch.Tensor,
+    gate_lo: torch.Tensor | None = None,
+    expert_bias: torch.Tensor | None = None,
+    *,
+    num_experts: int | None = None,
+    top_k: int = 6,
+    route_norm: bool = True,
+    route_scale: float = DEFAULT_ROUTE_SCALE,
+    norm_eps: float = DEFAULT_NORM_EPS,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Hardware-faithful Dual-BF16 / Single-BF16 reference with FP32 L0C accumulation."""
+    if x_heads.dim() != 3:
+        raise ValueError(f"x_heads must be 3D [S, H, D], got shape={tuple(x_heads.shape)}")
+    _, heads, d_head = x_heads.shape
+    hi_3d, resolved_e = _resolve_router_gate(gate_hi, heads, d_head, num_experts)
+    x_bf16_f32 = x_heads.transpose(0, 1).to(torch.bfloat16).to(torch.float32).contiguous()
+    logits = torch.einsum("hsd,hed->hse", x_bf16_f32, hi_3d.to(torch.bfloat16).to(torch.float32))
+    if gate_lo is not None:
+        lo_3d, _ = _resolve_router_gate(gate_lo, heads, d_head, resolved_e)
+        logits = logits + torch.einsum("hsd,hed->hse", x_bf16_f32, lo_3d.to(torch.bfloat16).to(torch.float32))
+    return _router_post_logits_ref(
+        logits,
+        expert_bias,
+        heads=heads,
+        num_experts=resolved_e,
+        top_k=top_k,
+        route_norm=route_norm,
+        route_scale=route_scale,
+        norm_eps=norm_eps,
+    )

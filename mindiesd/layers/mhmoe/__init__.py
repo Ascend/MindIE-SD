@@ -18,10 +18,13 @@ from .local_moe_ffn import (
     local_moe_ffn_bf16,
     local_moe_ffn_mixed_w4a4_w8a8,
 )
+from .moe_gating_top_k import is_moe_gating_top_k_supported, moe_gating_top_k
 
 __all__ = [
     "is_local_moe_ffn_bf16_supported",
     "is_local_moe_ffn_mixed_w4a4_w8a8_supported",
+    "is_moe_gating_top_k_supported",
     "local_moe_ffn_bf16",
     "local_moe_ffn_mixed_w4a4_w8a8",
+    "moe_gating_top_k",
 ]

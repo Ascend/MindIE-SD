@@ -2335,3 +2335,183 @@ def local_moe_ffn_mixed_w4a4_w8a8_fake(
         x.new_empty(out_shape, dtype=torch.bfloat16),
         sh_ref.new_empty(out_sh_shape, dtype=torch.bfloat16),
     )
+
+
+def moe_gating_top_k(
+    x_heads: torch.Tensor,
+    gate_hi: torch.Tensor,
+    gate_lo: Optional[torch.Tensor] = None,
+    expert_bias: Optional[torch.Tensor] = None,
+    num_experts: int = 0,
+    top_k: int = 6,
+    route_norm: bool = True,
+    route_scale: float = 4.9,
+    norm_eps: float = 1e-12,
+    num_aic: int = 28,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Single-launch Ascend 950 fused multi-head MoE router (Batched MatMul + Sigmoid + Top-K)."""
+    return getattr(torch.ops.mindiesd, "moe_gating_top_k")(
+        x_heads,
+        gate_hi,
+        gate_lo,
+        expert_bias,
+        num_experts,
+        top_k,
+        route_norm,
+        route_scale,
+        norm_eps,
+        num_aic,
+    )
+
+
+def validate_moe_gating_top_k_meta(
+    x_heads: torch.Tensor,
+    gate_hi: torch.Tensor,
+    gate_lo: Optional[torch.Tensor] = None,
+    expert_bias: Optional[torch.Tensor] = None,
+    num_experts: int = 0,
+    top_k: int = 6,
+    route_norm: bool = True,
+    route_scale: float = 4.9,
+    norm_eps: float = 1e-12,
+    num_aic: int = 28,
+) -> Tuple[int, int, int]:
+    """Validate static metadata for ``moe_gating_top_k`` without allocating tensors."""
+    _ = route_norm
+    max_int32 = (1 << 31) - 1
+    for tensor in (x_heads, gate_hi):
+        torch._check(isinstance(tensor, torch.Tensor), lambda: "moe_gating_top_k required arguments must be tensors")
+    torch._check(num_aic >= 1, lambda: "moe_gating_top_k requires 1 <= num_aic <= 32")
+    torch._check(num_aic <= 32, lambda: "moe_gating_top_k requires 1 <= num_aic <= 32")
+    torch._check(x_heads.dim() == 3, lambda: "moe_gating_top_k requires 3D x_heads [S, H, D]")
+    torch._check(x_heads.dtype == torch.bfloat16, lambda: "moe_gating_top_k requires BF16 x_heads")
+    torch._check(gate_hi.device == x_heads.device, lambda: "moe_gating_top_k gate_hi must share x_heads.device")
+    torch._check(gate_hi.is_contiguous(), lambda: "moe_gating_top_k gate_hi must be contiguous")
+    torch._check(gate_hi.dtype == torch.bfloat16, lambda: "moe_gating_top_k requires BF16 gate_hi")
+
+    s_len = x_heads.size(0)
+    heads = x_heads.size(1)
+    d_head = x_heads.size(2)
+    torch._check(s_len > 0, lambda: "moe_gating_top_k requires S > 0")
+    torch._check(heads > 0, lambda: "moe_gating_top_k requires H > 0")
+    torch._check(d_head > 0, lambda: "moe_gating_top_k requires D > 0")
+    torch._check(num_experts >= 0, lambda: "moe_gating_top_k requires num_experts >= 0")
+
+    torch._check(gate_hi.dim() in (2, 3), lambda: "moe_gating_top_k gate_hi must be 2D [H*E, D] or 3D [H, E, D]")
+    if gate_hi.dim() == 3:
+        torch._check(gate_hi.size(0) == heads, lambda: "moe_gating_top_k 3D gate_hi dim 0 must match H")
+        torch._check(gate_hi.size(2) == d_head, lambda: "moe_gating_top_k 3D gate_hi dim 2 must match D")
+        resolved_e = gate_hi.size(1)
+    else:
+        torch._check(gate_hi.size(1) == d_head, lambda: "moe_gating_top_k 2D gate_hi dim 1 must match D")
+        torch._check(gate_hi.size(0) % heads == 0, lambda: "moe_gating_top_k 2D gate_hi dim 0 must be divisible by H")
+        resolved_e = gate_hi.size(0) // heads
+
+    torch._check(resolved_e > 0, lambda: "moe_gating_top_k requires E > 0")
+    if num_experts > 0:
+        torch._check(resolved_e == num_experts, lambda: "moe_gating_top_k inferred E must match num_experts")
+
+    torch._check(top_k >= 1, lambda: "moe_gating_top_k requires 1 <= top_k <= min(E, 64)")
+    torch._check(top_k <= 64, lambda: "moe_gating_top_k requires 1 <= top_k <= min(E, 64)")
+    torch._check(top_k <= resolved_e, lambda: "moe_gating_top_k requires top_k <= E")
+
+    try:
+        route_scale_f64 = float(route_scale)
+        route_scale_fp32 = struct.unpack("<f", struct.pack("<f", route_scale_f64))[0]
+    except OverflowError:
+        route_scale_f64 = math.inf
+        route_scale_fp32 = math.inf
+    torch._check(
+        math.isfinite(route_scale_f64) and math.isfinite(route_scale_fp32),
+        lambda: "moe_gating_top_k route_scale must be finite in FP32",
+    )
+
+    try:
+        norm_eps_f64 = float(norm_eps)
+        norm_eps_fp32 = struct.unpack("<f", struct.pack("<f", norm_eps_f64))[0]
+    except OverflowError:
+        norm_eps_f64 = math.inf
+        norm_eps_fp32 = math.inf
+    torch._check(
+        math.isfinite(norm_eps_f64) and math.isfinite(norm_eps_fp32) and norm_eps_fp32 > 0.0,
+        lambda: "moe_gating_top_k norm_eps must be finite and positive in FP32",
+    )
+
+    hd = heads * d_head
+    he = heads * resolved_e
+    hs = heads * s_len
+    tiles_per_h = (s_len + 127) // 128
+    torch._check(hd <= max_int32, lambda: "moe_gating_top_k H*D exceeds int32 limit")
+    torch._check(s_len * hd <= max_int32, lambda: "moe_gating_top_k S*H*D exceeds int32 limit")
+    torch._check(he <= max_int32, lambda: "moe_gating_top_k H*E exceeds int32 limit")
+    torch._check(he * d_head <= max_int32, lambda: "moe_gating_top_k H*E*D exceeds int32 limit")
+    torch._check(hs <= max_int32, lambda: "moe_gating_top_k H*S exceeds int32 limit")
+    torch._check(hs * top_k <= max_int32, lambda: "moe_gating_top_k H*S*K exceeds int32 limit")
+    torch._check(heads * tiles_per_h <= max_int32, lambda: "moe_gating_top_k H*ceil(S/128) exceeds int32 limit")
+
+    if gate_lo is not None:
+        torch._check(isinstance(gate_lo, torch.Tensor), lambda: "moe_gating_top_k gate_lo must be a tensor or None")
+        torch._check(gate_lo.device == x_heads.device, lambda: "moe_gating_top_k gate_lo must share x_heads.device")
+        torch._check(gate_lo.is_contiguous(), lambda: "moe_gating_top_k gate_lo must be contiguous")
+        torch._check(gate_lo.dtype == torch.bfloat16, lambda: "moe_gating_top_k requires BF16 gate_lo")
+        torch._check(gate_lo.dim() in (2, 3), lambda: "moe_gating_top_k gate_lo must be 2D [H*E, D] or 3D [H, E, D]")
+        if gate_lo.dim() == 3:
+            torch._check(gate_lo.size(0) == heads, lambda: "moe_gating_top_k 3D gate_lo dim 0 must match H")
+            torch._check(gate_lo.size(1) == resolved_e, lambda: "moe_gating_top_k 3D gate_lo dim 1 must match E")
+            torch._check(gate_lo.size(2) == d_head, lambda: "moe_gating_top_k 3D gate_lo dim 2 must match D")
+        else:
+            torch._check(gate_lo.size(0) == he, lambda: "moe_gating_top_k 2D gate_lo dim 0 must equal H*E")
+            torch._check(gate_lo.size(1) == d_head, lambda: "moe_gating_top_k 2D gate_lo dim 1 must match D")
+
+    if expert_bias is not None:
+        torch._check(
+            isinstance(expert_bias, torch.Tensor),
+            lambda: "moe_gating_top_k expert_bias must be a tensor or None",
+        )
+        torch._check(
+            expert_bias.device == x_heads.device,
+            lambda: "moe_gating_top_k expert_bias must share x_heads.device",
+        )
+        torch._check(expert_bias.is_contiguous(), lambda: "moe_gating_top_k expert_bias must be contiguous")
+        torch._check(expert_bias.dtype == torch.float32, lambda: "moe_gating_top_k requires FP32 expert_bias")
+        torch._check(expert_bias.dim() in (1, 2), lambda: "moe_gating_top_k expert_bias must be 1D [H*E] or 2D [H, E]")
+        if expert_bias.dim() == 2:
+            torch._check(expert_bias.size(0) == heads, lambda: "moe_gating_top_k 2D expert_bias dim 0 must match H")
+            torch._check(
+                expert_bias.size(1) == resolved_e, lambda: "moe_gating_top_k 2D expert_bias dim 1 must match E"
+            )
+        else:
+            torch._check(expert_bias.size(0) == he, lambda: "moe_gating_top_k 1D expert_bias dim 0 must equal H*E")
+
+    return (heads, s_len, top_k)
+
+
+@register_ops.register_mindie_fake_op("moe_gating_top_k")
+def moe_gating_top_k_fake(
+    x_heads: torch.Tensor,
+    gate_hi: torch.Tensor,
+    gate_lo: Optional[torch.Tensor] = None,
+    expert_bias: Optional[torch.Tensor] = None,
+    num_experts: int = 0,
+    top_k: int = 6,
+    route_norm: bool = True,
+    route_scale: float = 4.9,
+    norm_eps: float = 1e-12,
+    num_aic: int = 28,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    out_shape = validate_moe_gating_top_k_meta(
+        x_heads,
+        gate_hi,
+        gate_lo,
+        expert_bias,
+        num_experts,
+        top_k,
+        route_norm,
+        route_scale,
+        norm_eps,
+        num_aic,
+    )
+    return (
+        x_heads.new_empty(out_shape, dtype=torch.float32),
+        x_heads.new_empty(out_shape, dtype=torch.int32),
+    )

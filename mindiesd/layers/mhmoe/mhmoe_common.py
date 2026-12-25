@@ -261,3 +261,16 @@ def validate_mixed_weight_tensors(
         ("w_shared_fc2_scale", w_shared_fc2_scale),
     ):
         _require_tensor(op_label, name, val, optional=True)
+
+
+def validate_router_weight_tensors(
+    op_label: str,
+    gate_hi: torch.Tensor,
+    *,
+    gate_lo: torch.Tensor | None = None,
+    expert_bias: torch.Tensor | None = None,
+) -> None:
+    """Validate that raw router weight arguments are ``torch.Tensor`` (or ``None`` if optional)."""
+    _require_tensor(op_label, "gate_hi", gate_hi)
+    _require_tensor(op_label, "gate_lo", gate_lo, optional=True)
+    _require_tensor(op_label, "expert_bias", expert_bias, optional=True)

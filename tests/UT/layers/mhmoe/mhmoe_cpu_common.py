@@ -14,11 +14,14 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 
 from mindiesd.layers._custom_ops import (
     local_moe_ffn_bf16_fake,
     local_moe_ffn_mixed_w4a4_w8a8_fake,
+    moe_gating_top_k_fake,
 )
 from tests.UT.layers.mhmoe.mhmoe_ref_common import (
     D_EXPERT,
@@ -32,6 +35,7 @@ from tests.UT.layers.mhmoe.mhmoe_ref_common import (
     K_SH_SCALE,
     SWIGLU_ALPHA,
     SWIGLU_LIMIT,
+    split_gate_dual_bf16,
 )
 
 _REGISTERED_CPU_OP_LIBS: list[torch.library.Library] = []
@@ -541,4 +545,364 @@ def make_mixed_fake_tensor_suite() -> dict[str, torch.Tensor]:
         "fx2": torch.empty((8, D_HEAD), dtype=torch.bfloat16),
         "fp2": torch.empty((8, 6), dtype=torch.float32),
         "fi2": torch.empty((8, 6), dtype=torch.int32),
+    }
+
+
+def ensure_registered_router_op():
+    """Ensure ``torch.ops.mindiesd.moe_gating_top_k`` is registered with its production fake."""
+    if not (hasattr(torch.ops, "mindiesd") and hasattr(torch.ops.mindiesd, "moe_gating_top_k")):
+        lib = torch.library.Library("mindiesd", "FRAGMENT")
+        lib.define(
+            "moe_gating_top_k(Tensor x_heads, Tensor gate_hi, Tensor? gate_lo=None, Tensor? expert_bias=None, "
+            "int num_experts=0, int top_k=6, bool route_norm=True, float route_scale=4.9, float norm_eps=1e-12, "
+            "int num_aic=28) -> (Tensor, Tensor)"
+        )
+        torch.library.register_fake("mindiesd::moe_gating_top_k")(moe_gating_top_k_fake)
+        _REGISTERED_CPU_OP_LIBS.append(lib)
+    return torch.ops.mindiesd.moe_gating_top_k
+
+
+def make_router_case(
+    s_len: int = 19,
+    heads: int = 3,
+    d_head: int = 32,
+    num_experts: int = 16,
+    *,
+    has_bias: bool = True,
+    use_dual_bf16: bool = True,
+    gate_3d: bool = False,
+    bias_2d: bool = False,
+    seed: int = 42,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """Create deterministic CPU test tensors ``(x_heads, gate, gate_hi, gate_lo, expert_bias)``."""
+    gen = torch.Generator(device="cpu").manual_seed(seed)
+    x_heads = (torch.randn((s_len, heads, d_head), generator=gen) * 0.5).to(torch.bfloat16)
+    gate_shape = (heads, num_experts, d_head) if gate_3d else (heads * num_experts, d_head)
+    gate = torch.randn(gate_shape, generator=gen) * (1.0 / math.sqrt(d_head))
+    gate_hi, gate_lo = split_gate_dual_bf16(gate, use_dual_bf16=use_dual_bf16)
+    if has_bias:
+        bias_shape = (heads, num_experts) if bias_2d else (heads * num_experts,)
+        bias: torch.Tensor | None = (torch.randn(bias_shape, generator=gen) * 0.05).to(torch.float32).contiguous()
+    else:
+        bias = None
+    return x_heads, gate, gate_hi, gate_lo, bias
+
+
+def build_router_fake_tensor_negative_cases(
+    mode,
+    s_len: int = 16,
+    heads: int = 3,
+    d_head: int = 32,
+    num_experts: int = 16,
+    top_k: int = 6,
+) -> list[tuple[tuple, str]]:
+    """Build ``(args, match_regex)`` pairs exercising every ``validate_moe_gating_top_k_meta`` check."""
+    with mode:
+        x_ok = torch.empty((s_len, heads, d_head), dtype=torch.bfloat16, device="cpu")
+        ghi_2d = torch.empty((heads * num_experts, d_head), dtype=torch.bfloat16, device="cpu")
+        ghi_3d = torch.empty((heads, num_experts, d_head), dtype=torch.bfloat16, device="cpu")
+        glo_2d = torch.empty((heads * num_experts, d_head), dtype=torch.bfloat16, device="cpu")
+        glo_3d = torch.empty((heads, num_experts, d_head), dtype=torch.bfloat16, device="cpu")
+        b_1d = torch.empty((heads * num_experts,), dtype=torch.float32, device="cpu")
+
+        def _args(**ov):
+            return (
+                ov.get("x_heads", x_ok),
+                ov.get("gate_hi", ghi_2d),
+                ov.get("gate_lo", glo_2d),
+                ov.get("expert_bias", b_1d),
+                ov.get("num_experts", num_experts),
+                ov.get("top_k", top_k),
+                ov.get("route_norm", True),
+                ov.get("route_scale", 4.9),
+                ov.get("norm_eps", 1e-12),
+                ov.get("num_aic", 28),
+            )
+
+        return [
+            (_args(num_aic=0), "1 <= num_aic <= 32"),
+            (_args(num_aic=33), "1 <= num_aic <= 32"),
+            (_args(x_heads=torch.empty((s_len, d_head), dtype=torch.bfloat16)), "3D x_heads"),
+            (_args(x_heads=torch.empty((s_len, heads, d_head), dtype=torch.float32)), "BF16 x_heads"),
+            (_args(gate_hi=torch.empty((heads * num_experts, d_head), dtype=torch.bfloat16, device="meta")), "device"),
+            (_args(gate_hi=ghi_2d.t()), "contiguous"),
+            (_args(gate_hi=torch.empty((heads * num_experts, d_head), dtype=torch.float32)), "BF16 gate_hi"),
+            (_args(x_heads=torch.empty((0, heads, d_head), dtype=torch.bfloat16)), "S > 0"),
+            (_args(x_heads=torch.empty((s_len, 0, d_head), dtype=torch.bfloat16)), "H > 0"),
+            (_args(x_heads=torch.empty((s_len, heads, 0), dtype=torch.bfloat16)), "D > 0"),
+            (_args(num_experts=-1), "num_experts >= 0"),
+            (_args(gate_hi=torch.empty((heads * num_experts,), dtype=torch.bfloat16)), "2D.*or 3D"),
+            (_args(gate_hi=torch.empty((heads + 1, num_experts, d_head), dtype=torch.bfloat16)), "3D gate_hi dim 0"),
+            (_args(gate_hi=torch.empty((heads, num_experts, d_head + 1), dtype=torch.bfloat16)), "3D gate_hi dim 2"),
+            (_args(gate_hi=torch.empty((heads * num_experts, d_head + 1), dtype=torch.bfloat16)), "2D gate_hi dim 1"),
+            (_args(gate_hi=torch.empty((heads * num_experts + 1, d_head), dtype=torch.bfloat16)), "divisible by H"),
+            (_args(gate_hi=torch.empty((0, d_head), dtype=torch.bfloat16), num_experts=0), "E > 0"),
+            (_args(gate_hi=ghi_3d, num_experts=num_experts + 1), "must match num_experts"),
+            (_args(top_k=0), "1 <= top_k <= min"),
+            (_args(top_k=65), "1 <= top_k <= min"),
+            (_args(top_k=num_experts + 1), "top_k <= E"),
+            (_args(route_scale=float("nan")), "route_scale must be finite"),
+            (_args(route_scale=1e300), "route_scale must be finite"),
+            (_args(norm_eps=0.0), "norm_eps must be finite and positive"),
+            (_args(norm_eps=1e300), "norm_eps must be finite and positive"),
+            (_args(norm_eps=1e-46), "norm_eps must be finite and positive"),
+            (
+                _args(
+                    x_heads=torch.empty((1, 1 << 20, 1 << 12), dtype=torch.bfloat16),
+                    gate_hi=torch.empty((1 << 20, 1 << 12), dtype=torch.bfloat16),
+                    gate_lo=None,
+                    expert_bias=None,
+                    num_experts=1,
+                    top_k=1,
+                ),
+                "H\\*D exceeds",
+            ),
+            (
+                _args(
+                    x_heads=torch.empty((1 << 20, 1, 1 << 12), dtype=torch.bfloat16),
+                    gate_hi=torch.empty((1, 1 << 12), dtype=torch.bfloat16),
+                    gate_lo=None,
+                    expert_bias=None,
+                    num_experts=1,
+                    top_k=1,
+                ),
+                "S\\*H\\*D exceeds",
+            ),
+            (
+                _args(
+                    x_heads=torch.empty((1, 1 << 16, 1), dtype=torch.bfloat16),
+                    gate_hi=torch.empty((1 << 16, 1 << 16, 1), dtype=torch.bfloat16),
+                    gate_lo=None,
+                    expert_bias=None,
+                    num_experts=1 << 16,
+                    top_k=1,
+                ),
+                "H\\*E exceeds",
+            ),
+            (
+                _args(
+                    x_heads=torch.empty((1, 1 << 10, 1 << 12), dtype=torch.bfloat16),
+                    gate_hi=torch.empty((1 << 10, 1 << 10, 1 << 12), dtype=torch.bfloat16),
+                    gate_lo=None,
+                    expert_bias=None,
+                    num_experts=1 << 10,
+                    top_k=1,
+                ),
+                "H\\*E\\*D exceeds",
+            ),
+            (
+                _args(
+                    x_heads=torch.empty((1 << 30, 1, 1), dtype=torch.bfloat16),
+                    gate_hi=torch.empty((1, 4, 1), dtype=torch.bfloat16),
+                    gate_lo=None,
+                    expert_bias=None,
+                    num_experts=4,
+                    top_k=4,
+                ),
+                "H\\*S\\*K exceeds",
+            ),
+            (_args(gate_lo=torch.empty((heads * num_experts, d_head), dtype=torch.bfloat16, device="meta")), "device"),
+            (_args(gate_lo=glo_2d.t()), "gate_lo.*contiguous"),
+            (_args(gate_lo=torch.empty((heads * num_experts, d_head), dtype=torch.float32)), "BF16 gate_lo"),
+            (_args(gate_lo=torch.empty((heads * num_experts,), dtype=torch.bfloat16)), "gate_lo must be 2D"),
+            (_args(gate_lo=torch.empty((heads + 1, num_experts, d_head), dtype=torch.bfloat16)), "3D gate_lo dim 0"),
+            (_args(gate_lo=torch.empty((heads, num_experts + 1, d_head), dtype=torch.bfloat16)), "3D gate_lo dim 1"),
+            (_args(gate_lo=torch.empty((heads, num_experts, d_head + 1), dtype=torch.bfloat16)), "3D gate_lo dim 2"),
+            (_args(gate_lo=torch.empty((heads * num_experts + 1, d_head), dtype=torch.bfloat16)), "2D gate_lo dim 0"),
+            (_args(gate_lo=torch.empty((heads * num_experts, d_head + 1), dtype=torch.bfloat16)), "2D gate_lo dim 1"),
+            (
+                _args(
+                    gate_lo=glo_3d, expert_bias=torch.empty((heads * num_experts,), dtype=torch.float32, device="meta")
+                ),
+                "expert_bias.*device",
+            ),
+            (_args(expert_bias=torch.empty((heads * num_experts, 2), dtype=torch.float32)[:, 0]), "contiguous"),
+            (_args(expert_bias=torch.empty((heads * num_experts,), dtype=torch.bfloat16)), "FP32 expert_bias"),
+            (_args(expert_bias=torch.empty((heads, num_experts, 1), dtype=torch.float32)), "1D.*or 2D"),
+            (_args(expert_bias=torch.empty((heads + 1, num_experts), dtype=torch.float32)), "2D expert_bias dim 0"),
+            (_args(expert_bias=torch.empty((heads, num_experts + 1), dtype=torch.float32)), "2D expert_bias dim 1"),
+            (_args(expert_bias=torch.empty((heads * num_experts + 1,), dtype=torch.float32)), "1D expert_bias dim 0"),
+        ]
+
+
+def flat_index_to_coordinate(flat_index: int, shape: tuple[int, ...]) -> tuple[int, ...]:
+    """Convert a C-order flat index into an N-D tensor coordinate."""
+    result = []
+    for size in reversed(shape):
+        flat_index, index = divmod(flat_index, size)
+        result.append(index)
+    return tuple(reversed(result))
+
+
+def assert_router_close(
+    label: str,
+    got_probs: torch.Tensor,
+    got_indices: torch.Tensor,
+    ref_probs: torch.Tensor,
+    ref_indices: torch.Tensor,
+    *,
+    num_experts: int,
+    large: bool = False,
+    min_ordered_match_rate: float = 0.999,
+    min_set_match_rate: float = 1.0,
+    rel_l2_tol: float = 1e-4,
+    cos_min: float = 0.99999,
+    norm_ratio_range: tuple[float, float] = (0.999, 1.001),
+    atol: float = 1e-5,
+    rtol: float = 1e-5,
+    required_matched_ratio: float = 0.999,
+    absolute_floor: float = 1e-4,
+    matched_row_max_abs_limit: float | None = 1e-5,
+) -> dict[str, float]:
+    """Validate router ``(topk_probs, topk_indices)`` with hybrid elementwise + global metrics."""
+    assert got_probs.shape == ref_probs.shape, (
+        f"[{label}] probs shape mismatch: got {tuple(got_probs.shape)} vs ref {tuple(ref_probs.shape)}"
+    )
+    assert got_indices.shape == ref_indices.shape, (
+        f"[{label}] indices shape mismatch: got {tuple(got_indices.shape)} vs ref {tuple(ref_indices.shape)}"
+    )
+    assert got_probs.ndim == 3 and got_indices.ndim == 3, f"[{label}] expected 3D [H, S, K] outputs"
+    assert got_probs.dtype == torch.float32, f"[{label}] probs dtype must be float32, got {got_probs.dtype}"
+    assert got_indices.dtype == torch.int32, f"[{label}] indices dtype must be int32, got {got_indices.dtype}"
+    assert got_probs.is_contiguous(), f"[{label}] probs must be contiguous, got stride={got_probs.stride()}"
+    assert got_indices.is_contiguous(), f"[{label}] indices must be contiguous, got stride={got_indices.stride()}"
+
+    if large:
+        cp = got_probs.detach().to(dtype=torch.float32)
+        rp = ref_probs.detach().to(device=got_probs.device, dtype=torch.float32)
+        ci = got_indices.detach().to(dtype=torch.int64)
+        ri = ref_indices.detach().to(device=got_indices.device, dtype=torch.int64)
+    else:
+        cp = got_probs.detach().to(device="cpu", dtype=torch.float64)
+        rp = ref_probs.detach().to(device="cpu", dtype=torch.float64)
+        ci = got_indices.detach().to(device="cpu", dtype=torch.int64)
+        ri = ref_indices.detach().to(device="cpu", dtype=torch.int64)
+
+    assert bool((torch.isfinite(cp).all() & torch.isfinite(rp).all()).item()), f"[{label}] nonfinite prob detected!"
+
+    num_rows = int(ci.shape[0] * ci.shape[1])
+    k = int(ci.shape[2])
+    ci_2d = ci.reshape(num_rows, k)
+    ri_2d = ri.reshape(num_rows, k)
+    cp_2d = cp.reshape(num_rows, k)
+    rp_2d = rp.reshape(num_rows, k)
+
+    has_invalid = bool(((ci_2d < 0) | (ci_2d >= int(num_experts))).any().item())
+    assert not has_invalid, f"[{label}] out-of-range expert index detected (num_experts={num_experts})"
+    ci_sorted, ci_order = torch.sort(ci_2d, dim=-1)
+    if k > 1:
+        has_dup = bool((ci_sorted[:, 1:] == ci_sorted[:, :-1]).any().item())
+        assert not has_dup, f"[{label}] duplicate expert indices detected in a row"
+    ri_sorted, ri_order = torch.sort(ri_2d, dim=-1)
+
+    ordered_row_match = (ci_2d == ri_2d).all(dim=-1)
+    set_row_match = (ci_sorted == ri_sorted).all(dim=-1)
+    ordered_match_rate = float(ordered_row_match.sum().item()) / num_rows if num_rows > 0 else 1.0
+    set_match_rate = float(set_row_match.sum().item()) / num_rows if num_rows > 0 else 1.0
+
+    # Align probabilities by expert id on set-matched rows so a 1-ULP biased-score tie-swap
+    # compares each expert against its own golden weight rather than a different expert's bias.
+    a = torch.where(set_row_match.unsqueeze(-1), cp_2d.gather(-1, ci_order), cp_2d).reshape(-1)
+    g = torch.where(set_row_match.unsqueeze(-1), rp_2d.gather(-1, ri_order), rp_2d).reshape(-1)
+    diff = (a - g).abs()
+    worst = int(diff.argmax().item())
+    max_abs = float(diff[worst].item())
+    got_worst = float(a[worst].item())
+    ref_worst = float(g[worst].item())
+    value = abs(ref_worst)
+    info = torch.finfo(got_probs.dtype)
+    exponent = math.floor(math.log2(value)) if value >= info.tiny else math.log2(info.tiny)
+    ulp = math.ldexp(info.eps, int(exponent))
+    limit = max(absolute_floor, 32 * ulp)
+
+    row_diff = (cp_2d - rp_2d).abs()
+    matched_max_abs = float(row_diff[ordered_row_match].max().item()) if bool(ordered_row_match.any().item()) else 0.0
+    matched_ratio = float((diff <= atol + rtol * g.abs()).sum().item()) / a.numel() if a.numel() > 0 else 1.0
+    a_norm = float(torch.linalg.vector_norm(a).item())
+    g_norm = float(torch.linalg.vector_norm(g).item())
+    diff_norm = float(torch.linalg.vector_norm(diff).item())
+    rel_l2 = diff_norm / (g_norm + 1e-12)
+    norm_ratio = a_norm / g_norm if g_norm > 0.0 else (1.0 if a_norm == 0.0 else math.inf)
+    denom = a_norm * g_norm
+    cos = float(torch.dot(a, g).item()) / denom if denom > 0.0 else (1.0 if diff_norm == 0.0 else 0.0)
+
+    worst_row, worst_col = divmod(worst, k)
+    if bool(set_row_match[worst_row].item()):
+        worst_col = int(ci_order[worst_row, worst_col].item())
+    coord = flat_index_to_coordinate(worst_row * k + worst_col, tuple(got_probs.shape))
+    detail = (
+        f"[{label}] worst_coord={coord} actual={got_worst:.9g} golden={ref_worst:.9g} "
+        f"ordered={ordered_match_rate:.6f} set={set_match_rate:.6f} "
+        f"max_abs={max_abs:.6g} matched_max_abs={matched_max_abs:.6g} limit={limit:.6g} ulp={ulp:.6g} "
+        f"matched_ratio={matched_ratio:.6f} norm_ratio={norm_ratio:.6f} cos={cos:.7f} rel_l2={rel_l2:.3e}"
+    )
+
+    assert ordered_match_rate >= min_ordered_match_rate, (
+        f"{detail}; ordered_match_rate={ordered_match_rate:.6f} < {min_ordered_match_rate}"
+    )
+    assert set_match_rate >= min_set_match_rate, f"{detail}; set_match_rate={set_match_rate:.6f} < {min_set_match_rate}"
+    assert matched_ratio >= required_matched_ratio, (
+        f"{detail}; matched_ratio={matched_ratio:.6f} < {required_matched_ratio}"
+    )
+    assert max_abs <= limit, f"{detail}; max_abs={max_abs:.6g} > limit={limit:.6g}"
+    if matched_row_max_abs_limit is not None:
+        assert matched_max_abs <= matched_row_max_abs_limit, (
+            f"{detail}; matched_max_abs={matched_max_abs:.6g} > {matched_row_max_abs_limit}"
+        )
+    assert norm_ratio_range[0] <= norm_ratio <= norm_ratio_range[1], (
+        f"{detail}; norm_ratio={norm_ratio:.6f} outside {list(norm_ratio_range)}"
+    )
+    assert cos > cos_min, f"{detail}; cos={cos:.7f} <= {cos_min}"
+    assert rel_l2 < rel_l2_tol, f"{detail}; rel_l2={rel_l2:.3e} >= {rel_l2_tol}"
+    return {
+        "ordered_match_rate": ordered_match_rate,
+        "set_match_rate": set_match_rate,
+        "max_abs": max_abs,
+        "matched_max_abs": matched_max_abs,
+        "matched_ratio": matched_ratio,
+        "norm_ratio": norm_ratio,
+        "cos": cos,
+        "rel_l2": rel_l2,
+    }
+
+
+# Ascend 950 BF16 Cube theoretical peak: 8,192 FLOP/cycle/AIC (16x16x16 BF16 MACs) at 1.65 GHz rated freq.
+# For G=28 AICs this equals 28 * 1.65 * 8.192 = 378.47 TFLOP/s.
+A5_BF16_TFLOPS_PER_AIC: float = 1.65 * 8192.0 / 1000.0
+
+
+def compute_router_utilization(
+    s_len: int,
+    heads: int,
+    d_head: int,
+    num_experts: int,
+    num_aic: int,
+    pipe_ms: float,
+    *,
+    dual_bf16: bool,
+) -> dict[str, float]:
+    """Compute logical Model TFLOP/s (MFU) and padded Cube HW TFLOP/s (HFU) on Ascend 950.
+
+    MFU uses the logical routing GEMM ``2 * H * S * D * E``, while HFU accounts for the actual
+    Cube ``mmad`` tile dimensions executed in ``mindie_moe_gating_top_k_cube.h``
+    (``M_hw = ceil(S/128)*128``, ``N_hw = ceil(E/128)*128``, ``K_hw = ceil(D/16)*16``) and the
+    2x Dual-BF16 pass factor.
+    """
+    model_flops = 2.0 * float(heads) * float(s_len) * float(d_head) * float(num_experts)
+    m_hw = ((s_len + 127) // 128) * 128
+    n_hw = ((num_experts + 127) // 128) * 128
+    k_hw = ((d_head + 15) // 16) * 16
+    hw_flops = (2.0 if dual_bf16 else 1.0) * 2.0 * float(heads) * float(m_hw) * float(k_hw) * float(n_hw)
+    peak_tflops = float(num_aic) * A5_BF16_TFLOPS_PER_AIC
+    sec = pipe_ms * 1e-3
+    model_tflops = model_flops / sec / 1e12
+    hw_tflops = hw_flops / sec / 1e12
+    return {
+        "model_flops": model_flops,
+        "hw_flops": hw_flops,
+        "peak_tflops": peak_tflops,
+        "model_tflops": model_tflops,
+        "hw_tflops": hw_tflops,
+        "mfu_pct": model_tflops / peak_tflops * 100.0,
+        "hfu_pct": hw_tflops / peak_tflops * 100.0,
     }
