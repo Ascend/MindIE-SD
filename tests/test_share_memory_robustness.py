@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 # coding=utf-8
+# pylint: disable=too-many-lines
 # Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -405,6 +406,25 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         )
         self.assertNotIn(1, mgr._ready_stash, "历史轮次残留应被消费/清除，不得留在暂存里跨轮生效")
 
+    def test_stale_stash_does_not_satisfy_handshake_discriminating(self):
+        """R2-17 的判别式版本：用"不提供合法 READY"的队列暴露误用历史残留。
+
+        队列只有伪造/过期内容时：
+          - 正确实现：握手等不到 READY → 继续 recv → 队列耗尽 → StopIteration
+          - 误用残留：握手被 stale 立即满足 → 直接进入确认阶段 → 正常返回
+        这正是"seq 过滤"的可区分行为（先前用 recv 计数断言不敏感）。
+        """
+        self.sock = make_mock_socket(recv_seq=[b"READY:1:1", b"RECV_OK:1:1", b"RECV_OK:2:1"])
+        mock_zmq_ctx.reset_mock()
+        mock_zmq_ctx.socket.return_value = self.sock
+        mgr = ShareMemoryManager(instance_world_size=2, instance_id=0)
+        self.assertEqual(mgr.broadcast_handle(("h1",)), ("h1",))
+
+        # 第 2 轮：只剩一条 RECV_OK（没有本轮 READY）。注入 seq=1 的残留。
+        mgr._ready_stash = {1: 1}
+        with self.assertRaises(StopIteration):
+            mgr.broadcast_handle(("h2",))
+
     def test_valid_sid_rejects_forged_ids(self):
         """审计终验遗留项：sid 范围校验的直接护栏（变异敏感——恒 True 必倒）。"""
         mgr = ShareMemoryManager(instance_world_size=3, instance_id=0)
@@ -706,6 +726,65 @@ class TestModuleSignatureValidation(unittest.TestCase):
         payload = mgr.broadcast_handle.call_args.args[0]
         self.assertEqual(payload[0], "__sig__")
         self.assertIsInstance(payload[1], tuple)
+
+    def test_same_device_dtype_cast_keeps_tie(self):
+        """R2-1/R2-2 的单元护栏：同设备 dtype 转换后 tie 必须仍共享。
+
+        变异敏感：删掉 _restore_tie_groups 的调用或让 _collect_tie_groups 返回 {} 都会倒。
+        """
+        m = nn.Module()
+        a = nn.Parameter(torch.randn(4, 4))
+        c = nn.Parameter(a.data)  # tie
+        m.a, m.c = a, c
+        before = m.a.data_ptr() == m.c.data_ptr()
+        self.assertTrue(before, "构造后应共享")
+
+        # 走"设备命中 + dtype 不同"分支：Module.to 会拆 tie，_restore_tie_groups 要把它接回去
+        groups = msm._collect_tie_groups(m)
+        self.assertTrue(groups, "_collect_tie_groups 应发现 tie 组")
+        m = torch.nn.Module.to(m, torch.device("cpu"), torch.float16)
+        msm._restore_tie_groups(m, groups)
+        self.assertEqual(m.a.data_ptr(), m.c.data_ptr(), "转换后 tie 被拆散（_restore_tie_groups 失效）")
+        self.assertEqual(str(m.a.dtype), "torch.float16")
+
+    def test_slave_req_send_timeout_raises(self):
+        """_req_send 的异常路径：REQ 收不到 ACK 时转 TimeoutError（不裸抛 zmq.Again）。
+
+        变异敏感：把 except zmq.Again 改成 return（吞掉）后，本用例会通过 → 必须先确认会倒。
+        """
+        mgr = ShareMemoryManager.__new__(ShareMemoryManager)
+        mgr.instance_id = 1
+        req = MagicMock()
+        req.recv.side_effect = zmq.Again()
+        mgr.req_socket = req
+        with self.assertRaises(TimeoutError):
+            mgr._req_send("READY:1:1")
+
+    def test_close_nulls_socket_refs(self):
+        """close() 后各 socket 引用必须置 None（否则重复 close / term 会挂）。"""
+        mgr = ShareMemoryManager.__new__(ShareMemoryManager)
+        for name in ("rep_socket", "pub_socket", "sub_socket", "req_socket"):
+            setattr(mgr, name, MagicMock())
+        mgr.close()
+        for name in ("rep_socket", "pub_socket", "sub_socket", "req_socket"):
+            self.assertIsNone(getattr(mgr, name), f"{name} 关闭后未置 None")
+
+    def test_split_handle_forms(self):
+        """_split_handle 的两种负载形态：带名字的 (handle, name) 与裸 handle。"""
+        h, n = msm._split_handle((("h",), "p1"))
+        self.assertEqual(h, ("h",))
+        self.assertEqual(n, "p1")
+        h2, n2 = msm._split_handle(("h",))
+        self.assertEqual(h2, ("h",))
+        self.assertIsNone(n2, "裸 handle 不应被误判成 (handle, name)")
+
+    def test_safe_tuple_defensive(self):
+        """_safe_tuple 对 mock/None/非数值的防御（返回空 tuple，不抛）。"""
+        self.assertEqual(msm._safe_tuple(torch.Size([2, 3])), (2, 3))
+        self.assertEqual(msm._safe_tuple((1, 2)), (1, 2))
+        self.assertEqual(msm._safe_tuple(None), ())
+        self.assertEqual(msm._safe_tuple("abc"), ())
+        self.assertEqual(msm._safe_tuple(5), ())
 
     def test_empty_module_raises_parameters_invalid(self):
         """确定性修复：空模块/仅有 buffer 的模块不再抛裸 StopIteration。"""
