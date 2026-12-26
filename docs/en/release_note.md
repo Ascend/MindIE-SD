@@ -82,6 +82,7 @@ API changes include additions, modifications, deprecations, and removals. API ch
 | 5 | Operator & Compilation | Incorrect API usage in test_rainfusionattention.py causing test execution failures. |
 | 6 | Cache & Test Quality | Block_end validation in DiT Cache Agent inconsistent with left-closed right-open interval semantics, affecting cache usage. |
 | 7 | Cache & Test Quality | Single-metric accuracy comparison (only cosine similarity), incomplete accuracy evaluation dimensions. |
+| 8 | Shared Memory | Multiple defects fixed and robustness hardened in multi-instance shared memory (share_memory): dtype conversion was silently skipped when the module already resided on the target device; parameters sharing one underlying storage (tied weights) were split apart after migration; PUB/SUB broadcast silently dropped frames for slow joiners; deserialization had no frame-size cap; port conflicts surfaced as raw errors and leaked a socket; init arguments were not validated up front. |
 
 ## Known Issues
 
