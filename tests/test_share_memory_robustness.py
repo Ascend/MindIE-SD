@@ -193,15 +193,17 @@ class TestPortConflictDetection(unittest.TestCase):
     def test_bind_conflict_raises_parameters_invalid(self):
         real_ctx = zmq.Context()
         msm.ZMQ_CONTEXT = real_ctx
-        port, occupier = self._pick_port_pair(zmq.REP, real_ctx)
-        # R7-5：清理要覆盖"选端口之后的一切"（含选端口本身失败的情况），
+        occupier = None
+        # R8-4：清理必须**从上下文创建起**就覆盖（端口选择失败时也要销毁 ctx），
         # 且用 destroy(linger=0) 兜底——term() 会等待仍被引用的未关闭套接字而挂起。
         try:
+            port, occupier = self._pick_port_pair(zmq.REP, real_ctx)
             with self.assertRaises(msm.ParametersInvalid) as ctx:
                 ShareMemoryManager(instance_world_size=2, instance_id=0, base_port=port - 101)
             self.assertIn(str(port), str(ctx.exception))  # 错误信息含端口，可诊断
         finally:
-            occupier.close(linger=0)
+            if occupier is not None:
+                occupier.close(linger=0)
             real_ctx.destroy(linger=0)
 
     def test_pub_conflict_rolls_back_rep_socket(self):
@@ -312,6 +314,15 @@ class TestDeserializationCap(unittest.TestCase):
             first_maxmsg = min(i for i, op in enumerate(sub_ops) if "MAXMSGSIZE" in op)
             first_connect = min(i for i, op in enumerate(sub_ops) if "connect" in op)
             self.assertLess(first_maxmsg, first_connect, "MAXMSGSIZE 必须早于 connect（R1-3）")
+            # R8-5：必须核对**首次 connect 前最后一次** MAXMSGSIZE 的**值**是 1 MiB ——
+            # "连前设错、连后设对"的实现仍能让上面两条断言通过。
+            last_before_connect = [c for c in sub_sock.mock_calls[:first_connect] if "MAXMSGSIZE" in repr(c)]
+            self.assertTrue(last_before_connect, "connect 之前应有 MAXMSGSIZE 设置")
+            self.assertIn(
+                str(call.setsockopt(zmq.MAXMSGSIZE, EXPECTED_FRAME_CAP)),
+                repr(last_before_connect[-1]),
+                "connect 前最后一次 MAXMSGSIZE 的值必须是 1 MiB（R8-5）",
+            )
             # 上限不应设在 REQ 上
             self.assertFalse(any("MAXMSGSIZE" in str(c) for c in req_sock.mock_calls), "MAXMSGSIZE 不得设在 REQ socket")
         finally:
@@ -373,21 +384,40 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         _restore_torch_shim(self)
 
     def test_master_resends_until_all_confirmed(self):
-        self.sock = make_mock_socket(recv_seq=[b"READY:1:1", b"READY:1:2", b"RECV_OK:1:1", b"RECV_OK:1:2"])
+        """R8-3：REP 与 PUB 必须用**独立**的 mock —— 否则负载误发到 REP 也能通过。"""
+        rep_sock = make_mock_socket(recv_seq=[b"READY:1:1", b"READY:1:2", b"RECV_OK:1:1", b"RECV_OK:1:2"])
+        pub_sock = make_mock_socket()
         mock_zmq_ctx.reset_mock()
-        mock_zmq_ctx.socket.return_value = self.sock
+        mock_zmq_ctx.socket.side_effect = lambda sock_type, *a, **k: (
+            rep_sock if sock_type == zmq.REP else pub_sock if sock_type == zmq.PUB else make_mock_socket()
+        )
+        self.sock = rep_sock
         mgr = ShareMemoryManager(instance_world_size=3, instance_id=0)
 
-        ret = mgr.broadcast_handle((1, 2, 3))
+        try:
+            ret = mgr.broadcast_handle((1, 2, 3))
+        finally:
+            mock_zmq_ctx.socket.side_effect = None
 
         self.assertEqual(ret, (1, 2, 3))
-        # 即时确认下应恰发送一次（收满即止，无 trailing 重发）；慢加入者由重发循环兜底
+        # R8-3：负载走 PUB，ACK 走 REP，互不串道
+        pub_payloads = [c for c in pub_sock.send.call_args_list if c.args and isinstance(c.args[0], bytes)]
+        self.assertEqual(len(pub_payloads), 1, "负载应只经 PUB 发送一次")
+        self.assertFalse(
+            any(c.args and c.args[0] == b"ACK" for c in pub_sock.send.call_args_list), "ACK 不得出现在 PUB"
+        )
+        self.assertFalse(
+            any(c.args and isinstance(c.args[0], bytes) and len(c.args[0]) > 8 for c in rep_sock.send.call_args_list),
+            "负载不得发到 REP（R8-3）",
+        )
+        self.assertTrue([c for c in rep_sock.send.call_args_list if c.args == (b"ACK",)], "ACK 应走 REP")
+        # 以下沿用原断言（recv/send 数量）
         sends = [
-            c for c in self.sock.send.call_args_list if c.args and isinstance(c.args[0], bytes) and len(c.args[0]) > 8
+            c for c in rep_sock.send.call_args_list if c.args and isinstance(c.args[0], bytes) and len(c.args[0]) > 8
         ]
-        self.assertEqual(len(sends), 1)
-        # 每条 REQ 消息都回了 ACK（READY×2 + RECV_OK×2 = 4 次）
-        acks = [c for c in self.sock.send.call_args_list if c.args == (b"ACK",)]
+        self.assertEqual(len(sends), 0, "REP 上不应有负载发送")
+        # 每条 REQ 消息都回了 ACK（READY×2 + RECV_OK×2 = 4 次）；ACK 走 REP
+        acks = [c for c in rep_sock.send.call_args_list if c.args == (b"ACK",)]
         self.assertEqual(len(acks), 4)
 
     def test_master_stashes_next_round_ready_during_confirm(self):
@@ -846,13 +876,20 @@ class TestModuleSignatureValidation(unittest.TestCase):
         other = build(lambda a, b: b)  # 对端：c 绑 b
         other_sig = msm._module_signature(other)
 
-        mgr = MagicMock()
-        mgr.instance_id = 1
-        mgr.instance_world_size = 2
-        mgr.broadcast_handle.return_value = ("__sig__", other_sig, None)
+        # R8-1：签名比对已下沉到 broadcast_handle（从端在回 RECV_OK 之前比对）。
+        # 这里用真实 manager + mock socket，让从端真的走一遍流程。
+        sock = make_mock_socket(recv_seq=[b"ACK", safe_dumps((1, ("__sig__", other_sig, None))), b"ACK"])
+        mock_zmq_ctx.reset_mock()
+        mock_zmq_ctx.socket.return_value = sock
+        mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
         with self.assertRaises(msm.ParametersInvalid) as ctx:
             msm._verify_parallel_module(local, mgr)
         self.assertIn("the module structure or the effective target dtype differs", str(ctx.exception))
+        # 失败时不得回 RECV_OK（否则主端会以为校验通过）
+        self.assertFalse(
+            any(c.args and c.args[0] == b"RECV_OK:1:1" for c in sock.send.call_args_list),
+            "签名比对失败时不应发送 RECV_OK（R8-1）",
+        )
 
     def test_matching_signature_passes(self):
         """R6-9：匹配用例必须用**另一个独立模块**的摘要，不能自己比自己。

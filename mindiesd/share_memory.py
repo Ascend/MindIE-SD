@@ -179,11 +179,19 @@ class ShareMemoryManager:
         # 取舍说明：本轮条目消费后即清除——若随后超时失败，这些 READY 会被丢弃而非复用。
         # 这是有意的（宁可丢 READY 等 slave 重发，也不冒跨轮误放行的风险）。
         self._ready_stash = {sid: s for sid, s in stash.items() if s > seq}  # 更远的未来轮保留
+        # R8-2：整轮超时用**单调时钟截止**，而不是"每次 recv 各自的 RCVTIMEO"——
+        # 否则对方一直发重复/过期的 READY，每次 recv 都能及时返回，有效实例数永远不够，
+        # 主端会永久等待。
+        deadline = time.monotonic() + self._confirm_timeout_s
         while len(ready_ids) < needed:
+            if time.monotonic() > deadline:
+                raise TimeoutError("Master timeout waiting for child processes ready")
             try:
                 msg = self.rep_socket.recv()
             except zmq.Again as e:
-                raise TimeoutError("Master timeout waiting for child processes ready") from e
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Master timeout waiting for child processes ready") from e
+                continue  # 收到无效消息（重复/过期 READY）后继续等，但受整轮死线约束
             self.rep_socket.send(b"ACK")
             kind, mseq, sid = _parse_req_msg(msg)
             sid_idx = self._sid_index(sid)
@@ -194,7 +202,7 @@ class ShareMemoryManager:
             elif kind == "READY" and mseq > seq:
                 self._stash_ready(sid_idx, mseq)  # 快进 slave 的未来轮 READY：绑定轮次暂存
 
-    def broadcast_handle(self, handle: int) -> int:
+    def broadcast_handle(self, handle=None, expect_signature=None):
         if self.is_master:
             needed = self.instance_world_size - 1
             self._bcast_seq += 1
@@ -266,17 +274,28 @@ class ShareMemoryManager:
                     break
             except zmq.Again as e:
                 raise TimeoutError(f"Device {self.device_id} timeout waiting for share handle") from e
+
+            # R8-1：签名轮必须**先比对、再回执**。
+            # 以前是从端先回 RECV_OK（主端就此结束确认循环、开始动参数），
+            # 之后才在 _verify_parallel_module 里比对签名 —— 已经晚了。
+            if expect_signature is not None and isinstance(recv_handle, tuple) and recv_handle[:1] == ("__sig__",):
+                got_sig = recv_handle[1] if len(recv_handle) > 1 else None
+                if got_sig != expect_signature:
+                    # 比对失败：用**本轮实际 seq** 回报 SIG_BAD（不是 _bcast_seq —— 从端从不递增它）
+                    try:
+                        self._req_send(f"SIG_BAD:{expected_seq}:{self.instance_id}")
+                    except Exception:
+                        logger.warning("failed to notify master about the signature mismatch", exc_info=True)
+                    raise ParametersInvalid(
+                        "share_memory: the module structure or the effective target dtype differs between "
+                        "instances (parameter names / shapes / effective dtypes / strides / tied-weight "
+                        "grouping and the `dtype` argument must all match across processes)"
+                    )
+
             # 回执确认（带 seq 与实例 id），让 master 的重发循环收口
             self._req_send(f"RECV_OK:{expected_seq}:{self.instance_id}")
             logger.debug("Device %s received handle: %s", self.device_id, recv_handle)
             return recv_handle
-
-    def notify_signature_mismatch(self):
-        """R7-1：从端在签名比对失败时通知主端（主端据此在任何参数被改动前中止）。"""
-        try:
-            self._req_send(f"SIG_BAD:{self._bcast_seq}:{self.instance_id}")
-        except Exception:  # 通知失败不掩盖原始问题
-            logger.warning("failed to notify master about the signature mismatch", exc_info=True)
 
     def _req_send(self, msg: str):
         """REQ 通道发送并等待 ACK；超时转 TimeoutError（master 超时/退出后不永久阻塞）。"""
@@ -379,23 +398,13 @@ def _verify_parallel_module(module: torch.nn.Module, sm_manager, target_dtype: O
         return  # 单实例/无法判定时不做校验（mock 管理器等）
     sig = _module_signature(module, target_dtype)
     if sm_manager.instance_id == 0:
-        # 主端广播签名；若从端回报"不匹配"，broadcast_handle 会抛 ParametersInvalid
-        # （说明此刻尚未改动任何参数，R7-1）
+        # 主端广播签名；从端会在**回执之前**比对（见 broadcast_handle 的 expect_signature），
+        # 不一致就回 SIG_BAD → 主端在自己的确认循环里立刻抛（在动任何参数之前，R7-1/R8-1）
         sm_manager.broadcast_handle(("__sig__", sig, None))
         return
-    payload = sm_manager.broadcast_handle(None)
-    if not (isinstance(payload, tuple) and len(payload) == 3 and payload[0] == "__sig__"):
-        return  # 非签名负载（旧格式/测试桩）：跳过校验，保持兼容
-    got_sig = payload[1]
-    if got_sig != sig:
-        # R7-1：告诉主端"校验失败"，让它在**动参数之前**就停（否则主端会改完首个参数
-        # 再等下一轮 READY 直到超时，留下半迁移状态）。用 REQ 通道发 SIG_BAD。
-        sm_manager.notify_signature_mismatch()
-        raise ParametersInvalid(
-            "share_memory: the module structure or the effective target dtype differs between "
-            "instances (parameter names / shapes / effective dtypes / strides / tied-weight "
-            "grouping and the `dtype` argument must all match across processes)"
-        )
+    # 从端：把期望签名交给 broadcast_handle —— 它在收到帧后、发 RECV_OK 之前就会比对。
+    # 比对失败时它发 SIG_BAD 并抛 ParametersInvalid（不再有"先回执后比对"的窗口）。
+    sm_manager.broadcast_handle(None, expect_signature=sig)
 
 
 def _view_key(tensor) -> tuple:
@@ -470,12 +479,13 @@ def _first_param_device(module: torch.nn.Module) -> torch.device:
     原先直接 `next(module.parameters())`：空模块/只有 buffer 的模块会抛裸 StopIteration
     （调用方无法按约定捕获 ParametersInvalid）。
     """
-    params = list(module.parameters())
-    if params:
-        return params[0].device
-    buffers = list(module.buffers())
-    if buffers:
-        return buffers[0].device
+    # R8-6：只取首个，**不要 list(...) 全量枚举**（大模块每次多分配一个临时列表）
+    first = next(module.parameters(), None)
+    if first is not None:
+        return first.device
+    first = next(module.buffers(), None)
+    if first is not None:
+        return first.device
     raise ParametersInvalid("share_memory: module has no parameters or buffers — nothing to migrate")
 
 
