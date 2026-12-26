@@ -29,7 +29,7 @@ from unittest.mock import MagicMock, call
 import mindiesd.share_memory as msm
 from mindiesd.share_memory import ShareMemoryManager, share_memory, _check_device_and_dtype
 
-from mindiesd.utils.safe_pickle import safe_dumps
+from mindiesd.utils.safe_pickle import safe_dumps, safe_loads
 
 mock_zmq_ctx = MagicMock(spec=zmq.Context)
 
@@ -388,13 +388,14 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         rep_sock = make_mock_socket(recv_seq=[b"READY:1:1", b"READY:1:2", b"RECV_OK:1:1", b"RECV_OK:1:2"])
         pub_sock = make_mock_socket()
         mock_zmq_ctx.reset_mock()
-        mock_zmq_ctx.socket.side_effect = lambda sock_type, *a, **k: (
-            rep_sock if sock_type == zmq.REP else pub_sock if sock_type == zmq.PUB else make_mock_socket()
-        )
-        self.sock = rep_sock
-        mgr = ShareMemoryManager(instance_world_size=3, instance_id=0)
-
+        # R9-6：side_effect 必须**和 try 同起点** —— 否则 ShareMemoryManager(...) 构造失败时
+        # 工厂残留，后续用例的 return_value 会被它覆盖（污染）。
         try:
+            mock_zmq_ctx.socket.side_effect = lambda sock_type, *a, **k: (
+                rep_sock if sock_type == zmq.REP else pub_sock if sock_type == zmq.PUB else make_mock_socket()
+            )
+            self.sock = rep_sock
+            mgr = ShareMemoryManager(instance_world_size=3, instance_id=0)
             ret = mgr.broadcast_handle((1, 2, 3))
         finally:
             mock_zmq_ctx.socket.side_effect = None
@@ -636,6 +637,11 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
             c for c in self.sock.send.call_args_list if c.args and isinstance(c.args[0], bytes) and len(c.args[0]) > 8
         ]
         self.assertEqual(len(sends), 1, "world_size=1 应恰好发送一次")
+        # R9-5：还要核对帧里的**序号**（首轮应为 seq=1）与 handle——
+        # 若把首轮误编码成第二轮序号，预置回执仍能让旧断言通过，但真实从端会拒绝该帧。
+        seq, handle = safe_loads(sends[0].args[0])
+        self.assertEqual(seq, 1, "首轮广播的帧序号应为 1（R9-5）")
+        self.assertEqual(handle, (9,), "帧内 handle 应与传入一致")
 
     def test_master_timeout_when_no_confirmation(self):
         sock = MagicMock()
@@ -910,11 +916,18 @@ class TestModuleSignatureValidation(unittest.TestCase):
         peer_sig = msm._module_signature(peer)
         self.assertIsInstance(peer_sig, str)
 
-        mgr = MagicMock()
-        mgr.instance_id = 1
-        mgr.instance_world_size = 2
-        mgr.broadcast_handle.return_value = ("__sig__", peer_sig, None)
+        # R9-4：必须走**真实的** broadcast_handle（比对逻辑在其中），不能 mock 掉。
+        # 用真实 manager + mock socket：收到同构对端的签名帧 → 应正常回 RECV_OK 并通过。
+        sock = make_mock_socket(recv_seq=[b"ACK", safe_dumps((1, ("__sig__", peer_sig, None))), b"ACK"])
+        mock_zmq_ctx.reset_mock()
+        mock_zmq_ctx.socket.return_value = sock
+        mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
         msm._verify_parallel_module(local, mgr)  # 不抛 = 通过（结构一致）
+        # 匹配时应正常发送本轮 RECV_OK（证明真实比对路径走通）
+        self.assertTrue(
+            any(c.args and c.args[0] == b"RECV_OK:1:1" for c in sock.send.call_args_list),
+            "签名匹配时应发送 RECV_OK（R9-4）",
+        )
 
     def test_master_broadcasts_signature(self):
         m = nn.Module()
@@ -1359,6 +1372,26 @@ class TestTiedStorageDedup(unittest.TestCase):
 
         # 3 次广播（签名轮 + 2 个唯一 storage）
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
+
+    def test_master_contiguous_for_transposed_view(self):
+        """R9-1/R9-2 护栏：主端共享非连续视图（转置）前必须连续化——
+        否则从端按连续布局解释同一存储会数值错位。
+        """
+        share_calls = []
+        torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        mgr.instance_world_size = 2
+        msm.manager = mgr
+
+        m = nn.Module()
+        base = torch.randn(4, 4)
+        m.w = nn.Parameter(base.t())  # 转置：非连续（stride (1,4)）
+
+        share_memory(m, device="npu:0")
+
+        self.assertTrue(m.w.is_contiguous(), "主端共享后应连续（R9-1/R9-2）")
+        self.assertEqual(len(share_calls), 1)
 
     def test_duplicate_buffer_registered_twice_shares_once(self):
         """R6-1/R6-3 护栏：同一 buffer 以两个名字注册时，只能共享/广播一次。

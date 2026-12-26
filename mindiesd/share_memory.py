@@ -278,9 +278,12 @@ class ShareMemoryManager:
             # R8-1：签名轮必须**先比对、再回执**。
             # 以前是从端先回 RECV_OK（主端就此结束确认循环、开始动参数），
             # 之后才在 _verify_parallel_module 里比对签名 —— 已经晚了。
-            if expect_signature is not None and isinstance(recv_handle, tuple) and recv_handle[:1] == ("__sig__",):
-                got_sig = recv_handle[1] if len(recv_handle) > 1 else None
-                if got_sig != expect_signature:
+            # R9-3：指定了期望签名时，**必须**收到签名负载 —— 收到普通句柄/别的标记
+            # 也说明这笔"签名轮"没对上，不能当成功回执（此前结构不符就跳过校验 → 发 RECV_OK）。
+            if expect_signature is not None:
+                is_sig_frame = isinstance(recv_handle, tuple) and recv_handle[:1] == ("__sig__",)
+                got_sig = recv_handle[1] if (is_sig_frame and len(recv_handle) > 1) else None
+                if (not is_sig_frame) or got_sig != expect_signature:
                     # 比对失败：用**本轮实际 seq** 回报 SIG_BAD（不是 _bcast_seq —— 从端从不递增它）
                     try:
                         self._req_send(f"SIG_BAD:{expected_seq}:{self.instance_id}")
@@ -644,13 +647,22 @@ def share_memory(
             continue
 
         if sm_manager.instance_id == 0:
-            param.data = param.to(device=target_device, dtype=cast_dtype)
+            # R9-1/R9-2：主端若保留非连续布局（如转置视图），从端按连续布局
+            # set_+view 会解释出**错位的数值**。共享前先显式连续化，让两端布局一致。
+            migrated = param.to(device=target_device, dtype=cast_dtype)
+            if not migrated.is_contiguous():
+                migrated = migrated.contiguous()
+            param.data = migrated
             local_storage = param.untyped_storage()._share_npu_()
             # R1-1：广播 (handle, param_name)，让从端校验两端 tie 分组同构
             sm_manager.broadcast_handle((local_storage, param_name))
         else:
             # slave 侧显式使用 cast_dtype，与 master 写入共享 storage 的实际 dtype 一致
+            # R9-1/R9-2 对称性：主端已把非连续视图连续化，从端也必须用**连续**布局重建
+            # （empty_like 会继承 param 的非连续 stride，若不显式连续化则两端布局不一致）
             new_tensor = torch.empty_like(param, dtype=cast_dtype, device=target_device)
+            if not new_tensor.is_contiguous():
+                new_tensor = torch.empty(tuple(param.shape), dtype=cast_dtype, device=target_device)
             recv_storage, got_name = _split_handle(sm_manager.broadcast_handle(None))
             if got_name is not None and got_name != param_name:
                 raise ParametersInvalid(
