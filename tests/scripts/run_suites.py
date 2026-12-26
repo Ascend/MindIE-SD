@@ -80,12 +80,38 @@ def main(argv=None):
     if args.test_files and not selected:
         parser.error("No tests found in the selected paths")
     full_cpu_selection = not selected or expected_cpu.issubset(set(selected))
+    result, report = run_selected(parser, modes, selected)
+    if result or not args.cpu_only or os.environ.get("BASE_BRANCH") != "dev" or not os.environ.get("PR_NUMBER"):
+        return result
+
+    if __package__:
+        from . import check_diff_coverage
+    else:
+        import check_diff_coverage
+
+    mode = check_diff_coverage.requested_mode(os.environ.get("PR_COVERAGE_MODE"))
+    if mode == "off":
+        return 0
+    status = check_diff_coverage.check(report, mode, full_cpu_selection)
+    if mode == "enforce" and status == "failed" and not full_cpu_selection:
+        # A successful subset may miss tests that cover the change. Recheck the entire CPU suite once.
+        print("Low PR coverage, running full CPU UT", flush=True)
+        result, report = run_selected(parser, modes, sorted(expected_cpu))
+        if result:
+            # The outer planner reserves exit 5 for an empty first selection.
+            return 1 if result == 5 else result
+        status = check_diff_coverage.check(report, mode, True)
+    return int(mode == "enforce" and status not in ("passed", "skipped"))
+
+
+def run_selected(parser, modes, selected):
     output_base = Path(
         os.environ.get("MINDIE_TEST_RESULTS", str(Path(tempfile.gettempdir()) / "mindiesd-test-results"))
     )
     output_base.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="run-", dir=output_base))
     print(f"Test artifacts: {output}", flush=True)
+    report = output / "coverage.json"
     coverage_files = []
     result = 0
     for mode in modes:
@@ -134,22 +160,9 @@ def main(argv=None):
             [sys.executable, "-m", "coverage", "combine", "--keep", *map(str, coverage_files)], cwd=ROOT, env=env
         )
         result = result or rc
-        report = output / "coverage.json"
         rc = subprocess.call([sys.executable, "-m", "coverage", "json", "-o", str(report)], cwd=ROOT, env=env)
         result = result or rc
-        if full_cpu_selection and "CPU" in modes and result == 0:
-            rc = subprocess.call(
-                [
-                    sys.executable,
-                    str(TESTS / "scripts/check_file_coverage.py"),
-                    str(report),
-                    "--output",
-                    str(output / "file-coverage.json"),
-                ],
-                cwd=ROOT,
-            )
-            result = result or rc
-    return result
+    return result, report
 
 
 if __name__ == "__main__":

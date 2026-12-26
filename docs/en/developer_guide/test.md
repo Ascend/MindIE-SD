@@ -87,14 +87,16 @@ Running NPU cases in a container requires the container to initialize the Ascend
 Artifacts go to the directory named by `MINDIE_TEST_RESULTS`, or to `mindiesd-test-results/` under the system temp directory when it is unset. Each run creates a `run-*` subdirectory containing:
 
 - `cpu.xml` / `npu.xml`: JUnit reports
-- `combined.coverage`, `coverage.json`: merged coverage data
-- `file-coverage.json`: per-file coverage results
+- `combined.coverage` and `coverage.json` contain the merged coverage data. See `files` in `coverage.json` for per-file statistics.
+- `diff-coverage.json` records coverage, missed lines, and missed branch exits for each run of the PR coverage check.
 
-On a full CPU run (no explicit test selection), `tests/scripts/check_file_coverage.py` verifies that every Python source file under `mindiesd/` (excluding generated `mindiesd/ops/`) reaches at least 80% combined statement and branch coverage and returns a non-zero exit code otherwise.
+Only PRs targeting `dev` run the patch coverage check after CPU tests pass. The check compares the pre-merge commit with its first parent. It counts added or modified executable Python statements and their outgoing branches across the entire patch under `mindiesd/`, excluding generated files in `mindiesd/ops/vendors/`. Coverage of at least 80% passes. The check skips patches with no executable changes. All runs retain coverage statistics without a per-file minimum.
+
+`PR_COVERAGE_MODE` defaults to `enforce`. If the selected tests pass but patch coverage falls short, the full CPU suite runs once and its result determines the outcome. Insufficient coverage on the full run or an invalid patch report fails the job. Use `shadow` to record results only or `off` to disable the check. Neither mode retries tests for low coverage. Test failures fail the job in every mode.
 
 ### CI-Only Entry Point
 
-One shell wrapper remains, `tests/run_UT_test.sh`, and it serves the CI CPU pipeline only: it picks a Python interpreter and calls `run_suites.py` with `--cpu_only tests/UT`. The pipeline deletes that script's final line and then judges the result with `grep OK`, so do not use it for local runs — call `run_suites.py` directly.
+CI uses `tests/run_UT_test.sh` for the full CPU suite. It selects a Python interpreter, calls `run_suites.py` with `--cpu_only tests/UT`, and propagates its exit code. For local tests, call `run_suites.py` directly.
 
 ```bash
 bash tests/run_UT_test.sh   # CI only; same as run_suites.py --cpu_only tests/UT

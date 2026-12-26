@@ -85,7 +85,7 @@ python tests/scripts/run_suites.py --npu_only tests/ops/eagle_quant_batch_matmul
 python tests/scripts/run_suites.py --cpu_only tests/UT/tools/test_qbmm_state.py
 ```
 
-全量 CPU 选择通过后执行逐文件语句与分支综合覆盖率门禁，默认阈值 80%；局部选测不执行这项全仓门禁。--incremental 根据相对 --base-branch（默认 dev）的变更选择测试，可加 --dry-run 只查看选择。统一入口支持完整目录或文件选择，生成 CPU/NPU 独立 JUnit XML 和合并覆盖率报告。
+统一入口支持按目录或文件选择测试，生成 CPU/NPU 独立 JUnit XML 和合并覆盖率报告。`--incremental` 根据相对 `--base-branch`（默认 `dev`）的变更选择测试，可加 `--dry-run` 只查看选择。逐文件统计保存在 `coverage.json` 中。目标分支为 `dev` 的 PR 在 CPU UT 成功后按整个 PR 检查增量覆盖率，默认阈值为 80%。
 
 性能入口只接受一张卡；未指定时运行一次设备选择器并保存报告。默认按 qbmm/NZ、qbmm/ND、torch_npu/NZ、torch_npu/ND 顺序各采集 20 轮，共 80 轮。--path 单选 qbmm 或 torch_npu，--weight-format 单选 ND 或 NZ；省略则运行对应全部选项。--runs 控制各组独立进程数，--iterations 控制原生组合每轮 Event 样本数，--warm-up 只控制融合路径。输入造数、传输与 NZ 权重转换均在计时之外，正式调用复用同一输入，属于热缓存测量。
 

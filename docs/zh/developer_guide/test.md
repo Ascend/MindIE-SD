@@ -87,14 +87,16 @@ NPU 用例用 `MINDIE_TEST_DEVICE_ID` 指定设备：
 产物目录由环境变量 `MINDIE_TEST_RESULTS` 指定，未设置时位于系统临时目录下的 `mindiesd-test-results/`，每次运行生成一个 `run-*` 子目录，包含：
 
 - `cpu.xml` / `npu.xml`：JUnit 报告
-- `combined.coverage`、`coverage.json`：合并后的覆盖率数据
-- `file-coverage.json`：逐文件覆盖率结果
+- `combined.coverage`、`coverage.json`：合并后的覆盖率数据。可在 `coverage.json` 的 `files` 中查看逐文件统计
+- `diff-coverage.json`：执行 PR 增量检查时生成，记录当轮的覆盖率、未覆盖行和分支出口
 
-当以全量 CPU 方式运行（未做显式用例筛选）时，`tests/scripts/check_file_coverage.py` 会校验 `mindiesd/` 下每个 Python 源文件（不含生成的 `mindiesd/ops/`）的语句与分支综合覆盖率不低于 80%，不达标则本次运行返回非零退出码。
+仅目标分支为 `dev` 的 PR 在 CPU UT 成功后检查增量覆盖率。以预合并提交的第一父提交为基准，汇总整个 PR 在 `mindiesd/` 下新增或修改的 Python 可执行语句及其分支出口，排除构建生成的 `mindiesd/ops/vendors/`。命中比例达到 80% 即通过，无可执行增量时跳过。所有运行均保留覆盖率统计，不设逐文件最低比例。
+
+`PR_COVERAGE_MODE` 默认为 `enforce`。精准选测成功但增量不足时，只追加一次全量 CPU UT，以复核结果为准。全量仍不足或增量报告无效时任务失败。设为 `shadow` 时仅记录结果，设为 `off` 时关闭增量检查。两种模式均不因覆盖率不足复跑。任何模式下，测试失败都会使任务失败。
 
 ### CI 专用入口
 
-仓库里只剩一个 shell 包装 `tests/run_UT_test.sh`，它只服务于 CI 的 CPU 流水线：选好 Python 解释器后以 `--cpu_only tests/UT` 调用 `run_suites.py`。流水线会删掉该脚本的最后一行再用 `grep OK` 判定结果，因此不要用它跑本地测试，日常请直接调用 `run_suites.py`。
+`tests/run_UT_test.sh` 是 CI 的全量 CPU UT 入口。它选择 Python 解释器，以 `--cpu_only tests/UT` 调用 `run_suites.py` 并传递退出码。本地测试请直接调用 `run_suites.py`。
 
 ```bash
 bash tests/run_UT_test.sh   # 仅 CI 使用，等价于 run_suites.py --cpu_only tests/UT

@@ -19,6 +19,7 @@ def suites(tmp_path, monkeypatch):
     (root / 'ops/test_kernel.py').touch()
     monkeypatch.setattr(run_suites, 'TESTS', root)
     monkeypatch.setenv('MINDIE_TEST_RESULTS', str(tmp_path / 'results'))
+    monkeypatch.delenv('PR_NUMBER', raising=False)
     calls = []
 
     def execute(command, **kwargs):
@@ -70,7 +71,7 @@ def test_cpu_entry_rejects_operator_selection(suites):
     assert error.value.code == 2
 
 
-def test_misplaced_test_cannot_silently_disable_coverage(suites, capsys):
+def test_misplaced_test_is_rejected_before_selection(suites, capsys):
     root, calls = suites
     (root / 'examples').mkdir()
     (root / 'examples/test_merge.py').touch()
@@ -81,22 +82,25 @@ def test_misplaced_test_cannot_silently_disable_coverage(suites, capsys):
     assert not calls
 
 
-def test_partial_cpu_selection_skips_full_coverage(suites):
+def test_partial_cpu_selection_only_runs_requested_files(suites):
     root, calls = suites
     (root / 'UT/test_other.py').touch()
     assert run_suites.main(['--cpu_only', str(root / 'UT/test_frontend.py')]) == 0
-    assert any('pytest' in command for command, _ in calls)
-    assert not any(str(root / 'scripts/check_file_coverage.py') in command for command, _ in calls)
+    command = next(command for command, _ in calls if 'pytest' in command)
+    assert str(root / 'UT/test_frontend.py') in command
+    assert str(root / 'UT/test_other.py') not in command
 
 
 @pytest.mark.parametrize('mode', ['--all', '--cpu_only'])
-def test_explicit_full_directory_enforces_file_coverage(suites, monkeypatch, mode):
+@pytest.mark.parametrize('report_exit', [0, 17])
+def test_full_run_finishes_with_coverage_report(suites, monkeypatch, mode, report_exit):
     root, calls = suites
 
-    def coverage_failure(command, **kwargs):
+    def execute(command, **kwargs):
         calls.append((command, kwargs))
-        return 17 if any(str(arg).endswith('check_file_coverage.py') for arg in command) else 0
+        return report_exit if command[2:4] == ['coverage', 'json'] else 0
 
-    monkeypatch.setattr(run_suites.subprocess, 'call', coverage_failure)
+    monkeypatch.setattr(run_suites.subprocess, 'call', execute)
     selection = root / 'UT' if mode == '--cpu_only' else root
-    assert run_suites.main([mode, str(selection)]) == 17
+    assert run_suites.main([mode, str(selection)]) == report_exit
+    assert calls[-1][0][2:4] == ['coverage', 'json']

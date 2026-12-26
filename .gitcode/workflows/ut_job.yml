@@ -6,6 +6,10 @@ on:
       CP_DOCKER_IMG:
         required: true
         type: string
+      coverage_mode:
+        required: false
+        type: string
+        default: 'enforce'
       pr_id:
         required: true
         type: string
@@ -35,6 +39,8 @@ jobs:
       run:
         shell: bash
     runs-on: [ self-hosted, default, arm, cpu=32 ]
+    env:
+      PR_COVERAGE_MODE: ${{ inputs.coverage_mode }}
     container:
       image: ${{ inputs.CP_DOCKER_IMG }}
     steps:
@@ -83,7 +89,7 @@ jobs:
               wget -q "${WHL_URL}"
               pip3 install "${WHL_NAME}"
               pip3 install -r ${WORKSPACE}/requirements.txt
-              pip3 install coverage
+              python3 -m pip install -r "${WORKSPACE}/requirements-test.txt" || exit 1
 
               source /usr/local/Ascend/nnal/atb/set_env.sh
               export PYTORCH_NPU_INSTALL_PATH=${python_3rdparty_path}/torch_npu
