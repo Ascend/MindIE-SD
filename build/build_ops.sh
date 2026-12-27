@@ -37,7 +37,7 @@ if [ ! -f ${msopgen} ]; then
     exit 1
 fi
 
-ascendc_ops=${ASCEND_OP_NAME:-'laser_attention;la_preprocess;ada_block_sparse_attention;sparse_block_estimate;ada_relu2_block_estimate;norm_rope_concat;eagle_split_norm_rope_concat;eagle_split_norm_rope_concat_v2;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_quant_block_sparse_attention;eagle_block_sparse_attention;mul_add;eagle_indexed_gate_norm_modulate;eagle_rms_norm_indexed_scale_shift;eagle_ffn;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;eagle_quant_batch_matmul_swiglu;indexed_ada_layer_norm;mindie_sol_attn;local_moe_ffn_bf16;local_moe_ffn_mixed_w4a4_w8a8;mindie_moe_gating_top_k'}
+ascendc_ops=${ASCEND_OP_NAME:-'laser_attention;la_preprocess;ada_block_sparse_attention;sparse_block_estimate;ada_relu2_block_estimate;norm_rope_concat;eagle_split_norm_rope_concat;eagle_split_norm_rope_concat_v2;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_quant_block_sparse_attention;eagle_block_sparse_attention;mul_add;eagle_indexed_gate_norm_modulate;eagle_rms_norm_indexed_scale_shift;eagle_ffn;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;eagle_quant_batch_matmul_swiglu;indexed_ada_layer_norm;mindie_sol_attn;local_moe_ffn_bf16;local_moe_ffn_bf16_d512;local_moe_ffn_mixed_w4a4_w8a8;local_moe_ffn_mixed_w4a4_w8a8_d512;local_moe_ffn_w8a8_d512;local_moe_ffn_w4a4_d512;mindie_moe_gating_top_k'}
 
 function remove_ops_from_semicolon_list() {
     local op_list="$1"
@@ -73,42 +73,44 @@ function remove_ops_from_semicolon_list() {
 default_compute_unit='ascend910;ascend910b;ascend910_93;ascend950'
 # Ops whose OpDef registers ascend950 as its only AICore().AddConfig() soc.
 # Exclude their sources entirely on CANN < 9.0, which does not support this backend.
-ascend950_only_ops='eagle_split_norm_rope_concat_v2;eagle_rms_norm_indexed_scale_shift;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_ffn;ada_relu2_block_estimate;eagle_quant_block_sparse_attention;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;local_moe_ffn_bf16;local_moe_ffn_mixed_w4a4_w8a8;mindie_moe_gating_top_k'
+ascend950_only_ops='eagle_split_norm_rope_concat_v2;eagle_rms_norm_indexed_scale_shift;quant_flash_attn;quant_flash_attn_metadata;fused_infer_attention_score;eagle_ffn;ada_relu2_block_estimate;eagle_quant_block_sparse_attention;eagle_hadamard_quant;quant_four_over_six_a5;sigmoid_mul_dynamic_mx_quant;local_moe_ffn_bf16;local_moe_ffn_bf16_d512;local_moe_ffn_mixed_w4a4_w8a8;local_moe_ffn_mixed_w4a4_w8a8_d512;local_moe_ffn_w8a8_d512;local_moe_ffn_w4a4_d512;mindie_moe_gating_top_k'
 # Ops whose sources use CANN 9+ only APIs even when built for ascend910b/ascend910_93:
 # eagle_block_sparse_attention pulls in the MXFP4 type fp4x2_e2m1_t (arch35 only, not
 # declared by any 8.5.0 header). AddConfig cannot express this, so such ops must leave
 # the op list entirely on older toolkits.
 cann_9_required_ops='eagle_block_sparse_attention;eagle_quant_batch_matmul_swiglu;mindie_sol_attn'
-# eagle_quant_block_sparse_attention adds 4bit (MXFP4) input support and therefore
-# uses AscendC APIs introduced in CANN 9.1.x, e.g. asc_copy_l12l0b_mx. Those APIs
-# are absent from CANN 9.0.x headers, so the op cannot be built on 9.0.x and is
-# removed from the op list instead of aborting the whole build.
-cann_91_required_ops='eagle_quant_block_sparse_attention;local_moe_ffn_bf16;local_moe_ffn_mixed_w4a4_w8a8;mindie_moe_gating_top_k'
+# Ops that rely on Ascend 950 / CANN 9.1.x+ AscendC APIs and headers (such as
+# eagle_quant_block_sparse_attention's 4bit MXFP4 support and Ascend 950 MH-MoE ops).
+# Those APIs are absent from CANN 9.0.x headers, so these ops are excluded on 9.0.x
+# instead of aborting the whole build.
+cann_91_required_ops='eagle_quant_block_sparse_attention;local_moe_ffn_bf16;local_moe_ffn_bf16_d512;local_moe_ffn_mixed_w4a4_w8a8;local_moe_ffn_mixed_w4a4_w8a8_d512;local_moe_ffn_w8a8_d512;local_moe_ffn_w4a4_d512;mindie_moe_gating_top_k'
+ascend_exclude_ops=''
 cann_version_file="${local_toolkit}/compiler/version.info"
 if [ -f "${cann_version_file}" ] && grep -Eq '^Version=([0-8])(\.|$)' "${cann_version_file}"; then
     echo "Detected CANN < 9.0 from ${cann_version_file}, disable ascend950 backend."
     default_compute_unit='ascend910;ascend910b;ascend910_93'
-    ascendc_ops=$(remove_ops_from_semicolon_list "${ascendc_ops}" "${ascend950_only_ops};${cann_9_required_ops}")
+    ascend_exclude_ops="${ascend950_only_ops};${cann_9_required_ops}"
+    ascendc_ops=$(remove_ops_from_semicolon_list "${ascendc_ops}" "${ascend_exclude_ops}")
     echo "Skip ascend950-only ops: ${ascend950_only_ops}"
     echo "Skip CANN 9.0+ required ops: ${cann_9_required_ops}"
     echo "Build AscendC ops after filtering: ${ascendc_ops}"
 else
     # CANN >= 9.0 (or version.info unavailable): the minor version of CANN 9.x
-    # decides whether the 4bit op can be built. 9.1.x+ provides the required APIs.
+    # decides whether CANN 9.1.x+-only Ascend 950 ops can be built.
     cann_version_value=$(grep -m1 '^Version=' "${cann_version_file}" 2>/dev/null | cut -d'=' -f2 | tr -d '[:space:]' || true)
     IFS='.' read -r cann_major cann_minor _ <<< "${cann_version_value}"
     cann_major=${cann_major//[^0-9]/}
     cann_minor=${cann_minor//[^0-9]/}
     if [ "${cann_major}" = '9' ] && [ "${cann_minor}" = '0' ]; then
         echo "Detected CANN 9.0.x (Version=${cann_version_value}) from ${cann_version_file}."
-        ascendc_ops=$(remove_ops_from_semicolon_list "${ascendc_ops}" "${cann_91_required_ops}")
-        echo "WARNING: Removed ${cann_91_required_ops} from the operator build list."
-        echo "    Reason: to support 4bit input, this operator uses APIs that are not available"
-        echo "            in this CANN version (e.g. asc_copy_l12l0b_mx, introduced in CANN 9.1.x),"
-        echo "            so it cannot be built on CANN 9.0.x."
-        echo "    If the 4bit feature of ${cann_91_required_ops} is not needed, roll back to the"
-        echo "    previous version and install the operator that supports 8bit input."
-        echo "    To use the 4bit feature, upgrade to CANN 9.1.x or later and rebuild."
+        ascend_exclude_ops="${cann_91_required_ops}"
+        ascendc_ops=$(remove_ops_from_semicolon_list "${ascendc_ops}" "${ascend_exclude_ops}")
+        echo "WARNING: Removed CANN 9.1+-only operators (${cann_91_required_ops}) from the operator build list."
+        echo "    Reason: these operators rely on Ascend 950 / CANN 9.1.x+ APIs and headers that are"
+        echo "            not available in CANN 9.0.x, so they cannot be built on this CANN version."
+        echo "    Upgrade to CANN 9.1.x or later and rebuild to include them."
+        echo "    Note: for eagle_quant_block_sparse_attention, if 4bit input support is not needed,"
+        echo "          you can roll back to the previous version that provides 8bit-only support."
         echo "Build AscendC ops after filtering: ${ascendc_ops}"
     fi
 fi
@@ -140,8 +142,9 @@ function build_ops(){
     rm -rf vendors
     echo "SKIP_ALL_OPS_PLUGIN_BUILD=${SKIP_ALL_OPS_PLUGIN_BUILD:-0}"
     echo "Build AscendC ops: ${ascendc_ops}"
+    echo "Exclude AscendC ops: ${ascend_exclude_ops}"
     echo "Build Ascend compute units: ${ascend_compute_unit}"
-    source ${current_script_dir}/build_ascendc_ops.sh -n "${ascendc_ops}" -c "${ascend_compute_unit}"
+    source ${current_script_dir}/build_ascendc_ops.sh -n "${ascendc_ops}" -c "${ascend_compute_unit}" -e "${ascend_exclude_ops}"
     source ${current_script_dir}/build_tik_ops.sh
     sync_aicpu_ops_to_transformer_vendor
     rm -rf ${current_script_dir}/vendors/aie_ascendc/bin

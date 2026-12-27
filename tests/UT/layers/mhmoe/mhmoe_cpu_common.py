@@ -21,6 +21,8 @@ import torch
 from mindiesd.layers._custom_ops import (
     local_moe_ffn_bf16_fake,
     local_moe_ffn_mixed_w4a4_w8a8_fake,
+    local_moe_ffn_w4a4_fake,
+    local_moe_ffn_w8a8_fake,
     moe_gating_top_k_fake,
 )
 from tests.UT.layers.mhmoe.mhmoe_ref_common import (
@@ -33,6 +35,7 @@ from tests.UT.layers.mhmoe.mhmoe_ref_common import (
     K_HEAD_FP4,
     K_HEAD_SCALE,
     K_SH_SCALE,
+    MIXED_REF_PROFILES,
     SWIGLU_ALPHA,
     SWIGLU_LIMIT,
     split_gate_dual_bf16,
@@ -73,6 +76,40 @@ def ensure_registered_mixed_op():
     return torch.ops.mindiesd.local_moe_ffn_mixed_w4a4_w8a8
 
 
+def ensure_registered_w8a8_op():
+    """Ensure ``torch.ops.mindiesd.local_moe_ffn_w8a8`` is registered with its production fake."""
+    if not (hasattr(torch.ops, "mindiesd") and hasattr(torch.ops.mindiesd, "local_moe_ffn_w8a8")):
+        lib = torch.library.Library("mindiesd", "FRAGMENT")
+        lib.define(
+            "local_moe_ffn_w8a8(Tensor x, Tensor topk_probs, Tensor topk_indices, "
+            "int num_experts, Tensor w_gate, Tensor w_gate_scale, Tensor w_up, Tensor w_up_scale, "
+            "Tensor w_down, Tensor w_down_scale, Tensor? x_shared=None, Tensor? w_shared_fc1=None, "
+            "Tensor? w_shared_fc1_scale=None, Tensor? w_shared_fc2=None, "
+            "Tensor? w_shared_fc2_scale=None, int[]? shared_group_sizes=None, "
+            "int num_aic=28) -> (Tensor, Tensor)"
+        )
+        torch.library.register_fake("mindiesd::local_moe_ffn_w8a8")(local_moe_ffn_w8a8_fake)
+        _REGISTERED_CPU_OP_LIBS.append(lib)
+    return torch.ops.mindiesd.local_moe_ffn_w8a8
+
+
+def ensure_registered_w4a4_op():
+    """Ensure ``torch.ops.mindiesd.local_moe_ffn_w4a4`` is registered with its production fake."""
+    if not (hasattr(torch.ops, "mindiesd") and hasattr(torch.ops.mindiesd, "local_moe_ffn_w4a4")):
+        lib = torch.library.Library("mindiesd", "FRAGMENT")
+        lib.define(
+            "local_moe_ffn_w4a4(Tensor x, Tensor topk_probs, Tensor topk_indices, "
+            "int num_experts, Tensor w_gate, Tensor w_gate_scale, Tensor w_up, Tensor w_up_scale, "
+            "Tensor w_down, Tensor w_down_scale, Tensor? x_shared=None, Tensor? w_shared_fc1=None, "
+            "Tensor? w_shared_fc1_scale=None, Tensor? w_shared_fc2=None, "
+            "Tensor? w_shared_fc2_scale=None, int[]? shared_group_sizes=None, "
+            "int num_aic=28) -> (Tensor, Tensor)"
+        )
+        torch.library.register_fake("mindiesd::local_moe_ffn_w4a4")(local_moe_ffn_w4a4_fake)
+        _REGISTERED_CPU_OP_LIBS.append(lib)
+    return torch.ops.mindiesd.local_moe_ffn_w4a4
+
+
 def make_bf16_case(
     *,
     s_len: int = 8,
@@ -84,35 +121,43 @@ def make_bf16_case(
     routed_4d: bool = False,
     x_2d: bool = False,
     topk_2d: bool = False,
+    d_head: int = D_HEAD,
+    d_expert: int | None = None,
+    d_hidden_sh: int | None = None,
+    d_inter_sh: int | None = None,
     seed: int = 42,
 ):
+    prof_expert, top_k, prof_hidden_sh, prof_inter_sh = MIXED_REF_PROFILES[d_head]
+    d_expert = prof_expert if d_expert is None else d_expert
+    d_hidden_sh = prof_hidden_sh if d_hidden_sh is None else d_hidden_sh
+    d_inter_sh = prof_inter_sh if d_inter_sh is None else d_inter_sh
     gen = torch.Generator(device="cpu").manual_seed(seed)
     total_e = heads * num_experts
 
     if x_2d:
         assert heads == 1
-        x = (torch.randn((s_len, D_HEAD), generator=gen) * 0.2).to(torch.bfloat16)
+        x = (torch.randn((s_len, d_head), generator=gen) * 0.2).to(torch.bfloat16)
     else:
-        x = (torch.randn((s_len, heads, D_HEAD), generator=gen) * 0.2).to(torch.bfloat16)
+        x = (torch.randn((s_len, heads, d_head), generator=gen) * 0.2).to(torch.bfloat16)
 
     if topk_2d:
         assert x_2d
         if s_len > 0:
-            idx = torch.randint(0, num_experts, (s_len, 6), generator=gen, dtype=torch.int32)
-            probs = torch.softmax(torch.randn((s_len, 6), generator=gen), dim=-1)
+            idx = torch.randint(0, num_experts, (s_len, top_k), generator=gen, dtype=torch.int32)
+            probs = torch.softmax(torch.randn((s_len, top_k), generator=gen), dim=-1)
         else:
-            idx = torch.zeros((0, 6), dtype=torch.int32)
-            probs = torch.zeros((0, 6), dtype=torch.float32)
+            idx = torch.zeros((0, top_k), dtype=torch.int32)
+            probs = torch.zeros((0, top_k), dtype=torch.float32)
     else:
         if s_len > 0:
-            idx = torch.randint(0, num_experts, (heads, s_len, 6), generator=gen, dtype=torch.int32)
-            probs = torch.softmax(torch.randn((heads, s_len, 6), generator=gen), dim=-1)
+            idx = torch.randint(0, num_experts, (heads, s_len, top_k), generator=gen, dtype=torch.int32)
+            probs = torch.softmax(torch.randn((heads, s_len, top_k), generator=gen), dim=-1)
         else:
-            idx = torch.zeros((heads, 0, 6), dtype=torch.int32)
-            probs = torch.zeros((heads, 0, 6), dtype=torch.float32)
+            idx = torch.zeros((heads, 0, top_k), dtype=torch.int32)
+            probs = torch.zeros((heads, 0, top_k), dtype=torch.float32)
 
-    wg_shape = (heads, num_experts, D_HEAD, D_EXPERT) if routed_4d else (total_e, D_HEAD, D_EXPERT)
-    wd_shape = (heads, num_experts, D_EXPERT, D_HEAD) if routed_4d else (total_e, D_EXPERT, D_HEAD)
+    wg_shape = (heads, num_experts, d_head, d_expert) if routed_4d else (total_e, d_head, d_expert)
+    wd_shape = (heads, num_experts, d_expert, d_head) if routed_4d else (total_e, d_expert, d_head)
     w_gate = (torch.randn(wg_shape, generator=gen) * 0.04).to(torch.bfloat16)
     w_up = (torch.randn(wg_shape, generator=gen) * 0.04).to(torch.bfloat16)
     w_down = (torch.randn(wd_shape, generator=gen) * 0.04).to(torch.bfloat16)
@@ -125,13 +170,9 @@ def make_bf16_case(
         else:
             m_sh = 6
         n_shared = 1 if shared_group_sizes is None else 1 + len(shared_group_sizes)
-        x_sh = (torch.randn((m_sh, D_HIDDEN_SHARED), generator=gen) * 0.15).to(torch.bfloat16)
-        w_shared_fc1 = (torch.randn((n_shared, 2 * D_INTER_SHARED, D_HIDDEN_SHARED), generator=gen) * 0.03).to(
-            torch.bfloat16
-        )
-        w_shared_fc2 = (torch.randn((n_shared, D_HIDDEN_SHARED, D_INTER_SHARED), generator=gen) * 0.03).to(
-            torch.bfloat16
-        )
+        x_sh = (torch.randn((m_sh, d_hidden_sh), generator=gen) * 0.15).to(torch.bfloat16)
+        w_shared_fc1 = (torch.randn((n_shared, 2 * d_inter_sh, d_hidden_sh), generator=gen) * 0.03).to(torch.bfloat16)
+        w_shared_fc2 = (torch.randn((n_shared, d_hidden_sh, d_inter_sh), generator=gen) * 0.03).to(torch.bfloat16)
     else:
         x_sh, w_shared_fc1, w_shared_fc2 = None, None, None
 
@@ -144,12 +185,17 @@ def independent_swiglu7(g: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
     return (gc * torch.sigmoid(SWIGLU_ALPHA * gc) * (uc + 1.0)).to(torch.bfloat16)
 
 
-def bf16_routed_and_dense_ref(x, probs, idx, num_experts, wg, wu, wd, x_sh, wsh1, wsh2, group_sizes):
-    s_len, heads, _ = x.shape
-    exp_r = torch.zeros((s_len, heads, D_HEAD), dtype=torch.float32)
+def bf16_routed_and_dense_ref(
+    x, probs, idx, num_experts, wg, wu, wd, x_sh, wsh1, wsh2, group_sizes, *, interleaved: bool = True
+):
+    s_len, heads, d_head = x.shape
+    top_k = int(idx.shape[-1])
+    d_hidden_sh = int(x_sh.shape[-1])
+    d_inter_sh = int(wsh2.shape[-1])
+    exp_r = torch.zeros((s_len, heads, d_head), dtype=torch.float32)
     for h in range(heads):
         for s in range(s_len):
-            for k in range(6):
+            for k in range(top_k):
                 e_id = h * num_experts + int(idx[h, s, k].item())
                 g_val = (x[s, h].float() @ wg[e_id].float()).to(torch.bfloat16)
                 u_val = (x[s, h].float() @ wu[e_id].float()).to(torch.bfloat16)
@@ -158,8 +204,17 @@ def bf16_routed_and_dense_ref(x, probs, idx, num_experts, wg, wu, wd, x_sh, wsh1
                 exp_r[s, h] += y_val.float() * probs[h, s, k].float()
 
     m_sh = x_sh.shape[0]
-    exp_s = torch.empty((m_sh, D_HIDDEN_SHARED), dtype=torch.bfloat16)
-    g0, u0, d0 = wsh1[0, 0::2].float().t(), wsh1[0, 1::2].float().t(), wsh2[0].float().t()
+    exp_s = torch.empty((m_sh, d_hidden_sh), dtype=torch.bfloat16)
+    if m_sh == 0:
+        return exp_r.to(torch.bfloat16), exp_s
+
+    def _split_fc1(w_fc1: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if interleaved:
+            return w_fc1[0::2].float().t(), w_fc1[1::2].float().t()
+        return w_fc1[:d_inter_sh].float().t(), w_fc1[d_inter_sh:].float().t()
+
+    g0, u0 = _split_fc1(wsh1[0])
+    d0 = wsh2[0].float().t()
     if group_sizes is None:
         h0 = independent_swiglu7((x_sh.float() @ g0).to(torch.bfloat16), (x_sh.float() @ u0).to(torch.bfloat16))
         exp_s[:] = (h0.float() @ d0).to(torch.bfloat16)
@@ -170,8 +225,7 @@ def bf16_routed_and_dense_ref(x, probs, idx, num_experts, wg, wu, wd, x_sh, wsh1
                 continue
             part = x_sh[cursor : cursor + sz].float()
             h0 = independent_swiglu7((part @ g0).to(torch.bfloat16), (part @ u0).to(torch.bfloat16))
-            gm = wsh1[1 + mod_id, 0::2].float().t()
-            um = wsh1[1 + mod_id, 1::2].float().t()
+            gm, um = _split_fc1(wsh1[1 + mod_id])
             dm = wsh2[1 + mod_id].float().t()
             hm = independent_swiglu7((part @ gm).to(torch.bfloat16), (part @ um).to(torch.bfloat16))
             exp_s[cursor : cursor + sz] = (h0.float() @ d0 + hm.float() @ dm).to(torch.bfloat16)

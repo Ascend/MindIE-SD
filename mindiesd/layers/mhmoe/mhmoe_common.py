@@ -263,6 +263,10 @@ def validate_mixed_weight_tensors(
         _require_tensor(op_label, name, val, optional=True)
 
 
+validate_w8a8_weight_tensors = validate_mixed_weight_tensors
+validate_w4a4_weight_tensors = validate_mixed_weight_tensors
+
+
 def validate_router_weight_tensors(
     op_label: str,
     gate_hi: torch.Tensor,

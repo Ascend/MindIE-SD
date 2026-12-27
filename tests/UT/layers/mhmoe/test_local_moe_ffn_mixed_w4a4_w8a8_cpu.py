@@ -53,7 +53,21 @@ from tests.UT.layers.mhmoe.mhmoe_cpu_common import (
     routed_only_weights,
     slice_shared_weights,
 )
+from tests.UT.layers.mhmoe.mhmoe_d512_cpu_common import (
+    build_mixed_d512_fake_tensor_negative_cases,
+    make_mixed_d512_fake_tensor_suite,
+)
 from tests.UT.layers.mhmoe.mhmoe_ref_common import (
+    D512_EXPERT,
+    D512_HEAD,
+    D512_HIDDEN_SHARED,
+    D512_INTER_SHARED,
+    D512_K_EXP_FP4,
+    D512_K_EXP_SCALE,
+    D512_K_HEAD_FP4,
+    D512_K_HEAD_SCALE,
+    D512_K_SH_SCALE,
+    D512_TOP_K,
     D_EXPERT,
     D_HEAD,
     D_HIDDEN_SHARED,
@@ -100,9 +114,13 @@ def test_internal_only_and_minimal_exports():
     assert mhmoe_pkg.__all__ == [
         "is_local_moe_ffn_bf16_supported",
         "is_local_moe_ffn_mixed_w4a4_w8a8_supported",
+        "is_local_moe_ffn_w4a4_supported",
+        "is_local_moe_ffn_w8a8_supported",
         "is_moe_gating_top_k_supported",
         "local_moe_ffn_bf16",
         "local_moe_ffn_mixed_w4a4_w8a8",
+        "local_moe_ffn_w4a4",
+        "local_moe_ffn_w8a8",
         "moe_gating_top_k",
     ]
 
@@ -329,6 +347,17 @@ def test_num_aic_hardware_limit_and_mocked_a5_dispatch_mixed(monkeypatch):
                 qw["w_down"],
                 qw["w_down_scale"],  # type: ignore[arg-type]
             )
+        # Routing dtype parity: float/bool indices and integer probs fail BEFORE invoking underlying op
+        calls_before = len(captured_aic)
+        for bad_probs, bad_idx, err_pat in (
+            (probs, idx.to(torch.float32) + 0.9, "non-bool integer"),
+            (probs, idx.ne(0), "non-bool integer"),
+            (torch.ones_like(idx), idx, "floating-point"),
+        ):
+            assert not is_local_moe_ffn_mixed_w4a4_w8a8_supported(x, bad_probs, bad_idx, 4, **qw_routed)
+            with pytest.raises(ParametersInvalid, match=err_pat):
+                local_moe_ffn_mixed_w4a4_w8a8(x, bad_probs, bad_idx, 4, **qw_routed)
+        assert len(captured_aic) == calls_before
         with pytest.raises(ParametersInvalid, match=r"num_aic <= 28.*device limit=28"):
             local_moe_ffn_mixed_w4a4_w8a8(x, probs, idx, 4, num_aic=29, **qw_routed)
     _DEVICE_GROUPS_CACHE.clear()
@@ -530,3 +559,217 @@ def test_assert_close_single_point_perturbation_and_guards():
         npu_assert_close("shape_bad", ref[:10], ref)
     with pytest.raises(AssertionError, match="dtype mismatch"):
         npu_assert_close("dtype_bad", ref.float(), ref)
+
+    # Per-element ULP threshold: tied max_abs=0.125 at ref=16 (limit=4.0) vs ref=0 (limit=0.1) in both permutations
+    ref_ulp = torch.full((1, D512_HEAD), 16.0, dtype=torch.bfloat16)
+    ref_ulp[0, 1] = 0.0
+    got_ulp = ref_ulp.clone()
+    got_ulp[0, 0] = 16.125
+    got_ulp[0, 1] = 0.125
+    ref_ulp_swap = ref_ulp.clone()
+    ref_ulp_swap[0, 0], ref_ulp_swap[0, 1] = ref_ulp[0, 1], ref_ulp[0, 0]
+    got_ulp_swap = got_ulp.clone()
+    got_ulp_swap[0, 0], got_ulp_swap[0, 1] = got_ulp[0, 1], got_ulp[0, 0]
+    got_valid_only = ref_ulp.clone()
+    got_valid_only[0, 0] = 16.125
+    for large_flag in (False, True):
+        with pytest.raises(AssertionError, match=r"worst_coord=\(0, 1\).*limit=0\.1"):
+            npu_assert_close(f"mixed_ulp_perm1_large{large_flag}", got_ulp, ref_ulp, large=large_flag)
+        with pytest.raises(AssertionError, match=r"worst_coord=\(0, 0\).*limit=0\.1"):
+            npu_assert_close(f"mixed_ulp_perm2_large{large_flag}", got_ulp_swap, ref_ulp_swap, large=large_flag)
+        ok_m = npu_assert_close(f"mixed_ulp_valid_only_large{large_flag}", got_valid_only, ref_ulp, large=large_flag)
+        assert ok_m["max_abs"] == pytest.approx(0.125) and ok_m["limit"] == pytest.approx(4.0)
+
+
+def test_mixed_w4a4_w8a8_d512_reference_accuracy():
+    group_sizes = (3, 0, 2)
+    x, probs, idx, wg, wu, wd, x_sh, wsh1, wsh2 = _make_bf16_case(
+        s_len=4, heads=2, num_experts=4, shared_group_sizes=group_sizes, d_head=D512_HEAD, seed=19
+    )
+    qw = quantize_local_moe_ffn_mixed_w4a4_w8a8_weights(wg, wu, wd, wsh1, wsh2, routed_mode="clip725")
+
+    mr_f16 = torch_routed_moe_ffn_w4a4_ref(x, probs.to(torch.bfloat16), idx.to(torch.int64), 4, *routed_weight_args(qw))
+    ms_w8 = torch_dense_moe_ffn_w8a8_ref(x_sh, *shared_weight_args(qw), group_sizes)
+    bf_r, bf_s = _bf16_routed_and_dense_ref(
+        x, probs.to(torch.bfloat16), idx, 4, wg, wu, wd, x_sh, wsh1, wsh2, group_sizes
+    )
+    assert mr_f16.shape == (4, 2, D512_HEAD) and ms_w8.shape == (5, D512_HIDDEN_SHARED)
+    assert torch.nn.functional.cosine_similarity(mr_f16.float().reshape(-1), bf_r.float().reshape(-1), dim=0) > 0.94
+    assert torch.nn.functional.cosine_similarity(ms_w8.float().reshape(-1), bf_s.float().reshape(-1), dim=0) > 0.995
+
+    mr_f32 = torch_routed_moe_ffn_w4a4_ref(
+        x, probs.to(torch.bfloat16), idx.to(torch.int64), 4, *routed_weight_args(qw), swiglu_dtype="f32"
+    )
+    assert torch.nn.functional.cosine_similarity(mr_f16.float().reshape(-1), mr_f32.float().reshape(-1), dim=0) > 0.999
+
+
+def test_d512_dispatch_and_aclnn_symbol_isolation(tmp_path, monkeypatch):
+    _ACLNN_AVAILABLE_CACHE.clear()
+    _DEVICE_GROUPS_CACHE.clear()
+    x256, p256, i256, wg256, wu256, wd256, _, _, _ = _make_bf16_case(
+        s_len=4, heads=2, num_experts=4, with_shared=False, d_head=D_HEAD, seed=21
+    )
+    qw256 = quantize_local_moe_ffn_mixed_w4a4_w8a8_weights(wg256, wu256, wd256)
+    x512, p512, i512, wg512, wu512, wd512, xsh512, wsh1_512, wsh2_512 = _make_bf16_case(
+        s_len=4, heads=2, num_experts=4, shared_group_sizes=(3, 2, 1), d_head=D512_HEAD, seed=22
+    )
+    qw512 = quantize_local_moe_ffn_mixed_w4a4_w8a8_weights(wg512, wu512, wd512, wsh1_512, wsh2_512)
+    qw512_routed = routed_only_weights(qw512)
+
+    custom_lib = tmp_path / "custom_vendor" / "op_api" / "lib" / "libcust_opapi.so"
+    custom_lib.parent.mkdir(parents=True)
+    custom_lib.write_bytes(b"")
+    monkeypatch.setenv("ASCEND_CUSTOM_OPP_PATH", str(tmp_path / "custom_vendor"))
+    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
+
+    fake_dev = SimpleNamespace(type="npu", index=0)
+    fake_schema = SimpleNamespace(local_moe_ffn_mixed_w4a4_w8a8=object())
+
+    # Only d256 ACLNN symbol present -> d256 supported, d512 rejected cleanly
+    d256_only_handle = SimpleNamespace(
+        aclnnLocalMoeFfnMixedW4a4W8a8=object(),
+        aclnnLocalMoeFfnMixedW4a4W8a8GetWorkspaceSize=object(),
+    )
+    with (
+        patch.object(common_mod, "get_npu_device", return_value=NPUDevice.A5),
+        patch.object(common_mod, "probe_device_num_groups", return_value=28),
+        patch.object(torch.Tensor, "device", property(lambda _self: fake_dev)),
+        patch.object(torch.ops, "mindiesd", fake_schema, create=True),
+        patch.object(common_mod.ctypes, "CDLL", return_value=d256_only_handle),
+    ):
+        assert is_local_moe_ffn_mixed_w4a4_w8a8_supported(x256, p256, i256, 4, **qw256)
+        assert not is_local_moe_ffn_mixed_w4a4_w8a8_supported(x512, p512, i512, 4, **qw512_routed)
+        with pytest.raises(ParametersInvalid, match="aclnnLocalMoeFfnMixedW4a4W8a8D512"):
+            local_moe_ffn_mixed_w4a4_w8a8(x512, p512, i512, 4, **qw512_routed)
+
+    # Only d512 ACLNN symbol present -> d512 supported & dispatches, d256 rejected cleanly
+    _ACLNN_AVAILABLE_CACHE.clear()
+    d512_only_handle = SimpleNamespace(
+        aclnnLocalMoeFfnMixedW4a4W8a8D512=object(),
+        aclnnLocalMoeFfnMixedW4a4W8a8D512GetWorkspaceSize=object(),
+    )
+    captured: dict[str, tuple] = {}
+
+    def _fake_d512_op(*op_args):
+        captured["args"] = op_args
+        sh_rows = 0 if op_args[10] is None else int(op_args[10].shape[0])
+        return torch.zeros_like(op_args[0]), torch.empty((sh_rows, D512_HIDDEN_SHARED), dtype=torch.bfloat16)
+
+    with (
+        patch.object(common_mod, "get_npu_device", return_value=NPUDevice.A5),
+        patch.object(common_mod, "probe_device_num_groups", return_value=28),
+        patch.object(torch.Tensor, "device", property(lambda _self: fake_dev)),
+        patch.object(torch.ops, "mindiesd", fake_schema, create=True),
+        patch.object(common_mod.ctypes, "CDLL", return_value=d512_only_handle),
+        patch.object(op_mod, "_local_moe_ffn_mixed_w4a4_w8a8_op", side_effect=_fake_d512_op),
+    ):
+        assert not is_local_moe_ffn_mixed_w4a4_w8a8_supported(x256, p256, i256, 4, **qw256)
+        assert is_local_moe_ffn_mixed_w4a4_w8a8_supported(
+            x512, p512, i512, 4, x_shared=xsh512, shared_group_sizes=(3, 2, 1), **qw512
+        )
+        assert is_local_moe_ffn_mixed_w4a4_w8a8_supported(x512, p512, i512, 4, **qw512_routed)
+        out_r, out_s = local_moe_ffn_mixed_w4a4_w8a8(
+            x512, p512, i512, 4, x_shared=xsh512, shared_group_sizes=(3, 2, 1), **qw512
+        )
+        assert out_r.shape == x512.shape and out_s is not None and out_s.shape == xsh512.shape
+        assert len(captured["args"]) == 17 and captured["args"][16] == 28
+
+        # Unsupported d_head fails fast
+        x_bad = torch.empty((4, 2, 384), dtype=torch.bfloat16)
+        assert not is_local_moe_ffn_mixed_w4a4_w8a8_supported(x_bad, p512, i512, 4, **qw512_routed)
+        with pytest.raises(ParametersInvalid, match="last dim in \\(256, 512\\)"):
+            local_moe_ffn_mixed_w4a4_w8a8(x_bad, p512, i512, 4, **qw512_routed)
+    _ACLNN_AVAILABLE_CACHE.clear()
+    _DEVICE_GROUPS_CACHE.clear()
+
+
+def test_d512_fake_tensor_positive_negative_and_symint():
+    op = _ensure_registered_mixed_op()
+
+    with FakeTensorMode():
+        ft = make_mixed_d512_fake_tensor_suite()
+        fx, fp, fi, fxsh, fxsh0 = ft["fx"], ft["fp"], ft["fi"], ft["fxsh"], ft["fxsh0"]
+        routed3 = (ft["fwgq"], ft["fwgs"], ft["fwuq"], ft["fwus"], ft["fwdq"], ft["fwds"])
+        routed4 = (ft["fwgq4"], ft["fwgs4"], ft["fwuq4"], ft["fwus4"], ft["fwdq4"], ft["fwds4"])
+
+        for n_sh, gsizes in ((1, None), (2, [6]), (3, [4, 2]), (4, [3, 2, 1])):
+            sh = (
+                torch.empty((n_sh, 2 * D512_INTER_SHARED, D512_HIDDEN_SHARED), dtype=torch.uint8),
+                torch.empty((n_sh, 2 * D512_INTER_SHARED, D512_K_SH_SCALE), dtype=torch.uint8),
+                torch.empty((n_sh, D512_HIDDEN_SHARED, D512_INTER_SHARED), dtype=torch.uint8),
+                torch.empty((n_sh, D512_HIDDEN_SHARED, D512_K_EXP_SCALE), dtype=torch.uint8),
+            )
+            out_r, out_s = op(fx, fp, fi, 4, *routed3, fxsh, *sh, gsizes, 28)
+            assert tuple(out_r.shape) == (8, 2, D512_HEAD) and tuple(out_s.shape) == (6, D512_HIDDEN_SHARED)
+            out_r4, out_s4 = op(fx, fp, fi, 4, *routed4, fxsh, *sh, gsizes, 28)
+            assert tuple(out_r4.shape) == (8, 2, D512_HEAD) and tuple(out_s4.shape) == (6, D512_HIDDEN_SHARED)
+
+        sh1 = (ft["fwsh1q_1"], ft["fwsh1s_1"], ft["fwsh2q_1"], ft["fwsh2s_1"])
+        mr0, ms0 = op(fx, fp, fi, 4, *routed3, fxsh0, *sh1, None, 28)
+        assert tuple(mr0.shape) == (8, 2, D512_HEAD) and tuple(ms0.shape) == (0, D512_HIDDEN_SHARED)
+
+        # 2D x + pure-routed + 2M sequence-length ceiling (S=2,097,152, H=2, M_max=96 @ G=28)
+        fx2, fp2, fi2 = ft["fx2"], ft["fp2"], ft["fi2"]
+        routed_h1 = tuple(t[:4] for t in routed3)
+        mr2, ms2 = op(fx2, fp2, fi2, 4, *routed_h1, None, None, None, None, None, None, 28)
+        assert tuple(mr2.shape) == (8, D512_HEAD) and tuple(ms2.shape) == (0, D512_HIDDEN_SHARED)
+
+        mr_2m, ms_2m = op(
+            torch.empty((2_097_152, 2, D512_HEAD), dtype=torch.bfloat16),
+            torch.empty((2, 2_097_152, D512_TOP_K), dtype=torch.float32),
+            torch.empty((2, 2_097_152, D512_TOP_K), dtype=torch.int32),
+            4,
+            *routed3,
+            torch.empty((28 * 96 * 128, D512_HIDDEN_SHARED), dtype=torch.bfloat16),
+            *sh1,
+            None,
+            28,
+        )
+        assert tuple(mr_2m.shape) == (2_097_152, 2, D512_HEAD)
+        assert tuple(ms_2m.shape) == (28 * 96 * 128, D512_HIDDEN_SHARED)
+
+        for bad_args in build_mixed_d512_fake_tensor_negative_cases(fx, fp, fi, *routed3, fxsh, *sh1):
+            with pytest.raises(RuntimeError):
+                op(*bad_args)
+
+        with pytest.raises(RuntimeError, match="sum to M_sh"):
+            op(
+                fx,
+                fp,
+                fi,
+                4,
+                *routed3,
+                torch.empty((1, D512_HIDDEN_SHARED), dtype=torch.bfloat16),
+                torch.empty((4, 2 * D512_INTER_SHARED, D512_HIDDEN_SHARED), dtype=torch.uint8),
+                torch.empty((4, 2 * D512_INTER_SHARED, D512_K_SH_SCALE), dtype=torch.uint8),
+                torch.empty((4, D512_HIDDEN_SHARED, D512_INTER_SHARED), dtype=torch.uint8),
+                torch.empty((4, D512_HIDDEN_SHARED, D512_K_EXP_SCALE), dtype=torch.uint8),
+                [(1 << 63) - 1, (1 << 63) - 1, 3],
+                28,
+            )
+
+    from torch._dynamo.source import ConstantSource
+    from torch.fx.experimental.symbolic_shapes import ShapeEnv
+
+    x512 = torch.empty((4, 2, D512_HEAD), dtype=torch.bfloat16)
+    xsh512 = torch.empty((6, D512_HIDDEN_SHARED), dtype=torch.bfloat16)
+    with FakeTensorMode(shape_env=ShapeEnv()) as fake_mode:
+        ft_sym = make_mixed_d512_fake_tensor_suite()
+        fx_sym = fake_mode.from_tensor(x512, static_shapes=False, source=ConstantSource("x512"))
+        fxsh_sym = fake_mode.from_tensor(xsh512, static_shapes=False, source=ConstantSource("xsh512"))
+        routed_sym = (ft_sym["fwgq"], ft_sym["fwgs"], ft_sym["fwuq"], ft_sym["fwus"], ft_sym["fwdq"], ft_sym["fwds"])
+        shared_sym = (ft_sym["fwsh1q_1"], ft_sym["fwsh1s_1"], ft_sym["fwsh2q_1"], ft_sym["fwsh2s_1"])
+        out_rs, out_ss = op(
+            fx_sym,
+            torch.empty((2, fx_sym.size(0), D512_TOP_K), dtype=torch.float32),
+            torch.empty((2, fx_sym.size(0), D512_TOP_K), dtype=torch.int32),
+            4,
+            *routed_sym,
+            fxsh_sym,
+            *shared_sym,
+            None,
+            28,
+        )
+        assert isinstance(out_rs.shape[0], torch.SymInt) and isinstance(out_ss.shape[0], torch.SymInt)
+        assert out_rs.shape[0] == fx_sym.shape[0] and out_ss.shape[0] == fxsh_sym.shape[0]
+        assert int(out_rs.shape[2]) == D512_HEAD and int(out_ss.shape[1]) == D512_HIDDEN_SHARED

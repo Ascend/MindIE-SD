@@ -99,12 +99,40 @@ def _assert_close(
         }
 
     diff = (a - g).abs()
-    worst = int(diff.argmax().item())
-    max_abs = float(diff[worst].item())
+    info = torch.finfo(got.dtype)
+    eps_exp = int(round(math.log2(info.eps)))
+    if large:
+        abs_ref_f32 = g.abs().to(torch.float32).clamp(min=info.tiny)
+        exp_i32 = torch.bitwise_right_shift(abs_ref_f32.view(torch.int32), 23) - 127
+        biased_32ulp = exp_i32 + (eps_exp + 5 + 127)
+        ulp32_tensor = torch.where(
+            biased_32ulp > 0,
+            torch.bitwise_left_shift(biased_32ulp.clamp(min=1, max=254), 23).view(torch.float32),
+            torch.zeros_like(abs_ref_f32),
+        )
+        limit_tensor = ulp32_tensor.clamp(min=float(absolute_floor))
+    else:
+        _, exp_frexp = torch.frexp(g.abs().clamp(min=info.tiny))
+        ulp_tensor = torch.ldexp(torch.full_like(g, info.eps), exp_frexp - 1)
+        limit_tensor = torch.clamp(32.0 * ulp_tensor, min=float(absolute_floor))
+
+    exceeded = diff > limit_tensor
+    exceeded_count = int(exceeded.sum().item())
+    max_abs = float(diff.max().item())
+    if exceeded_count > 0:
+        excess_ratio = torch.where(
+            exceeded,
+            diff / limit_tensor.clamp(min=float(info.tiny)),
+            torch.full_like(diff, -1.0),
+        )
+        worst = int(excess_ratio.argmax().item())
+    else:
+        worst = int(diff.argmax().item())
+
+    worst_err = float(diff[worst].item())
     got_worst = float(a[worst].item())
     ref_worst = float(g[worst].item())
     value = abs(ref_worst)
-    info = torch.finfo(got.dtype)
     exponent = math.floor(math.log2(value)) if value >= info.tiny else math.log2(info.tiny)
     ulp = math.ldexp(info.eps, int(exponent))
     limit = max(absolute_floor, 32 * ulp)
@@ -121,14 +149,15 @@ def _assert_close(
     coord = _coordinate(worst, tuple(got.shape))
     detail = (
         f"[{label}] worst_coord={coord} actual={got_worst:.9g} golden={ref_worst:.9g} "
-        f"max_abs={max_abs:.6g} limit={limit:.6g} ulp={ulp:.6g} "
+        f"worst_err={worst_err:.6g} limit={limit:.6g} ulp={ulp:.6g} "
+        f"max_abs={max_abs:.6g} exceeded_count={exceeded_count} "
         f"matched_ratio={matched_ratio:.6f} norm_ratio={norm_ratio:.6f} "
         f"cos={cos:.7f} rel_l2={rel_l2:.3e}"
     )
     assert matched_ratio >= required_matched_ratio, (
         f"{detail}; matched_ratio={matched_ratio:.6f} < {required_matched_ratio}"
     )
-    assert max_abs <= limit, f"{detail}; max_abs={max_abs:.6g} > limit={limit:.6g}"
+    assert exceeded_count == 0, f"{detail}; worst_err={worst_err:.6g} > limit={limit:.6g}"
     assert norm_ratio_range[0] <= norm_ratio <= norm_ratio_range[1], (
         f"{detail}; norm_ratio={norm_ratio:.6f} outside {list(norm_ratio_range)}"
     )
@@ -252,6 +281,26 @@ def test_assert_close_rejects_single_element_perturbation():
     got[0, 0, 0] = 0.0
     with pytest.raises(AssertionError, match="max_abs="):
         _assert_close("SinglePoint_513_3_256", got, ref, rel_l2_tol=4e-3)
+
+    # Per-element ULP threshold: tied max_abs=0.125 at ref=16 vs ref=0 in both permutations (CPU + NPU large=True)
+    for target_dev, large_flag in ((torch.device("cpu"), False), (torch.device("npu"), True)):
+        ref_ulp = torch.full((1, 512), 16.0, dtype=torch.bfloat16, device=target_dev)
+        ref_ulp[0, 1] = 0.0
+        got_ulp = ref_ulp.clone()
+        got_ulp[0, 0] = 16.125
+        got_ulp[0, 1] = 0.125
+        ref_swap = ref_ulp.clone()
+        ref_swap[0, 0], ref_swap[0, 1] = ref_ulp[0, 1].clone(), ref_ulp[0, 0].clone()
+        got_swap = got_ulp.clone()
+        got_swap[0, 0], got_swap[0, 1] = got_ulp[0, 1].clone(), got_ulp[0, 0].clone()
+        got_valid = ref_ulp.clone()
+        got_valid[0, 0] = 16.125
+        with pytest.raises(AssertionError, match=r"worst_coord=\(0, 1\).*limit=0\.1"):
+            _assert_close("ULP_Perm1", got_ulp, ref_ulp, large=large_flag)
+        with pytest.raises(AssertionError, match=r"worst_coord=\(0, 0\).*limit=0\.1"):
+            _assert_close("ULP_Perm2", got_swap, ref_swap, large=large_flag)
+        ok_m = _assert_close("ULP_ValidOnly", got_valid, ref_ulp, large=large_flag)
+        assert ok_m["max_abs"] == pytest.approx(0.125) and ok_m["limit"] == pytest.approx(4.0)
 
 
 def test_dispatch_and_direct_op_npu():

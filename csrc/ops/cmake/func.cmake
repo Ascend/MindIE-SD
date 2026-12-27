@@ -70,6 +70,12 @@ function(op_add_subdirectory OP_LIST OP_DIR_LIST)
             endif ()
         endif ()
 
+        if (DEFINED ASCEND_EXCLUDE_OP_NAME AND NOT "${ASCEND_EXCLUDE_OP_NAME}" STREQUAL "")
+            if (${OP_NAME} IN_LIST ASCEND_EXCLUDE_OP_NAME)
+                continue()
+            endif ()
+        endif ()
+
         if(OP_NAME STREQUAL "mla_prolog_no_absorb_mc2")
             # The default build never probes for CATLASS.
             if("${ASCEND_OP_NAME}" STREQUAL "")
@@ -96,7 +102,11 @@ function(op_add_subdirectory OP_LIST OP_DIR_LIST)
 
         if((OP_NAME STREQUAL "eagle_hadamard_quant" OR
             OP_NAME STREQUAL "local_moe_ffn_bf16" OR
+            OP_NAME STREQUAL "local_moe_ffn_bf16_d512" OR
             OP_NAME STREQUAL "local_moe_ffn_mixed_w4a4_w8a8" OR
+            OP_NAME STREQUAL "local_moe_ffn_mixed_w4a4_w8a8_d512" OR
+            OP_NAME STREQUAL "local_moe_ffn_w8a8_d512" OR
+            OP_NAME STREQUAL "local_moe_ffn_w4a4_d512" OR
             OP_NAME STREQUAL "mindie_moe_gating_top_k") AND
             NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT)
             continue()
@@ -129,6 +139,11 @@ function(op_add_depend_directory)
                 endif ()
 
                 get_filename_component(_depend_op_name "${depend_info}" NAME)
+                if (DEFINED ASCEND_EXCLUDE_OP_NAME AND NOT "${ASCEND_EXCLUDE_OP_NAME}" STREQUAL "")
+                    if (${_depend_op_name} IN_LIST ASCEND_EXCLUDE_OP_NAME)
+                        continue()
+                    endif ()
+                endif ()
                 if (NOT BUILD_OPEN_PROJECT)
                     if (EXISTS ${TOP_DIR}/asl/ops/cann/ops/built-in/tbe/impl/ascendc/${_depend_op_name})
                         continue()

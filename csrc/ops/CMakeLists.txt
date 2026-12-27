@@ -16,6 +16,7 @@ option(BUILD_OPEN_PROJECT         "Build open ascend ops project."  ON)
 option(ENABLE_CCACHE              "Enable ccache capability"        ON)
 set(ASCEND_COMPUTE_UNIT           "ascend910b"                    CACHE   STRING   "soc that need to be compiled")
 set(ASCEND_OP_NAME                ""                              CACHE   STRING   "empty: default operators, ALL: include optional operators")
+set(ASCEND_EXCLUDE_OP_NAME        ""                              CACHE   STRING   "semicolon-separated operators excluded from build (applies to ALL/all too)")
 set(VENDOR_NAME                   "aie_ascendc"                   CACHE   STRING   "vendor name")
 
 include(cmake/config.cmake)

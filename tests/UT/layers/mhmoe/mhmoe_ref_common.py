@@ -26,6 +26,11 @@ D_HEAD: int = 256
 D_EXPERT: int = 1280
 D_HIDDEN_SHARED: int = 3072
 D_INTER_SHARED: int = 1280
+D512_HEAD: int = 512
+D512_EXPERT: int = 2048
+D512_TOP_K: int = 8
+D512_HIDDEN_SHARED: int = 6144
+D512_INTER_SHARED: int = 2048
 MAX_SHARED_GROUPS: int = 3
 MAX_SHARED_EXPERTS: int = 1 + MAX_SHARED_GROUPS
 MX_GROUP_SIZE: int = 32
@@ -34,7 +39,19 @@ K_HEAD_SCALE: int = D_HEAD // MX_GROUP_SIZE
 K_EXP_FP4: int = D_EXPERT // 2
 K_EXP_SCALE: int = D_EXPERT // MX_GROUP_SIZE
 K_SH_SCALE: int = D_HIDDEN_SHARED // MX_GROUP_SIZE
+D512_K_HEAD_FP4: int = D512_HEAD // 2
+D512_K_HEAD_FP8: int = D512_HEAD
+D512_K_HEAD_SCALE: int = D512_HEAD // MX_GROUP_SIZE
+D512_K_EXP_FP4: int = D512_EXPERT // 2
+D512_K_EXP_FP8: int = D512_EXPERT
+D512_K_EXP_SCALE: int = D512_EXPERT // MX_GROUP_SIZE
+D512_K_SH_SCALE: int = D512_HIDDEN_SHARED // MX_GROUP_SIZE
 _TOP_K: int = 6
+MIXED_REF_PROFILES: dict[int, tuple[int, int, int, int]] = {
+    # d_head: (d_expert, top_k, d_hidden_shared, d_inter_shared)
+    D_HEAD: (D_EXPERT, _TOP_K, D_HIDDEN_SHARED, D_INTER_SHARED),
+    D512_HEAD: (D512_EXPERT, D512_TOP_K, D512_HIDDEN_SHARED, D512_INTER_SHARED),
+}
 
 
 def normalize_routed_inputs(
@@ -385,9 +402,15 @@ def quantize_local_moe_ffn_mixed_w4a4_w8a8_weights(
     shared_fc1_interleaved: bool = True,
 ) -> dict[str, torch.Tensor | None]:
     """Test-only helper: quantize BF16/FP32 MH-MoE weights into a keyword-argument weight dict."""
-    if w_gate.ndim not in (3, 4) or tuple(w_gate.shape[-2:]) != (D_HEAD, D_EXPERT):
+    if w_gate.ndim not in (3, 4) or int(w_gate.shape[-2]) not in MIXED_REF_PROFILES:
         raise ParametersInvalid(
-            f"w_gate must have shape [H*E, {D_HEAD}, {D_EXPERT}] or [H, E, {D_HEAD}, {D_EXPERT}], "
+            f"w_gate must have trailing shape (256, 1280) or (512, 2048), got {tuple(w_gate.shape)}"
+        )
+    d_head = int(w_gate.shape[-2])
+    d_expert, _, d_hidden_sh, d_inter_sh = MIXED_REF_PROFILES[d_head]
+    if tuple(w_gate.shape[-2:]) != (d_head, d_expert):
+        raise ParametersInvalid(
+            f"w_gate must have shape [H*E, {d_head}, {d_expert}] or [H, E, {d_head}, {d_expert}], "
             f"got {tuple(w_gate.shape)}"
         )
     if tuple(w_up.shape) != tuple(w_gate.shape):
@@ -395,11 +418,11 @@ def quantize_local_moe_ffn_mixed_w4a4_w8a8_weights(
     if (
         w_down.ndim != w_gate.ndim
         or tuple(w_down.shape[:-2]) != tuple(w_gate.shape[:-2])
-        or tuple(w_down.shape[-2:]) != (D_EXPERT, D_HEAD)
+        or tuple(w_down.shape[-2:]) != (d_expert, d_head)
     ):
         raise ParametersInvalid(
             f"w_down must have leading dims {tuple(w_gate.shape[:-2])} and trailing "
-            f"({D_EXPERT}, {D_HEAD}), got {tuple(w_down.shape)}"
+            f"({d_expert}, {d_head}), got {tuple(w_down.shape)}"
         )
 
     wg_q, wg_s = quantize_mxfp4_tensor(w_gate.transpose(-1, -2).contiguous(), mode=routed_mode)
@@ -413,17 +436,16 @@ def quantize_local_moe_ffn_mixed_w4a4_w8a8_weights(
         if (
             w_shared_fc1.ndim != 3
             or not (1 <= int(w_shared_fc1.shape[0]) <= MAX_SHARED_EXPERTS)
-            or tuple(w_shared_fc1.shape[1:]) != (2 * D_INTER_SHARED, D_HIDDEN_SHARED)
+            or tuple(w_shared_fc1.shape[1:]) != (2 * d_inter_sh, d_hidden_sh)
         ):
             raise ParametersInvalid(
-                f"w_shared_fc1 must have shape [N, {2 * D_INTER_SHARED}, {D_HIDDEN_SHARED}] with "
+                f"w_shared_fc1 must have shape [N, {2 * d_inter_sh}, {d_hidden_sh}] with "
                 f"1 <= N <= {MAX_SHARED_EXPERTS}, got {tuple(w_shared_fc1.shape)}"
             )
         n_shared = int(w_shared_fc1.shape[0])
-        if tuple(w_shared_fc2.shape) != (n_shared, D_HIDDEN_SHARED, D_INTER_SHARED):
+        if tuple(w_shared_fc2.shape) != (n_shared, d_hidden_sh, d_inter_sh):
             raise ParametersInvalid(
-                f"w_shared_fc2 must have shape {(n_shared, D_HIDDEN_SHARED, D_INTER_SHARED)}, "
-                f"got {tuple(w_shared_fc2.shape)}"
+                f"w_shared_fc2 must have shape {(n_shared, d_hidden_sh, d_inter_sh)}, got {tuple(w_shared_fc2.shape)}"
             )
         if shared_fc1_interleaved:
             wsh1_stacked = torch.cat((w_shared_fc1[:, 0::2, :], w_shared_fc1[:, 1::2, :]), dim=1).contiguous()
@@ -540,16 +562,18 @@ def torch_routed_moe_ffn_bf16_ref(
 ) -> torch.Tensor:
     """Exact BF16 PyTorch reference for routed local MoE FFN (ClippedSwiGLU7)."""
     x_3d, probs_3d, idx_3d, seq_len, heads, squeeze_output = normalize_routed_inputs(x, topk_probs, topk_indices)
-    wg = _flatten_routed_weight(w_gate, heads, int(num_experts), D_HEAD, D_EXPERT)
-    wu = _flatten_routed_weight(w_up, heads, int(num_experts), D_HEAD, D_EXPERT)
-    wd = _flatten_routed_weight(w_down, heads, int(num_experts), D_EXPERT, D_HEAD)
+    d_head = int(x_3d.shape[-1])
+    d_expert = int(w_gate.shape[-1])
+    wg = _flatten_routed_weight(w_gate, heads, int(num_experts), d_head, d_expert)
+    wu = _flatten_routed_weight(w_up, heads, int(num_experts), d_head, d_expert)
+    wd = _flatten_routed_weight(w_down, heads, int(num_experts), d_expert, d_head)
 
     device = x_3d.device
     if seq_len == 0:
-        empty = torch.empty((0, heads, D_HEAD), device=device, dtype=torch.bfloat16)
+        empty = torch.empty((0, heads, d_head), device=device, dtype=torch.bfloat16)
         return empty.squeeze(1) if squeeze_output else empty
 
-    out_f32 = torch.zeros((seq_len, heads, D_HEAD), device=device, dtype=torch.float32)
+    out_f32 = torch.zeros((seq_len, heads, d_head), device=device, dtype=torch.float32)
     for h in range(heads):
         x_h = x_3d[:, h, :].to(torch.bfloat16)
         idx_h = idx_3d[h].to(torch.int64)
@@ -595,11 +619,13 @@ def torch_dense_moe_ffn_bf16_ref(
     shared_group_sizes: Sequence[int] | None = None,
     *,
     row_chunk: int = 4096,
+    interleaved: bool = True,
 ) -> torch.Tensor:
-    """Exact BF16 PyTorch reference for unified shared + optional modality experts.
+    """Exact BF16 PyTorch reference for unified shared + optional group experts.
 
-    ``w_shared_fc1`` (``[N, 2560, 3072]``) uses row-interleaved gate/up layout
-    ``[g0, u0, g1, u1, ...]`` along axis 1 (even rows ``0::2`` = gate, odd rows ``1::2`` = up).
+    When ``interleaved=True`` (``d256`` profile), ``w_shared_fc1`` uses row-interleaved
+    ``[g0, u0, g1, u1, ...]`` along axis 1. When ``interleaved=False`` (``d512`` profile),
+    ``w_shared_fc1`` uses stacked ``[gate; up]`` along axis 1.
     """
     if not is_valid_int(row_chunk) or row_chunk <= 0:
         raise ParametersInvalid(f"row_chunk must be a positive int, got {row_chunk!r}")
@@ -609,18 +635,25 @@ def torch_dense_moe_ffn_bf16_ref(
             f"got {tuple(w_shared_fc1.shape)} and {tuple(w_shared_fc2.shape)}"
         )
     m_sh = int(x_shared.shape[0])
+    d_hidden_sh = int(x_shared.shape[-1])
+    d_inter_sh = int(w_shared_fc2.shape[-1])
     n_shared = int(w_shared_fc1.shape[0])
     group_sizes_3 = parse_shared_group_sizes(m_sh, shared_group_sizes, n_shared)
     if m_sh == 0:
-        return torch.empty((0, D_HIDDEN_SHARED), dtype=torch.bfloat16, device=x_shared.device)
+        return torch.empty((0, d_hidden_sh), dtype=torch.bfloat16, device=x_shared.device)
 
-    w_base_fc1 = w_shared_fc1[0]
+    def _split_fc1(w_fc1: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if interleaved:
+            return w_fc1[0::2], w_fc1[1::2]
+        return w_fc1[:d_inter_sh], w_fc1[d_inter_sh:]
+
+    w_base_g, w_base_u = _split_fc1(w_shared_fc1[0])
     w_base_fc2 = w_shared_fc2[0]
-    w_sh1_g_t = w_base_fc1[0::2].to(torch.float32).t().contiguous()
-    w_sh1_u_t = w_base_fc1[1::2].to(torch.float32).t().contiguous()
+    w_sh1_g_t = w_base_g.to(torch.float32).t().contiguous()
+    w_sh1_u_t = w_base_u.to(torch.float32).t().contiguous()
     w_sh2_t = w_base_fc2.to(torch.float32).t().contiguous()
 
-    out_bf16 = torch.empty((m_sh, D_HIDDEN_SHARED), dtype=torch.bfloat16, device=x_shared.device)
+    out_bf16 = torch.empty((m_sh, d_hidden_sh), dtype=torch.bfloat16, device=x_shared.device)
     if n_shared > 1:
         n_groups = n_shared - 1
         cursor = 0
@@ -628,10 +661,10 @@ def torch_dense_moe_ffn_bf16_ref(
             sz = group_sizes_3[mod_id]
             if sz == 0:
                 continue
-            wm1 = w_shared_fc1[1 + mod_id]
+            wm1_g, wm1_u = _split_fc1(w_shared_fc1[1 + mod_id])
             wm2 = w_shared_fc2[1 + mod_id]
-            wm1_g_t = wm1[0::2].to(torch.float32).t().contiguous()
-            wm1_u_t = wm1[1::2].to(torch.float32).t().contiguous()
+            wm1_g_t = wm1_g.to(torch.float32).t().contiguous()
+            wm1_u_t = wm1_u.to(torch.float32).t().contiguous()
             wm2_t = wm2.to(torch.float32).t().contiguous()
             for c0 in range(0, sz, row_chunk):
                 c1 = min(c0 + row_chunk, sz)
@@ -674,19 +707,25 @@ def torch_routed_moe_ffn_w4a4_ref(
     if swiglu_dtype not in ("f16", "f32"):
         raise ParametersInvalid(f"Unsupported swiglu_dtype={swiglu_dtype!r}; expected 'f16' or 'f32'")
     x_3d, probs_3d, idx_3d, seq_len, heads, squeeze_output = normalize_routed_inputs(x, topk_probs, topk_indices)
-    wg_q = _flatten_routed_weight(w_gate, heads, int(num_experts), D_EXPERT, K_HEAD_FP4)
-    wg_s = _flatten_routed_weight(w_gate_scale, heads, int(num_experts), D_EXPERT, K_HEAD_SCALE)
-    wu_q = _flatten_routed_weight(w_up, heads, int(num_experts), D_EXPERT, K_HEAD_FP4)
-    wu_s = _flatten_routed_weight(w_up_scale, heads, int(num_experts), D_EXPERT, K_HEAD_SCALE)
-    wd_q = _flatten_routed_weight(w_down, heads, int(num_experts), D_HEAD, K_EXP_FP4)
-    wd_s = _flatten_routed_weight(w_down_scale, heads, int(num_experts), D_HEAD, K_EXP_SCALE)
+    d_head = int(x_3d.shape[-1])
+    d_expert = int(w_gate.shape[-2])
+    k_head_fp4 = d_head // 2
+    k_head_scale = d_head // MX_GROUP_SIZE
+    k_exp_fp4 = d_expert // 2
+    k_exp_scale = d_expert // MX_GROUP_SIZE
+    wg_q = _flatten_routed_weight(w_gate, heads, int(num_experts), d_expert, k_head_fp4)
+    wg_s = _flatten_routed_weight(w_gate_scale, heads, int(num_experts), d_expert, k_head_scale)
+    wu_q = _flatten_routed_weight(w_up, heads, int(num_experts), d_expert, k_head_fp4)
+    wu_s = _flatten_routed_weight(w_up_scale, heads, int(num_experts), d_expert, k_head_scale)
+    wd_q = _flatten_routed_weight(w_down, heads, int(num_experts), d_head, k_exp_fp4)
+    wd_s = _flatten_routed_weight(w_down_scale, heads, int(num_experts), d_head, k_exp_scale)
 
     device = x_3d.device
     if seq_len == 0:
-        empty = torch.empty((0, heads, D_HEAD), device=device, dtype=torch.bfloat16)
+        empty = torch.empty((0, heads, d_head), device=device, dtype=torch.bfloat16)
         return empty.squeeze(1) if squeeze_output else empty
 
-    out_f32 = torch.zeros((seq_len, heads, D_HEAD), device=device, dtype=torch.float32)
+    out_f32 = torch.zeros((seq_len, heads, d_head), device=device, dtype=torch.float32)
     for h in range(heads):
         _, _, x_h_deq = quantize_mxfp4_act_clip725(x_3d[:, h, :].to(torch.bfloat16), via_bf16=True)
         idx_h = idx_3d[h].to(torch.int64)
@@ -744,7 +783,7 @@ def torch_dense_moe_ffn_w8a8_ref(
     *,
     row_chunk: int = 4096,
 ) -> torch.Tensor:
-    """Hardware-faithful W8A8 reference for unified shared + optional modality experts (OCP MXFP8)."""
+    """Hardware-faithful W8A8 reference for unified shared + optional group experts (OCP MXFP8)."""
     if not is_valid_int(row_chunk) or row_chunk <= 0:
         raise ParametersInvalid(f"row_chunk must be a positive int, got {row_chunk!r}")
     if (
@@ -766,18 +805,20 @@ def torch_dense_moe_ffn_w8a8_ref(
             "w_shared_fc1/scale and w_shared_fc2/scale must be 3D tensors with matching expert count N"
         )
     m_sh = int(x_shared.shape[0])
+    d_hidden_sh = int(x_shared.shape[-1])
+    d_inter_sh = int(w_shared_fc2.shape[-1])
     n_shared = int(w_shared_fc1.shape[0])
     group_sizes_3 = parse_shared_group_sizes(m_sh, shared_group_sizes, n_shared)
     if m_sh == 0:
-        return torch.empty((0, D_HIDDEN_SHARED), dtype=torch.bfloat16, device=x_shared.device)
+        return torch.empty((0, d_hidden_sh), dtype=torch.bfloat16, device=x_shared.device)
 
     w_sh1 = dequantize_mxfp8_to_f32(w_shared_fc1[0], w_shared_fc1_scale[0])
     w_sh2 = dequantize_mxfp8_to_f32(w_shared_fc2[0], w_shared_fc2_scale[0])
-    w_sh1_g_t = w_sh1[:D_INTER_SHARED].t().contiguous()
-    w_sh1_u_t = w_sh1[D_INTER_SHARED:].t().contiguous()
+    w_sh1_g_t = w_sh1[:d_inter_sh].t().contiguous()
+    w_sh1_u_t = w_sh1[d_inter_sh:].t().contiguous()
     w_sh2_t = w_sh2.t().contiguous()
 
-    out_bf16 = torch.empty((m_sh, D_HIDDEN_SHARED), dtype=torch.bfloat16, device=x_shared.device)
+    out_bf16 = torch.empty((m_sh, d_hidden_sh), dtype=torch.bfloat16, device=x_shared.device)
     if n_shared > 1:
         n_groups = n_shared - 1
         cursor = 0
@@ -787,8 +828,8 @@ def torch_dense_moe_ffn_w8a8_ref(
                 continue
             wm1 = dequantize_mxfp8_to_f32(w_shared_fc1[1 + mod_id], w_shared_fc1_scale[1 + mod_id])
             wm2 = dequantize_mxfp8_to_f32(w_shared_fc2[1 + mod_id], w_shared_fc2_scale[1 + mod_id])
-            wm1_g_t = wm1[:D_INTER_SHARED].t().contiguous()
-            wm1_u_t = wm1[D_INTER_SHARED:].t().contiguous()
+            wm1_g_t = wm1[:d_inter_sh].t().contiguous()
+            wm1_u_t = wm1[d_inter_sh:].t().contiguous()
             wm2_t = wm2.t().contiguous()
             for c0 in range(0, sz, row_chunk):
                 c1 = min(c0 + row_chunk, sz)

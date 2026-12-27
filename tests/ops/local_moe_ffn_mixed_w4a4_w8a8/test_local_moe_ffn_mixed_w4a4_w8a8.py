@@ -72,6 +72,26 @@ def test_assert_close_rejects_single_element_perturbation():
     with pytest.raises(AssertionError, match="max_abs="):
         _assert_close("SinglePoint_513_3_256", got, ref)
 
+    # Per-element ULP threshold: tied max_abs=0.125 at ref=16 vs ref=0 in both permutations (CPU + NPU large=True)
+    for target_dev, large_flag in ((torch.device("cpu"), False), (torch.device("npu"), True)):
+        ref_ulp = torch.full((1, 512), 16.0, dtype=torch.bfloat16, device=target_dev)
+        ref_ulp[0, 1] = 0.0
+        got_ulp = ref_ulp.clone()
+        got_ulp[0, 0] = 16.125
+        got_ulp[0, 1] = 0.125
+        ref_swap = ref_ulp.clone()
+        ref_swap[0, 0], ref_swap[0, 1] = ref_ulp[0, 1].clone(), ref_ulp[0, 0].clone()
+        got_swap = got_ulp.clone()
+        got_swap[0, 0], got_swap[0, 1] = got_ulp[0, 1].clone(), got_ulp[0, 0].clone()
+        got_valid = ref_ulp.clone()
+        got_valid[0, 0] = 16.125
+        with pytest.raises(AssertionError, match=r"worst_coord=\(0, 1\).*limit=0\.1"):
+            _assert_close("Mixed_ULP_Perm1", got_ulp, ref_ulp, large=large_flag)
+        with pytest.raises(AssertionError, match=r"worst_coord=\(0, 0\).*limit=0\.1"):
+            _assert_close("Mixed_ULP_Perm2", got_swap, ref_swap, large=large_flag)
+        ok_m = _assert_close("Mixed_ULP_ValidOnly", got_valid, ref_ulp, large=large_flag)
+        assert ok_m["max_abs"] == pytest.approx(0.125) and ok_m["limit"] == pytest.approx(4.0)
+
 
 def test_mixed_w4a4_w8a8_dispatch_raw_and_quant_modes_npu():
     device = torch.device("npu")

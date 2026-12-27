@@ -87,6 +87,8 @@ add_library(PTAExtensionOPS SHARED
     ./plugin/sol_attn.cpp
     ./plugin/local_moe_ffn_bf16.cpp
     ./plugin/local_moe_ffn_mixed_w4a4_w8a8.cpp
+    ./plugin/local_moe_ffn_w8a8.cpp
+    ./plugin/local_moe_ffn_w4a4.cpp
     ./plugin/moe_gating_top_k.cpp)
 
 target_compile_features(PTAExtensionOPS PRIVATE cxx_std_17)

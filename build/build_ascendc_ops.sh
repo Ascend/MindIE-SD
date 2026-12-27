@@ -20,6 +20,9 @@ CHECK_COMPATIBLE="true"
 ASAN="false"
 COV="false"
 VERBOSE="false"
+ascend_op_name=""
+ascend_compute_unit=""
+ascend_exclude_op_name=""
 # SKIP_ALL_OPS_PLUGIN_BUILD: CI 下发（fingerprint 命中时置 1）。=1 且算子编译产物完整时，
 # 走 make 增量路径跳过 kernel 编译（产物由 CI 从 OBS 缓存恢复）；产物缺失时自动降级全量编译。
 SKIP_ALL_OPS_PLUGIN_BUILD=${SKIP_ALL_OPS_PLUGIN_BUILD:-0}
@@ -45,6 +48,8 @@ function help_info() {
     echo
     echo "-c|--compute-unit    Specifies the chip type. If there are multiple values, separate them with semicolons and use quotation marks. The default is ascend910b."
     echo "                     For example: -c \"ascend910b\" or -c \"ascend910b;ascend310p;ascend950\""
+    echo
+    echo "-e|--exclude-op-name Specifies operators to exclude even when -n is ALL/all or empty, separated by semicolons."
     echo
     echo "--cov                Compiles with cov."
     echo
@@ -189,6 +194,10 @@ while [[ $# -gt 0 ]]; do
         ascend_compute_unit="$2"
         shift 2
         ;;
+    -e|--exclude-op-name)
+        ascend_exclude_op_name="$2"
+        shift 2
+        ;;
     *)
         help_info
         exit 1
@@ -203,6 +212,8 @@ fi
 if [ -n "${ascend_op_name}" ];then
     CUSTOM_OPTION="${CUSTOM_OPTION} -DASCEND_OP_NAME=${ascend_op_name}"
 fi
+
+CUSTOM_OPTION="${CUSTOM_OPTION} -DASCEND_EXCLUDE_OP_NAME=${ascend_exclude_op_name}"
 
 if [ -n "${ASCEND_HOME_PATH}" ];then
     ASCEND_CANN_PACKAGE_PATH=${ASCEND_HOME_PATH}

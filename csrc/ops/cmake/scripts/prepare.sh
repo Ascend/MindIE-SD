@@ -11,6 +11,7 @@
 
 CPU_NUM=$(($(cat /proc/cpuinfo | grep "^processor" | wc -l)*2))
 JOB_NUM="-j${CPU_NUM}"
+ASCEND_EXCLUDE_OP_NAME=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -70,6 +71,10 @@ while [[ $# -gt 0 ]]; do
         ASCEND_OP_NAME="$2"
         shift 2
         ;;
+    --ascend-exclude-op-name)
+        ASCEND_EXCLUDE_OP_NAME="$2"
+        shift 2
+        ;;
     --op_debug_config)
         OP_DEBUG_CONFIG="$2"
         shift 2
@@ -88,18 +93,20 @@ function clean() {
 }
 
 function convert_string() {
-    local _input=$1
-    _output=$(echo $_input | sed 's/::/;/g')
+    local _input="$1"
+    _output=$(echo "${_input}" | sed 's/::/;/g')
     echo "${_output}"
 }
 
 function set_env() {
-    CONVERT_TILING_KEY="$(convert_string ${TILING_KEY})"
+    CONVERT_TILING_KEY="$(convert_string "${TILING_KEY}")"
 
-    CONVERT_OPS_COMPILE_OPTIONS="$(convert_string ${OPS_COMPILE_OPTIONS})"
+    CONVERT_OPS_COMPILE_OPTIONS="$(convert_string "${OPS_COMPILE_OPTIONS}")"
 
-    CONVERT_ASCEND_COMPUTE_UNIT="$(convert_string ${ASCEND_COMPUTE_UNIT})"
+    CONVERT_ASCEND_COMPUTE_UNIT="$(convert_string "${ASCEND_COMPUTE_UNIT}")"
     export ASCEND_COMPUTE_UNIT="${CONVERT_ASCEND_COMPUTE_UNIT}"
+
+    CONVERT_ASCEND_EXCLUDE_OP_NAME="$(convert_string "${ASCEND_EXCLUDE_OP_NAME}")"
 }
 
 function build() {
@@ -118,7 +125,8 @@ function build() {
         -DOPS_COMPILE_OPTIONS="${CONVERT_OPS_COMPILE_OPTIONS}" \
         -DASCEND_COMPUTE_UNIT=${CONVERT_ASCEND_COMPUTE_UNIT} \
         -DOP_DEBUG_CONFIG=${OP_DEBUG_CONFIG} \
-        -DASCEND_OP_NAME=${ASCEND_OP_NAME}
+        -DASCEND_OP_NAME="${ASCEND_OP_NAME}" \
+        -DASCEND_EXCLUDE_OP_NAME="${CONVERT_ASCEND_EXCLUDE_OP_NAME}"
 
     make ${JOB_NUM} prepare_build
 }

@@ -165,6 +165,7 @@ if (BUILD_OPEN_PROJECT)
     message(STATUS "CCACHE_PROGRAM=${CCACHE_PROGRAM}")
     message(STATUS "ASCEND_COMPUTE_UNIT=${ASCEND_COMPUTE_UNIT}")
     message(STATUS "ASCEND_OP_NAME=${ASCEND_OP_NAME}")
+    message(STATUS "ASCEND_EXCLUDE_OP_NAME=${ASCEND_EXCLUDE_OP_NAME}")
     message(STATUS "TILING_KEY=${TILING_KEY}")
     message(STATUS "TESTS_UT_OPS_TEST=${TESTS_UT_OPS_TEST}")
     message(STATUS "TESTS_EXAMPLE_OPS_TEST=${TESTS_EXAMPLE_OPS_TEST}")
@@ -188,6 +189,7 @@ if (BUILD_OPEN_PROJECT)
         endif ()
 
         string(REPLACE ";" "::" EP_ASCEND_COMPUTE_UNIT "${ASCEND_COMPUTE_UNIT}")
+        string(REPLACE ";" "::" EP_ASCEND_EXCLUDE_OP_NAME "${ASCEND_EXCLUDE_OP_NAME}")
 
         execute_process(COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cmake/scripts/prepare.sh
                 -s ${CMAKE_CURRENT_SOURCE_DIR}
@@ -205,6 +207,7 @@ if (BUILD_OPEN_PROJECT)
                 --ascend-compute_unit ${EP_ASCEND_COMPUTE_UNIT}
                 --op_debug_config ${OP_DEBUG_CONFIG}
                 --ascend-op-name "${ASCEND_OP_NAME}"
+                --ascend-exclude-op-name "${EP_ASCEND_EXCLUDE_OP_NAME}"
                 RESULT_VARIABLE result
                 OUTPUT_STRIP_TRAILING_WHITESPACE
                 OUTPUT_VARIABLE PREPARE_BUILD_OUTPUT_VARIABLE)

@@ -26,6 +26,7 @@ from tests.UT.layers.mhmoe.mhmoe_ref_common import (
     D_HIDDEN_SHARED,
     D_INTER_SHARED,
     EXP_ARG_CAP,
+    MIXED_REF_PROFILES,
     SWIGLU_ALPHA,
     SWIGLU_LIMIT,
 )
@@ -95,12 +96,40 @@ def _assert_close(
         }
 
     diff = (a - g).abs()
-    worst = int(diff.argmax().item())
-    max_abs = float(diff[worst].item())
+    info = torch.finfo(got.dtype)
+    eps_exp = int(round(math.log2(info.eps)))
+    if large:
+        abs_ref_f32 = g.abs().to(torch.float32).clamp(min=info.tiny)
+        exp_i32 = torch.bitwise_right_shift(abs_ref_f32.view(torch.int32), 23) - 127
+        biased_32ulp = exp_i32 + (eps_exp + 5 + 127)
+        ulp32_tensor = torch.where(
+            biased_32ulp > 0,
+            torch.bitwise_left_shift(biased_32ulp.clamp(min=1, max=254), 23).view(torch.float32),
+            torch.zeros_like(abs_ref_f32),
+        )
+        limit_tensor = ulp32_tensor.clamp(min=float(absolute_floor))
+    else:
+        _, exp_frexp = torch.frexp(g.abs().clamp(min=info.tiny))
+        ulp_tensor = torch.ldexp(torch.full_like(g, info.eps), exp_frexp - 1)
+        limit_tensor = torch.clamp(32.0 * ulp_tensor, min=float(absolute_floor))
+
+    exceeded = diff > limit_tensor
+    exceeded_count = int(exceeded.sum().item())
+    max_abs = float(diff.max().item())
+    if exceeded_count > 0:
+        excess_ratio = torch.where(
+            exceeded,
+            diff / limit_tensor.clamp(min=float(info.tiny)),
+            torch.full_like(diff, -1.0),
+        )
+        worst = int(excess_ratio.argmax().item())
+    else:
+        worst = int(diff.argmax().item())
+
+    worst_err = float(diff[worst].item())
     got_worst = float(a[worst].item())
     ref_worst = float(g[worst].item())
     value = abs(ref_worst)
-    info = torch.finfo(got.dtype)
     exponent = math.floor(math.log2(value)) if value >= info.tiny else math.log2(info.tiny)
     ulp = math.ldexp(info.eps, int(exponent))
     limit = max(absolute_floor, 32 * ulp)
@@ -117,14 +146,15 @@ def _assert_close(
     coord = _coordinate(worst, tuple(got.shape))
     detail = (
         f"[{label}] worst_coord={coord} actual={got_worst:.9g} golden={ref_worst:.9g} "
-        f"max_abs={max_abs:.6g} limit={limit:.6g} ulp={ulp:.6g} "
+        f"worst_err={worst_err:.6g} limit={limit:.6g} ulp={ulp:.6g} "
+        f"max_abs={max_abs:.6g} exceeded_count={exceeded_count} "
         f"matched_ratio={matched_ratio:.6f} norm_ratio={norm_ratio:.6f} "
         f"cos={cos:.7f} rel_l2={rel_l2:.3e}"
     )
     assert matched_ratio >= required_matched_ratio, (
         f"{detail}; matched_ratio={matched_ratio:.6f} < {required_matched_ratio}"
     )
-    assert max_abs <= limit, f"{detail}; max_abs={max_abs:.6g} > limit={limit:.6g}"
+    assert exceeded_count == 0, f"{detail}; worst_err={worst_err:.6g} > limit={limit:.6g}"
     assert norm_ratio_range[0] <= norm_ratio <= norm_ratio_range[1], (
         f"{detail}; norm_ratio={norm_ratio:.6f} outside {list(norm_ratio_range)}"
     )
@@ -189,11 +219,12 @@ def _swiglu7_bf16(gate_bf16: torch.Tensor, up_bf16: torch.Tensor) -> torch.Tenso
 
 
 def _bf16_routed_ref(x, probs, idx, num_experts, wg, wu, wd) -> torch.Tensor:
-    s_len, heads, _ = x.shape
-    wg_3d = wg.view(heads * num_experts, D_HEAD, D_EXPERT)
-    wu_3d = wu.view(heads * num_experts, D_HEAD, D_EXPERT)
-    wd_3d = wd.view(heads * num_experts, D_EXPERT, D_HEAD)
-    out_f32 = torch.zeros((s_len, heads, D_HEAD), device=x.device, dtype=torch.float32)
+    s_len, heads, d_head = x.shape
+    d_expert = int(wg.shape[-1])
+    wg_3d = wg.view(heads * num_experts, d_head, d_expert)
+    wu_3d = wu.view(heads * num_experts, d_head, d_expert)
+    wd_3d = wd.view(heads * num_experts, d_expert, d_head)
+    out_f32 = torch.zeros((s_len, heads, d_head), device=x.device, dtype=torch.float32)
     for h in range(heads):
         x_h = x[:, h, :].to(torch.bfloat16)
         idx_h = idx[h].to(torch.int64)
@@ -223,7 +254,8 @@ def _bf16_routed_ref(x, probs, idx, num_experts, wg, wu, wd) -> torch.Tensor:
 
 def _bf16_dense_ref(x_sh, wsh1, wsh2, group_sizes, *, row_chunk: int = 4096) -> torch.Tensor:
     m_sh = int(x_sh.shape[0])
-    out = torch.empty((m_sh, D_HIDDEN_SHARED), dtype=torch.bfloat16, device=x_sh.device)
+    d_hidden_sh = int(x_sh.shape[-1])
+    out = torch.empty((m_sh, d_hidden_sh), dtype=torch.bfloat16, device=x_sh.device)
     g0 = wsh1[0, 0::2].float().t().contiguous()
     u0 = wsh1[0, 1::2].float().t().contiguous()
     d0 = wsh2[0].float().t().contiguous()
@@ -263,39 +295,41 @@ def _make_inputs(
     routed_4d: bool = False,
     x_2d: bool = False,
     skew_experts: list[int] | None = None,
+    d_head: int = D_HEAD,
     seed: int = 101,
 ):
+    d_expert, top_k, d_hidden_sh, d_inter_sh = MIXED_REF_PROFILES[d_head]
     gen = torch.Generator(device="cpu").manual_seed(seed)
     total_e = heads * num_experts
 
     if x_2d:
         assert heads == 1
-        x = (torch.randn((s_len, D_HEAD), generator=gen) * 0.2).to(torch.bfloat16).to(device)
+        x = (torch.randn((s_len, d_head), generator=gen) * 0.2).to(torch.bfloat16).to(device)
         if s_len > 0:
             if skew_experts is not None:
                 pool = torch.tensor(skew_experts, dtype=torch.int32)
-                idx = pool[torch.randint(0, len(skew_experts), (s_len, 6), generator=gen)].to(device)
+                idx = pool[torch.randint(0, len(skew_experts), (s_len, top_k), generator=gen)].to(device)
             else:
-                idx = torch.randint(0, num_experts, (s_len, 6), generator=gen, dtype=torch.int32).to(device)
-            probs = torch.softmax(torch.randn((s_len, 6), generator=gen), dim=-1).to(device)
+                idx = torch.randint(0, num_experts, (s_len, top_k), generator=gen, dtype=torch.int32).to(device)
+            probs = torch.softmax(torch.randn((s_len, top_k), generator=gen), dim=-1).to(device)
         else:
-            idx = torch.zeros((0, 6), dtype=torch.int32, device=device)
-            probs = torch.zeros((0, 6), dtype=torch.float32, device=device)
+            idx = torch.zeros((0, top_k), dtype=torch.int32, device=device)
+            probs = torch.zeros((0, top_k), dtype=torch.float32, device=device)
     else:
-        x = (torch.randn((s_len, heads, D_HEAD), generator=gen) * 0.2).to(torch.bfloat16).to(device)
+        x = (torch.randn((s_len, heads, d_head), generator=gen) * 0.2).to(torch.bfloat16).to(device)
         if s_len > 0:
             if skew_experts is not None:
                 pool = torch.tensor(skew_experts, dtype=torch.int32)
-                idx = pool[torch.randint(0, len(skew_experts), (heads, s_len, 6), generator=gen)].to(device)
+                idx = pool[torch.randint(0, len(skew_experts), (heads, s_len, top_k), generator=gen)].to(device)
             else:
-                idx = torch.randint(0, num_experts, (heads, s_len, 6), generator=gen, dtype=torch.int32).to(device)
-            probs = torch.softmax(torch.randn((heads, s_len, 6), generator=gen), dim=-1).to(device)
+                idx = torch.randint(0, num_experts, (heads, s_len, top_k), generator=gen, dtype=torch.int32).to(device)
+            probs = torch.softmax(torch.randn((heads, s_len, top_k), generator=gen), dim=-1).to(device)
         else:
-            idx = torch.zeros((heads, 0, 6), dtype=torch.int32, device=device)
-            probs = torch.zeros((heads, 0, 6), dtype=torch.float32, device=device)
+            idx = torch.zeros((heads, 0, top_k), dtype=torch.int32, device=device)
+            probs = torch.zeros((heads, 0, top_k), dtype=torch.float32, device=device)
 
-    wg_shape = (heads, num_experts, D_HEAD, D_EXPERT) if routed_4d else (total_e, D_HEAD, D_EXPERT)
-    wd_shape = (heads, num_experts, D_EXPERT, D_HEAD) if routed_4d else (total_e, D_EXPERT, D_HEAD)
+    wg_shape = (heads, num_experts, d_head, d_expert) if routed_4d else (total_e, d_head, d_expert)
+    wd_shape = (heads, num_experts, d_expert, d_head) if routed_4d else (total_e, d_expert, d_head)
     w_gate = (torch.randn(wg_shape, generator=gen) * 0.04).to(torch.bfloat16).to(device)
     w_up = (torch.randn(wg_shape, generator=gen) * 0.04).to(torch.bfloat16).to(device)
     w_down = (torch.randn(wd_shape, generator=gen) * 0.04).to(torch.bfloat16).to(device)
@@ -303,16 +337,12 @@ def _make_inputs(
     if with_shared:
         resolved_m_sh = sum(shared_group_sizes) if shared_group_sizes is not None else int(m_sh or 0)
         n_shared = 1 if shared_group_sizes is None else 1 + len(shared_group_sizes)
-        x_sh = (torch.randn((resolved_m_sh, D_HIDDEN_SHARED), generator=gen) * 0.15).to(torch.bfloat16).to(device)
+        x_sh = (torch.randn((resolved_m_sh, d_hidden_sh), generator=gen) * 0.15).to(torch.bfloat16).to(device)
         w_shared_fc1 = (
-            (torch.randn((n_shared, 2 * D_INTER_SHARED, D_HIDDEN_SHARED), generator=gen) * 0.03)
-            .to(torch.bfloat16)
-            .to(device)
+            (torch.randn((n_shared, 2 * d_inter_sh, d_hidden_sh), generator=gen) * 0.03).to(torch.bfloat16).to(device)
         )
         w_shared_fc2 = (
-            (torch.randn((n_shared, D_HIDDEN_SHARED, D_INTER_SHARED), generator=gen) * 0.03)
-            .to(torch.bfloat16)
-            .to(device)
+            (torch.randn((n_shared, d_hidden_sh, d_inter_sh), generator=gen) * 0.03).to(torch.bfloat16).to(device)
         )
     else:
         x_sh, w_shared_fc1, w_shared_fc2 = None, None, None

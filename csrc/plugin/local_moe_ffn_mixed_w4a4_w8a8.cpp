@@ -23,42 +23,80 @@
 namespace {
 
 constexpr std::string_view kLocalMoeFfnMixedW4a4W8a8OpName = "aclnnLocalMoeFfnMixedW4a4W8a8";
+constexpr std::string_view kLocalMoeFfnMixedW4a4W8a8D512OpName = "aclnnLocalMoeFfnMixedW4a4W8a8D512";
 
 constexpr int64_t kMaxNumAic = 32;
 constexpr int64_t kMaxExpertsPerHead = 256;
 constexpr int64_t kMaxOwnExpertsFused = 96;
 constexpr int64_t kTileM = 256;
-constexpr int64_t kTopK = 6;
-constexpr int64_t kDHead = 256;
-constexpr int64_t kDExpert = 1280;
-constexpr int64_t kNumNChunks128 = kDExpert / 128;
-constexpr int64_t kNumKChunksGmm2 = kDExpert / 256;
 constexpr int64_t kMaxFusedHeads = 13;
-constexpr int64_t kDHiddenSh = 3072;
-constexpr int64_t kDInterSh = 1280;
-constexpr int64_t kShFc1Rows = 2 * kDInterSh;
-constexpr int64_t kNumModalities = 3;
-constexpr int64_t kMaxSharedExperts = 1 + kNumModalities;
+constexpr int64_t kNumSharedGroups = 3;
+constexpr int64_t kMaxSharedExperts = 1 + kNumSharedGroups;
 constexpr int64_t kTileMSh = 128;
 constexpr int64_t kShHCols = 256;
 constexpr int64_t kShScaleCols = 8;
-constexpr int64_t kShMaxTilesPerGroup = 20;
 constexpr int64_t kTileSchedCols = 4;
 constexpr int64_t kMetaOutCols = 16;
 constexpr int64_t kAlign16 = 16;
-constexpr int64_t kKHeadFp4 = kDHead / 2;
-constexpr int64_t kKHeadScale = kDHead / 32;
-constexpr int64_t kKExpFp4 = kDExpert / 2;
-constexpr int64_t kKExpScale = kDExpert / 32;
-constexpr int64_t kKShScale = kDHiddenSh / 32;
+constexpr int64_t kInt32Max = std::numeric_limits<int32_t>::max();
 
-constexpr int64_t kMaxNCap = std::numeric_limits<int32_t>::max() / kDHead;
+struct MixedSpec {
+    int64_t dHead;
+    int64_t dExpert;
+    int64_t topK;
+    int64_t dHiddenSh;
+    int64_t dInterSh;
+    int64_t gmm2ChunkK;
+    int64_t shMaxTilesPerGroup;
+    bool sortedOutputInt64;
+};
+
+constexpr MixedSpec kSpecD256 = {256, 1280, 6, 3072, 1280, 256, 20, false};
+constexpr MixedSpec kSpecD512 = {512, 2048, 8, 6144, 2048, 512, 96, true};
 
 inline int64_t Align16(int64_t v) { return ((v + kAlign16 - 1) / kAlign16) * kAlign16; }
 
 inline void CheckSameDevice(const at::Tensor &ref, const at::Tensor &t, const char *opName, const char *name) {
     TORCH_CHECK(t.device() == ref.device(), opName, " device mismatch: ", name, " is on ", t.device(), ", expected ",
         ref.device());
+}
+
+inline void CheckSharedGroupSizesSum(int64_t m0, int64_t m1, int64_t m2, int64_t mSh, const char *opLabel) {
+    const bool ok0 = (m0 >= 0 && m0 <= mSh);
+    const int64_t rem1 = ok0 ? (mSh - m0) : 0;
+    const bool ok1 = ok0 && (m1 >= 0 && m1 <= rem1);
+    const int64_t rem2 = ok1 ? (rem1 - m1) : 0;
+    const bool ok2 = ok1 && (m2 == rem2);
+    TORCH_CHECK(
+        ok2, opLabel, ": shared_group_sizes (", m0, ", ", m1, ", ", m2, ") must be nonnegative and sum to M_sh=", mSh);
+}
+
+inline void CheckTopkIndicesRange(const at::Tensor &topkIndices, int64_t numExperts, const char *opLabel) {
+    if (topkIndices.numel() == 0) {
+        return;
+    }
+    const auto [minVal, maxVal] = at::aminmax(topkIndices);
+    const int64_t lo = minVal.item<int64_t>();
+    const int64_t hi = maxVal.item<int64_t>();
+    TORCH_CHECK(lo >= 0 && hi < numExperts, opLabel, ": topk_indices values must be in [0, ", numExperts,
+        "), got range [", lo, ", ", hi, "]");
+}
+
+inline int64_t ComputeShPredrainWaves(
+    int64_t numAic, int64_t H, int64_t S, int64_t mMax, int64_t nShStripes, int64_t topK) {
+    const int64_t nShWaves = (mMax + 1) / 2;
+    const int64_t nShHChunks = nShStripes / 2;
+    const int64_t estRoutedSteps = (H * S * topK) / (kTileM * numAic);
+    const int64_t shDrainSteps = mMax * nShHChunks;
+    if (estRoutedSteps >= shDrainSteps) {
+        return 0;
+    }
+    const double tUpMs = static_cast<double>(mMax * nShStripes) * 0.010;
+    const double tRouteMs = 0.40 + static_cast<double>(H * S) * 1.17e-5;
+    if (tUpMs > tRouteMs + 0.20 && nShWaves > 1) {
+        return nShWaves - 1;
+    }
+    return 0;
 }
 
 } // namespace
@@ -83,9 +121,25 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
     CheckSameDevice(x, w_down, kOpLabel, "w_down");
     CheckSameDevice(x, w_down_scale, kOpLabel, "w_down_scale");
 
-    TORCH_CHECK((x.dim() == 2 || x.dim() == 3) && x.size(x.dim() - 1) == kDHead && x.scalar_type() == at::kBFloat16,
-        kOpLabel, ": x must be BF16 [S, ", kDHead, "] or [S, H, ", kDHead, "], got shape=", x.sizes(),
+    TORCH_CHECK((x.dim() == 2 || x.dim() == 3) && x.scalar_type() == at::kBFloat16 &&
+            (x.size(x.dim() - 1) == kSpecD256.dHead || x.size(x.dim() - 1) == kSpecD512.dHead),
+        kOpLabel, ": x must be BF16 [S, D] or [S, H, D] with D in {256, 512}, got shape=", x.sizes(),
         " dtype=", x.scalar_type());
+    const MixedSpec &spec = (x.size(x.dim() - 1) == kSpecD512.dHead) ? kSpecD512 : kSpecD256;
+    const int64_t kDHead = spec.dHead;
+    const int64_t kDExpert = spec.dExpert;
+    const int64_t kTopK = spec.topK;
+    const int64_t kDHiddenSh = spec.dHiddenSh;
+    const int64_t kDInterSh = spec.dInterSh;
+    const int64_t kNumNChunks128 = kDExpert / 128;
+    const int64_t kNumKChunksGmm2 = kDExpert / spec.gmm2ChunkK;
+    const int64_t kShFc1Rows = 2 * kDInterSh;
+    const int64_t kKHeadFp4 = kDHead / 2;
+    const int64_t kKHeadScale = kDHead / 32;
+    const int64_t kKExpFp4 = kDExpert / 2;
+    const int64_t kKExpScale = kDExpert / 32;
+    const int64_t kKShScale = kDHiddenSh / 32;
+
     const bool squeezeOutput = (x.dim() == 2);
     int64_t S = x.size(0);
     int64_t H = squeezeOutput ? 1 : x.size(1);
@@ -100,9 +154,19 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
     TORCH_CHECK(eTotal <= V * kMaxOwnExpertsFused, kOpLabel, " requires H * num_experts <= ", V * kMaxOwnExpertsFused,
         ", got ", eTotal);
 
-    const int64_t maxNRaw = kMaxNCap - 15 * eTotal - 16;
-    TORCH_CHECK(maxNRaw >= 0 && S <= maxNRaw / (H * kTopK), kOpLabel, ": N_cap exceeds int32 row-offset limit (",
-        kMaxNCap, ") for D_HEAD=", kDHead);
+    if (spec.sortedOutputInt64) {
+        const int64_t maxNRaw = kInt32Max - 15 * eTotal - 16;
+        TORCH_CHECK(maxNRaw >= 0 && S <= maxNRaw / (H * kTopK), kOpLabel, ": N_cap exceeds int32 row-index limit (",
+            kInt32Max, ")");
+        const int64_t maxRowsByFlat = kInt32Max / kDHead + 1;
+        TORCH_CHECK(S <= maxRowsByFlat / H, kOpLabel, ": x_flat/out_routed row-start offset exceeds int32 limit (",
+            kInt32Max, ") for D_HEAD=", kDHead);
+    } else {
+        const int64_t maxNCap = kInt32Max / kDHead;
+        const int64_t maxNRaw = maxNCap - 15 * eTotal - 16;
+        TORCH_CHECK(maxNRaw >= 0 && S <= maxNRaw / (H * kTopK), kOpLabel, ": N_cap exceeds int32 row-offset limit (",
+            maxNCap, ") for D_HEAD=", kDHead);
+    }
     const int64_t nRaw = H * S * kTopK;
     int64_t nCap = nRaw + 15 * eTotal + 16;
 
@@ -110,14 +174,14 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
         ((squeezeOutput && topk_indices.dim() == 2 && topk_indices.size(0) == S && topk_indices.size(1) == kTopK) ||
             (topk_indices.dim() == 3 && topk_indices.size(0) == H && topk_indices.size(1) == S &&
                 topk_indices.size(2) == kTopK));
-    TORCH_CHECK(idxOk, kOpLabel, ": topk_indices must be int32 [", H, ", ", S, ", ", kTopK,
-        "] (or [S, 6] when x is 2D), got shape=", topk_indices.sizes(), " dtype=", topk_indices.scalar_type());
+    TORCH_CHECK(idxOk, kOpLabel, ": topk_indices must be int32 [", H, ", ", S, ", ", kTopK, "] (or [S, ", kTopK,
+        "] when x is 2D), got shape=", topk_indices.sizes(), " dtype=", topk_indices.scalar_type());
     const bool probsOk = topk_probs.scalar_type() == at::kFloat &&
         ((squeezeOutput && topk_probs.dim() == 2 && topk_probs.size(0) == S && topk_probs.size(1) == kTopK) ||
             (topk_probs.dim() == 3 && topk_probs.size(0) == H && topk_probs.size(1) == S &&
                 topk_probs.size(2) == kTopK));
-    TORCH_CHECK(probsOk, kOpLabel, ": topk_probs must be float32 [", H, ", ", S, ", ", kTopK,
-        "] (or [S, 6] when x is 2D), got shape=", topk_probs.sizes(), " dtype=", topk_probs.scalar_type());
+    TORCH_CHECK(probsOk, kOpLabel, ": topk_probs must be float32 [", H, ", ", S, ", ", kTopK, "] (or [S, ", kTopK,
+        "] when x is 2D), got shape=", topk_probs.sizes(), " dtype=", topk_probs.scalar_type());
 
     auto checkRoutedU8 = [&](const at::Tensor &t, int64_t d0, int64_t d1, const char *name) {
         const bool ok = t.is_contiguous() && t.scalar_type() == at::kByte &&
@@ -160,6 +224,8 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
             " dtype=", xSharedT.scalar_type());
         mSh = xSharedT.size(0);
         mShBuf = std::max<int64_t>(1, mSh);
+        TORCH_CHECK(mShBuf <= kInt32Max / kDHiddenSh, kOpLabel, ": x_shared elements exceed int32 offset limit (",
+            kInt32Max, ")");
 
         TORCH_CHECK(hw1q && hw1s && hw2q && hw2s, kOpLabel,
             ": w_shared_fc1, w_shared_fc1_scale, w_shared_fc2, and w_shared_fc2_scale must all be provided "
@@ -197,15 +263,14 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
         } else {
             const at::IntArrayRef sizes = *shared_group_sizes;
             const int64_t nGroups = static_cast<int64_t>(sizes.size());
-            TORCH_CHECK(nGroups >= 1 && nGroups <= kNumModalities, kOpLabel, ": shared_group_sizes must have 1 to ",
-                kNumModalities, " entries, got ", nGroups);
+            TORCH_CHECK(nGroups >= 1 && nGroups <= kNumSharedGroups, kOpLabel, ": shared_group_sizes must have 1 to ",
+                kNumSharedGroups, " entries, got ", nGroups);
             TORCH_CHECK(nShared == 1 + nGroups, kOpLabel, ": shared expert count N=", nShared,
                 " must equal 1 + len(shared_group_sizes) (", 1 + nGroups, ")");
             M0 = sizes[0];
             M1 = (nGroups > 1) ? sizes[1] : 0;
             M2 = (nGroups > 2) ? sizes[2] : 0;
-            TORCH_CHECK(M0 >= 0 && M1 >= 0 && M2 >= 0 && (M0 + M1 + M2) == mSh, kOpLabel, ": shared_group_sizes (", M0,
-                ", ", M1, ", ", M2, ") must be nonnegative and sum to M_sh=", mSh);
+            CheckSharedGroupSizesSum(M0, M1, M2, mSh, kOpLabel);
             hasMod = 1;
         }
     }
@@ -216,10 +281,12 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
     const int64_t totalShTiles = t0Sh + t1Sh + t2Sh;
     int64_t mMax = std::max<int64_t>(1, (totalShTiles + G - 1) / G);
     const int64_t nShStripes = (hasMod != 0) ? (2 * kNumNChunks128) : kNumNChunks128;
-    TORCH_CHECK(mMax <= kShMaxTilesPerGroup, kOpLabel, ": M_max=", mMax, " tiles/AIC (G=", G, ") exceeds limit ",
-        kShMaxTilesPerGroup);
+    TORCH_CHECK(mMax <= spec.shMaxTilesPerGroup, kOpLabel, ": M_max=", mMax, " tiles/AIC (G=", G, ") exceeds limit ",
+        spec.shMaxTilesPerGroup);
 
     int64_t shHSlots = std::max<int64_t>(1, G * mMax * (nShStripes / 2));
+    TORCH_CHECK(
+        shHSlots <= kInt32Max / (kTileMSh * kShHCols), kOpLabel, ": sh_h_ws elements exceed int32 offset limit");
 
     int64_t g2TileM = G * 2 * kTileM;
     int64_t g2Hrows = G * 2 * (kNumKChunksGmm2 * kTileM);
@@ -227,13 +294,17 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
     int64_t ehPad = Align16(num_experts);
     int64_t vH = H * V;
     int64_t ePad = Align16(eTotal);
-    int64_t sSix = S * kTopK;
-    int64_t sPadSix = Align16(S) * kTopK;
+    int64_t sTopk = S * kTopK;
+    int64_t sPadTopk = Align16(S) * kTopK;
     int64_t tCap = (nRaw + kTileM - 1) / kTileM + eTotal + 16;
     int64_t hDhead = H * kDHead;
     int64_t R = S * H;
 
     const c10::DeviceGuard deviceGuard(x.device());
+    at::Tensor topk2d = topk_indices.contiguous().view({H, sTopk});
+    if (spec.sortedOutputInt64) {
+        CheckTopkIndicesRange(topk2d, num_experts, kOpLabel);
+    }
     auto bf16Opts = x.options().dtype(at::kBFloat16);
     auto u8Opts = x.options().dtype(at::kByte);
     auto i32Opts = x.options().dtype(at::kInt);
@@ -255,7 +326,7 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
     at::Tensor wModFc2Q2d;
     at::Tensor wModFc2S2d;
     if (!hasXShared) {
-        // When x_shared is None, M_sh=0 -> my_sh_tiles=0, so the kernel never reads shared/modality GM pointers.
+        // When x_shared is None, M_sh=0 -> my_sh_tiles=0, so the kernel never reads shared/group GM pointers.
         at::Tensor dummyU8 = at::empty({1, 1}, u8Opts);
         wShFc1Q2d = dummyU8;
         wShFc1S2d = dummyU8;
@@ -289,8 +360,7 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
     }
 
     at::Tensor xFlat = x.contiguous().view({R, kDHead});
-    at::Tensor topk2d = topk_indices.contiguous().view({H, sSix});
-    at::Tensor probs2d = topk_probs.contiguous().view({H, sSix});
+    at::Tensor probs2d = topk_probs.contiguous().view({H, sTopk});
     at::Tensor xSharedC = (mSh > 0) ? x_shared->contiguous() : at::zeros({1, kDHiddenSh}, bf16Opts);
 
     at::Tensor sortedOutput = at::empty({nCap, kDHead}, bf16Opts);
@@ -299,18 +369,28 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_mixed_w4a4_w8a8_mindie_sd_impl_
     at::Tensor xSharedE4m3 = at::empty({mShBuf, kDHiddenSh}, u8Opts);
     at::Tensor xSharedScale = at::empty({mShBuf, kKShScale}, u8Opts);
     at::Tensor sortedTokenRow = at::empty({1, nCap}, i32Opts);
-    at::Tensor rowToSortedPos = at::empty({H, sPadSix}, i32Opts);
+    at::Tensor rowToSortedPos = at::empty({H, sPadTopk}, i32Opts);
     at::Tensor tileSched = at::empty({tCap, kTileSchedCols}, i32Opts);
     at::Tensor metaOut = at::empty({1, kMetaOutCols}, i32Opts);
     at::Tensor outRouted = at::empty({S, H, kDHead}, bf16Opts);
     at::Tensor outRouted2d = outRouted.view({S, hDhead});
     at::Tensor outSharedBuf = at::empty({mShBuf, kDHiddenSh}, bf16Opts);
 
-    EXEC_NPU_CMD<kLocalMoeFfnMixedW4a4W8a8OpName>(xFlat, topk2d, probs2d, wGateQ2d, wGateS2d, wUpQ2d, wUpS2d, wDownQ2d,
-        wDownS2d, xSharedC, wShFc1Q2d, wShFc1S2d, wShFc2Q2d, wShFc2S2d, wModFc1Q2d, wModFc1S2d, wModFc2Q2d, wModFc2S2d,
-        G, V, g2TileM, g2Hrows, H, S, ePerH, ehPad, vH, ePad, sSix, sPadSix, nCap, tCap, hDhead, R, eTotal, mSh, mShBuf,
-        M0, M1, M2, mMax, shHSlots, hasMod, sortedOutput, shHWs, shScaleWs, xSharedE4m3, xSharedScale, sortedTokenRow,
-        rowToSortedPos, tileSched, metaOut, outRouted2d, outSharedBuf);
+    if (spec.sortedOutputInt64) {
+        int64_t shPredrainWaves = (mSh > 0) ? ComputeShPredrainWaves(G, H, S, mMax, nShStripes, kTopK) : 0;
+        EXEC_NPU_CMD<kLocalMoeFfnMixedW4a4W8a8D512OpName>(xFlat, topk2d, probs2d, wGateQ2d, wGateS2d, wUpQ2d, wUpS2d,
+            wDownQ2d, wDownS2d, xSharedC, wShFc1Q2d, wShFc1S2d, wShFc2Q2d, wShFc2S2d, wModFc1Q2d, wModFc1S2d,
+            wModFc2Q2d, wModFc2S2d, G, V, g2TileM, g2Hrows, H, S, ePerH, ehPad, vH, ePad, sTopk, sPadTopk, nCap, tCap,
+            hDhead, R, eTotal, mSh, mShBuf, M0, M1, M2, mMax, shHSlots, hasMod, shPredrainWaves, sortedOutput, shHWs,
+            shScaleWs, xSharedE4m3, xSharedScale, sortedTokenRow, rowToSortedPos, tileSched, metaOut, outRouted2d,
+            outSharedBuf);
+    } else {
+        EXEC_NPU_CMD<kLocalMoeFfnMixedW4a4W8a8OpName>(xFlat, topk2d, probs2d, wGateQ2d, wGateS2d, wUpQ2d, wUpS2d,
+            wDownQ2d, wDownS2d, xSharedC, wShFc1Q2d, wShFc1S2d, wShFc2Q2d, wShFc2S2d, wModFc1Q2d, wModFc1S2d,
+            wModFc2Q2d, wModFc2S2d, G, V, g2TileM, g2Hrows, H, S, ePerH, ehPad, vH, ePad, sTopk, sPadTopk, nCap, tCap,
+            hDhead, R, eTotal, mSh, mShBuf, M0, M1, M2, mMax, shHSlots, hasMod, sortedOutput, shHWs, shScaleWs,
+            xSharedE4m3, xSharedScale, sortedTokenRow, rowToSortedPos, tileSched, metaOut, outRouted2d, outSharedBuf);
+    }
 
     at::Tensor outShared = (mSh == 0) ? outSharedBuf.slice(0, 0, 0) : outSharedBuf;
     return std::make_tuple(squeezeOutput ? outRouted.squeeze(1) : outRouted, outShared);
