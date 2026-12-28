@@ -2,13 +2,21 @@
 
 测试直接调用注册算子 `torch.ops.mindiesd.eagle_quant_block_sparse_attention`。
 需要 Linux、Ascend 950、与当前源码匹配的 CANN / torch_npu / MindIE-SD 构建。
-两种输入均默认使用 `inner_precise=4`，支持 `softmax_lse_flag=0/1`。INT8 Q/K 搭配 FP8 E4M3 V；
-全 MXFP8 Q/K/V 将 P 乘 448 后量化，Cube 的 P scale 固定为 1，输出除以行和的 448 倍。`inner_precise=6` 预留给沿 KV 每 32 个元素计算 P scale 的方案，当前传入会报错。
+两种输入均默认使用 `inner_precise=4`，支持 `softmax_lse_flag=0/1`。
+INT8 Q/K 搭配 FP8 E4M3 V 时，`inner_precise` 选择 Softmax 权重 P 的编码方式。
+
+- `4` 保留原有近似编码，最小码为 1。
+- `6` 用两次 FP16 乘法模拟先以 FP16 乘 448 再按 E4M3 就近舍入，中点远离零，保留零和次正规数。
+
+测试另用双 Cast 作数值参考，先转为 FP32 再乘 448，随后转换为 E4M3，中点取偶。该参考不参与算子分派。
+
+全 MXFP8 Q/K/V 将 P 乘 448 后量化，Cube 的 P scale 固定为 1，输出除以行和的 448 倍。MXFP8 输入仅支持 `inner_precise=4`，传入 `6` 会报错。
 
 ## 场景及输入
 
 - 小 shape 覆盖两种精度的数值、真实算子参数校验及注册算子 FakeTensor 检查。
-  FakeTensor 对 0/1 核对 O、LSE 的元数据，对 -1/2 核对报错；MXFP8 同时验证省略或传错 inner_precise。
+  FakeTensor 对 0/1 核对 O、LSE 的元数据，对 -1/2 核对报错。两种输入均验证省略或传错 `inner_precise`。
+  INT8 另用相同输入对比两种编码下的 O 和 LSE，检查舍入中点、次正规数和长序列中不同峰值位置。
   覆盖 BNSD/TND、D=64/128、O=FP16/BF16、256/257 尾块、KV=512+1、
   多 batch/GQA、dense、全空/部分空稀疏行及零 logits。
   通用参数化用例 `test_small_cpu_golden_and_lse_identity` 对同一输入分别调用 LSE=0/1，按字节比较 O（含正负零）。
@@ -53,7 +61,7 @@
 | 全 MXFP8 | 用每组 E8M0 scale 解码 E4M3 Q/K/V，计算 QK，乘 Fixpipe 系数并转 FP16。 | 使用已解码的 V 计算 PV，最终除以 `448 × gl`。 |
 
 两条路径都按 tile 计算 FP16 行最大值、指数和 DN32 分组归约，在线累计 FP32 行和 `gl`。
-PV 使用乘 448 后按 E4M3 编码的 P，并按行最大值的变化重缩放此前的累加结果。
+PV 使用按所选模式缩放并编码为 E4M3 的 P，并按行最大值的变化重缩放此前的累加结果。
 块内稀疏用例在归约前屏蔽无效 KV，PV 中对应列的 P 取零。
 开启 LSE 时，参考值为最终行最大值 `gm + log(gl)`。空行期望 O=0、LSE=-inf。
 零 logits 用例另用 `log(有效 key 数)` 校验非空行的 LSE。

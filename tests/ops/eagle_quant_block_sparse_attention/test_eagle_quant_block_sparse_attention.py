@@ -9,6 +9,8 @@ import torch
 from tests.ops.device_support import init_test_device, require_support
 from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_attention_accuracy_common import (
     OP,
+    _double_cast_reference,
+    _quantize_probability,
     attributes,
     bit_difference,
     compare,
@@ -185,6 +187,8 @@ CASES += [
 ]
 # Exercise all layout/output keys, aligned and ragged blocks, and empty rows for fixed-scale P.
 CASES += [dict(s, precision="mxfp8") for s in CASES if s["special"] != "q_scale_groups"]
+# Identical inputs across modes, both layouts/output types, and LSE off/on.
+CASES += [dict(s, inner_precise=6) for s in CASES[:4]]
 
 
 # Prefix presence must preserve the upstream O identity between LSE modes.
@@ -291,9 +295,9 @@ def test_reject_invalid_lse_flag(flag, device, request):
 
 
 @pytest.mark.parametrize("layout", ["BNSD", "TND"])
-@pytest.mark.parametrize("precision", ["int8", "mxfp8"])
+@pytest.mark.parametrize("precision,inner_precise", [("int8", 4), ("int8", 6), ("mxfp8", 4)])
 @pytest.mark.parametrize("flag", [-1, 0, 1, 2])
-def test_fake_lse_flag_contract(layout, precision, flag, device):
+def test_fake_lse_flag_contract(layout, precision, inner_precise, flag, device):
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     s = scenario(
@@ -304,6 +308,7 @@ def test_fake_lse_flag_contract(layout, precision, flag, device):
         kv_seq_len=256,
         layout=layout,
         precision=precision,
+        inner_precise=inner_precise,
         output_dtype="bf16" if layout == "BNSD" else "fp16",
     )
     spec = preview(s)
@@ -439,21 +444,27 @@ def test_mxfp8_reject_invalid_gqa_heads(layout, q_heads, kv_heads, prefix, devic
             dut(fake, s)
 
 
-@pytest.mark.parametrize("precise", [0, 1, 5, 6, 7])
-def test_mxfp8_reject_other_inner_precise(precise, device):
+@pytest.mark.parametrize(
+    "precision,precise",
+    [("mxfp8", i) for i in (0, 1, 5, 6, 7)] + [("int8", i) for i in (0, 1, 5, 7, 8)],
+)
+def test_reject_invalid_inner_precise(precision, precise, device):
     from torch._subclasses.fake_tensor import FakeTensorMode
 
-    s = scenario(precision="mxfp8", batch_size=1, num_query_heads=1, num_kv_heads=1, query_seq_len=128, kv_seq_len=128)
+    s = scenario(
+        precision=precision, batch_size=1, num_query_heads=1, num_kv_heads=1, query_seq_len=128, kv_seq_len=128
+    )
     cpu, _ = make_inputs(s)
     inputs = to_device(cpu, device)
     attrs = attributes(s)
     attrs["inner_precise"] = precise
     op = torch.ops.mindiesd.eagle_quant_block_sparse_attention
-    with pytest.raises(RuntimeError, match="inner_precise=4"):
+    message = "inner_precise=4" if precision == "mxfp8" else "inner_precise"
+    with pytest.raises(RuntimeError, match=message):
         op(**inputs, **attrs)
     with FakeTensorMode() as mode:
         fake = {key: mode.from_tensor(tensor) for key, tensor in inputs.items()}
-        with pytest.raises(RuntimeError, match="inner_precise=4"):
+        with pytest.raises(RuntimeError, match=message):
             op(**fake, **attrs)
 
 
@@ -815,3 +826,154 @@ def test_mxfp8_block_eff_rows_v_slot_reuse(device, record_property):
     assert torch.count_nonzero(live[:, 0]) == 0, "ping: contribution from an internal KV gap"
     assert torch.count_nonzero(live[:, 1]) == 0, "pong: contribution from the 64-row MX tail"
     torch.testing.assert_close(live[:, 2:], torch.ones_like(live[:, 2:]), rtol=0.01, atol=0)
+
+
+def test_int8_probability_modes_reject_non_int8_key(device):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    s = scenario(num_query_heads=1, num_kv_heads=1, query_seq_len=128, kv_seq_len=128, inner_precise=6)
+    cpu, _ = make_inputs(s)
+    cpu["key"] = cpu["key"].half()
+    inputs = to_device(cpu, device)
+    with pytest.raises(RuntimeError, match="INT8 Q/K"):
+        dut(inputs, s)
+    with FakeTensorMode() as mode:
+        fake = {key: mode.from_tensor(tensor) for key, tensor in inputs.items()}
+        with pytest.raises(RuntimeError, match="INT8 Q/K"):
+            dut(fake, s)
+
+
+@pytest.mark.parametrize("keys", [128, 512])
+def test_int8_probability_modes(keys, device):
+    """Isolate the PV numerator on both the generic and fused softmax paths."""
+
+    # Both small gaps give half(448 * p) == 400. FP32 scaling preserves
+    # 400.09375 vs 399.875 on opposite sides of the E4M3 midpoint.
+    gaps = torch.tensor([32.0, 0.11309814453125, 0.1136474609375])
+    heads, rows, dim = len(gaps), 128, 64
+    s = scenario(
+        query_seq_len=rows, kv_seq_len=keys, num_query_heads=heads, num_kv_heads=1, head_dim=dim, output_dtype="fp16"
+    )
+    q = torch.zeros(1, heads, rows, dim, dtype=torch.int8)
+    q[..., 0] = 1
+    k = torch.zeros(1, 1, keys, dim, dtype=torch.int8)
+    k[0, 0, 0, 0] = 1
+    v = torch.ones_like(k)
+    v[:, :, 0] = 0
+    inputs = {
+        "query": q,
+        "key": k,
+        "value": v.to(torch.float8_e4m3fn).view(torch.int8),
+        "query_scale": (gaps * math.sqrt(dim)).view(1, heads, 1).repeat(1, 1, rows // 64),
+        "key_scale": torch.ones(1, 1, keys // 64),
+        "value_scale": torch.ones(1, 1, dim),
+        "block_sparse_mask": torch.ones(1, heads, 1, keys // 128, dtype=torch.int8),
+    }
+    data = to_device(inputs, device)
+    expected = {4: [2**-9, 416, 416], 6: [0, 416, 416]}
+    # Omit the schema argument itself. The gap-32 head distinguishes mode 4 from 6.
+    attrs = dict(attributes(s), output_dtype=torch.float16)
+    del attrs["inner_precise"]
+    op = torch.ops.mindiesd.eagle_quant_block_sparse_attention
+    default_out, default_lse = op(**data, **attrs)
+    lse_fingerprints = set()
+    for mode, weights in expected.items():
+        out, lse = op(**data, **attrs, inner_precise=mode)
+        if mode == 4:
+            assert fingerprint(default_out) == fingerprint(out)
+            assert fingerprint(default_lse) == fingerprint(lse)
+        lse_fingerprints.add(fingerprint(lse))
+        row_sum = (lse.cpu() - gaps.view(1, heads, 1, 1)).exp()
+        weight = out.cpu().float() * row_sum * (448 / (keys - 1))
+        ref = torch.tensor(weights, dtype=torch.float32).view(1, heads, 1, 1)
+        torch.testing.assert_close(weight, ref.expand_as(weight), rtol=2**-9, atol=0)
+    assert len(lse_fingerprints) == 1, "Changing P encoding changed LSE"
+
+
+@pytest.mark.parametrize("stride", [1, 4])
+def test_int8_constant_value_peak_position(stride, device):
+    """Mode 6 lets negligible probabilities round to zero."""
+
+    rows, keys, dim = 256, 65537, 128
+    peaks = [0, keys // 2, keys - 1]
+    s = scenario(query_seq_len=rows, kv_seq_len=keys, num_query_heads=len(peaks), num_kv_heads=1, head_dim=dim)
+    q = torch.zeros(1, len(peaks), rows, dim, dtype=torch.int8)
+    k = torch.zeros(1, 1, keys, dim, dtype=torch.int8)
+    mask = torch.zeros(1, len(peaks), rows // 128, (keys + 127) // 128, dtype=torch.int8)
+    mask[..., ::stride] = 1
+    for head, peak in enumerate(peaks):
+        q[0, head, :, head] = 16
+        k[0, 0, peak, head] = 16
+        mask[0, head, :, peak // 128] = 1
+    inputs = {
+        "query": q,
+        "key": k,
+        "value": torch.ones_like(k).to(torch.float8_e4m3fn).view(torch.int8),
+        "query_scale": torch.ones(1, len(peaks), rows // 64),
+        "key_scale": torch.ones(1, 1, (keys + 63) // 64),
+        "value_scale": torch.ones(1, 1, dim),
+        "block_sparse_mask": mask,
+    }
+    out, lse = dut(to_device(inputs, device), dict(s, inner_precise=6))
+    # A convex combination of identical vectors is the same vector, independent of peak location.
+    torch.testing.assert_close(out.cpu(), torch.ones_like(q, dtype=out.dtype), rtol=0, atol=2**-7)
+    assert torch.isfinite(lse).all()
+
+
+@pytest.mark.parametrize("keys", [497, 512])
+def test_int8_softmax_subnormals(keys, device):
+    """A zero-only fix must not discard representable E4M3 subnormals."""
+
+    peaks = [99, 93, 90, 88, 86, 84, 83, 82]
+    heads, rows, dim = len(peaks), 128, 64
+    s = scenario(query_seq_len=rows, kv_seq_len=keys, num_query_heads=heads, num_kv_heads=1, head_dim=dim)
+    q = torch.zeros(1, heads, rows, dim, dtype=torch.int8)
+    k = torch.zeros(1, 1, keys, dim, dtype=torch.int8)
+    v = torch.ones_like(k)
+    v[:, :, 0] = 0
+    for h, peak in enumerate(peaks):
+        q[0, h, :, h] = 1
+        k[0, 0, 0, h] = peak
+    inputs = {
+        "query": q,
+        "key": k,
+        "value": v.to(torch.float8_e4m3fn).view(torch.int8),
+        "query_scale": torch.ones(1, heads, rows // 64),
+        "key_scale": torch.ones(1, 1, (keys + 63) // 64),
+        "value_scale": torch.ones(1, 1, dim),
+        "block_sparse_mask": torch.ones(1, heads, 1, (keys + 127) // 128, dtype=torch.int8),
+    }
+    out, lse = dut(to_device(inputs, device), dict(s, inner_precise=6))
+    # 448 * exp(-peak / 8) rounds to codes 1..8. Undo the unquantized
+    # normalization to isolate the weight of each of the keys - 1 equal terms.
+    maximum = torch.tensor(peaks).view(1, heads, 1, 1) / math.sqrt(dim)
+    expected_lse = maximum + torch.log1p((keys - 1) * torch.exp(-maximum))
+    torch.testing.assert_close(lse.cpu(), expected_lse.expand_as(lse), atol=0.004, rtol=0)
+    code = out.cpu().float() * (lse.cpu() - maximum).exp() * (448 * 512 / (keys - 1))
+    expected = torch.arange(1, 9, dtype=torch.float32).view(1, heads, 1, 1)
+    torch.testing.assert_close(code, expected.expand_as(code), atol=0.06, rtol=0)
+
+
+@pytest.mark.parametrize("on_npu", [False, True], ids=["cpu", "npu"])
+def test_int8_softmax_e4m3_rounding(on_npu, device):
+    """Check every nonnegative half probability against exact E4M3 midpoints."""
+
+    p = torch.arange(0x3C01, dtype=torch.int16).view(torch.float16)
+    levels = torch.arange(127, dtype=torch.uint8).view(torch.float8_e4m3fn).float()
+    midpoints = (levels[:-1] + levels[1:]) * 0.5
+    expected = torch.bucketize((p * 448).float(), midpoints, right=True)
+    # The double-cast reference scales in FP32. At an exact midpoint select the even code.
+    lower = torch.bucketize(p.float() * 448, midpoints)
+    upper = torch.bucketize(p.float() * 448, midpoints, right=True)
+    expected_even = torch.where(lower % 2 == 0, lower, upper)
+    if on_npu:
+        p = p.to(f"npu:{device}")
+    else:
+        assert torch.equal(_quantize_probability(p, 6), levels[expected])
+        assert torch.equal(_double_cast_reference(p), levels[expected_even])
+    scaled = (p * 400) * torch.full_like(p, 1.75 / 400)
+    codes = (scaled.cpu().view(torch.int16).int() + 64) >> 7
+    assert expected[402].item() == 5
+    assert torch.equal(codes.long(), expected)
+    cast = (p.float() * 448).to(torch.float8_e4m3fn).view(torch.int8).cpu()
+    assert torch.equal(cast.long(), expected_even)

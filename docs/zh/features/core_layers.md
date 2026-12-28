@@ -242,6 +242,10 @@ sparse_attention(
 |sparsity| `float` | 否 | `0.0` | RainFusion 的 top-k KV 块选择目标丢弃比例，取值范围为 `[0, 1)`。设置为 `0` 时，该步骤保留全部块。文本块和受保护的首帧块会额外保持稠密，实际丢弃比例可能更低 |
 |precision| `str` | 否 | `"bf16"` | RF-v3 的执行精度，可选 `bf16`、`fp16`、`mix`、`fp8`、`mxfp8`、`mxfp4` |
 
+在 Ascend 950 上直接调用 `torch.ops.mindiesd.eagle_quant_block_sparse_attention` 时，若 Q、K 为 INT8 且 V 为 FP8 E4M3，可通过 `inner_precise` 选择写入 PV 的概率编码。
+默认值 `4` 保留原有近似计算。`6` 采用两次 FP16 乘法，保留零和次正规数，中点远离零。
+两档共用相同的行和与 LSE 计算。`sparse_attention` 的参数限制保持不变。
+
 #### 返回值
 
 `torch.Tensor`：注意力计算结果，布局与输入一致。

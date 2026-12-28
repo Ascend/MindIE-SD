@@ -242,6 +242,10 @@ sparse_attention(
 |sparsity| `float` | No | `0.0` | Target drop ratio `[0, 1)` for RainFusion top-k KV block selection. `0` keeps all blocks at this step. Text and protected first-frame blocks are also kept dense, so the actual drop ratio may be lower |
 |precision| `str` | No | `"bf16"` | Kernel precision mode for `sparse_type="rf_v3"`: `"bf16"` (default) no quantization, pure BF16 sparse attention; `"mix"` EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8); `"fp8"` BSA FP8 path (Hadamard rotation + full FP8 block quantization) Also supports `fp16`, `mxfp8`, and `mxfp4`; available combinations depend on the backend operator and hardware. |
 
+When calling `torch.ops.mindiesd.eagle_quant_block_sparse_attention` directly on Ascend 950 with INT8 Q/K and FP8 E4M3 V, use `inner_precise` to select how softmax probabilities are encoded for PV.
+The default `4` retains the original approximation. Mode `6` uses two FP16 multiplies, preserves zero and subnormals, and rounds ties away from zero.
+Both modes use the same row sums and LSE calculation. The parameter constraints of `sparse_attention` are unchanged.
+
 #### Return Value
 
 `torch.Tensor`: Attention computation result, layout matches the input.

@@ -15,7 +15,50 @@
 
 namespace NpuArch::Epilogue::Block {
 
-template <typename T2, typename T, bool SAVE_LSE_GM, bool MX = false>
+// Apply each instruction to four independent registers before the next dependent operation.
+// Keep the two half roundings in SPLIT (p = 402 * 2^-24 encodes to 5, not 6).
+// Both paths encode only the PV operand, after the unscaled probabilities enter the row sum.
+#define EQBSA_ENCODE_E4M3_4X(MODE, A, B, C, D, MASK) \
+    do { \
+        auto &bitsA = reinterpret_cast<RegTensor<int16_t> &>(A); \
+        auto &bitsB = reinterpret_cast<RegTensor<int16_t> &>(B); \
+        auto &bitsC = reinterpret_cast<RegTensor<int16_t> &>(C); \
+        auto &bitsD = reinterpret_cast<RegTensor<int16_t> &>(D); \
+        if constexpr ((MODE) == QMode1Probability::SPLIT) { \
+            Muls((A), (A), (half)400.0f, (MASK)); \
+            Muls((B), (B), (half)400.0f, (MASK)); \
+            Muls((C), (C), (half)400.0f, (MASK)); \
+            Muls((D), (D), (half)400.0f, (MASK)); \
+            Muls((A), (A), (half)(1.75f / 400.0f), (MASK)); \
+            Muls((B), (B), (half)(1.75f / 400.0f), (MASK)); \
+            Muls((C), (C), (half)(1.75f / 400.0f), (MASK)); \
+            Muls((D), (D), (half)(1.75f / 400.0f), (MASK)); \
+            Adds(bitsA, bitsA, (int16_t)64, (MASK)); \
+            Adds(bitsB, bitsB, (int16_t)64, (MASK)); \
+            Adds(bitsC, bitsC, (int16_t)64, (MASK)); \
+            Adds(bitsD, bitsD, (int16_t)64, (MASK)); \
+        } else { \
+            Muls((A), (A), (half)448.0f, (MASK)); \
+            Muls((B), (B), (half)448.0f, (MASK)); \
+            Muls((C), (C), (half)448.0f, (MASK)); \
+            Muls((D), (D), (half)448.0f, (MASK)); \
+            Maxs(bitsA, bitsA, (int16_t)(8128 + 128), (MASK)); \
+            Maxs(bitsB, bitsB, (int16_t)(8128 + 128), (MASK)); \
+            Maxs(bitsC, bitsC, (int16_t)(8128 + 128), (MASK)); \
+            Maxs(bitsD, bitsD, (int16_t)(8128 + 128), (MASK)); \
+            Adds(bitsA, bitsA, (int16_t) - 8128, (MASK)); \
+            Adds(bitsB, bitsB, (int16_t) - 8128, (MASK)); \
+            Adds(bitsC, bitsC, (int16_t) - 8128, (MASK)); \
+            Adds(bitsD, bitsD, (int16_t) - 8128, (MASK)); \
+        } \
+        ShiftRights(bitsA, bitsA, (int16_t)7, (MASK)); \
+        ShiftRights(bitsB, bitsB, (int16_t)7, (MASK)); \
+        ShiftRights(bitsC, bitsC, (int16_t)7, (MASK)); \
+        ShiftRights(bitsD, bitsD, (int16_t)7, (MASK)); \
+    } while (0)
+
+template <typename T2, typename T, bool SAVE_LSE_GM, bool MX = false,
+    QMode1Probability MODE = QMode1Probability::APPROX>
 __simd_vf__ inline void DnSoftmaxQuantBlock_fused_2x512x32_vf(__ubuf__ T2 *dstUbStart, __ubuf__ T *srcUbStart,
     __ubuf__ T *maxUbStart, __ubuf__ T *inMaxUbStart, __ubuf__ float *expMaxUbStart, __ubuf__ float *expSumUbStart,
     __ubuf__ float *inSumUbStart, __ubuf__ T *scaleUb, __ubuf__ T *lseGmUb, bool isLastKvSTile) {
@@ -146,22 +189,7 @@ __simd_vf__ inline void DnSoftmaxQuantBlock_fused_2x512x32_vf(__ubuf__ T2 *dstUb
     Add(halfReg[ACC_1], halfReg[ACC_1], halfReg[SRC_1], pregAll); \
     Add(halfReg[ACC_2], halfReg[ACC_2], halfReg[SRC_2], pregAll); \
     Add(halfReg[ACC_3], halfReg[ACC_3], halfReg[SRC_3], pregAll); \
-    Muls(halfReg[SRC_0], halfReg[SRC_0], (T)448.0f, pregAll); \
-    Muls(halfReg[SRC_1], halfReg[SRC_1], (T)448.0f, pregAll); \
-    Muls(halfReg[SRC_2], halfReg[SRC_2], (T)448.0f, pregAll); \
-    Muls(halfReg[SRC_3], halfReg[SRC_3], (T)448.0f, pregAll); \
-    Maxs((RegTensor<int16_t> &)halfReg[SRC_0], (RegTensor<int16_t> &)halfReg[SRC_0], (int16_t)(8128 + 128), pregAll); \
-    Maxs((RegTensor<int16_t> &)halfReg[SRC_1], (RegTensor<int16_t> &)halfReg[SRC_1], (int16_t)(8128 + 128), pregAll); \
-    Maxs((RegTensor<int16_t> &)halfReg[SRC_2], (RegTensor<int16_t> &)halfReg[SRC_2], (int16_t)(8128 + 128), pregAll); \
-    Maxs((RegTensor<int16_t> &)halfReg[SRC_3], (RegTensor<int16_t> &)halfReg[SRC_3], (int16_t)(8128 + 128), pregAll); \
-    Adds((RegTensor<int16_t> &)halfReg[SRC_0], (RegTensor<int16_t> &)halfReg[SRC_0], (int16_t)(-8128), pregAll); \
-    Adds((RegTensor<int16_t> &)halfReg[SRC_1], (RegTensor<int16_t> &)halfReg[SRC_1], (int16_t)(-8128), pregAll); \
-    Adds((RegTensor<int16_t> &)halfReg[SRC_2], (RegTensor<int16_t> &)halfReg[SRC_2], (int16_t)(-8128), pregAll); \
-    Adds((RegTensor<int16_t> &)halfReg[SRC_3], (RegTensor<int16_t> &)halfReg[SRC_3], (int16_t)(-8128), pregAll); \
-    ShiftRights((RegTensor<int16_t> &)halfReg[SRC_0], (RegTensor<int16_t> &)halfReg[SRC_0], (int16_t)7, pregAll); \
-    ShiftRights((RegTensor<int16_t> &)halfReg[SRC_1], (RegTensor<int16_t> &)halfReg[SRC_1], (int16_t)7, pregAll); \
-    ShiftRights((RegTensor<int16_t> &)halfReg[SRC_2], (RegTensor<int16_t> &)halfReg[SRC_2], (int16_t)7, pregAll); \
-    ShiftRights((RegTensor<int16_t> &)halfReg[SRC_3], (RegTensor<int16_t> &)halfReg[SRC_3], (int16_t)7, pregAll); \
+    EQBSA_ENCODE_E4M3_4X(MODE, halfReg[SRC_0], halfReg[SRC_1], halfReg[SRC_2], halfReg[SRC_3], pregAll); \
     StoreAlign<T2, PostLiteral::POST_MODE_UPDATE, StoreDist::DIST_PACK_B16>( \
         dst_wr_ptr2, (RegTensor<T2> &)halfReg[SRC_0], VL_ELE_B16, pregAll); \
     StoreAlign<T2, PostLiteral::POST_MODE_UPDATE, StoreDist::DIST_PACK_B16>( \

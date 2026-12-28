@@ -270,6 +270,53 @@ def test_eqbsa_mx_fake_rejects_invalid_input(field, replacement, error):
         ops.eagle_quant_block_sparse_attention_fake(**args)
 
 
+@pytest.mark.parametrize("mode", [None, 4, 6])
+def test_eqbsa_int8_probability_modes(mode):
+    q = torch.empty((1, 8, 129, 128), dtype=torch.int8)
+    kv = torch.empty((1, 1, 129, 128), dtype=torch.int8)
+    options = {} if mode is None else {"inner_precise": mode}
+    with patch.object(
+        torch.ops.mindiesd,
+        "eagle_quant_block_sparse_attention",
+        side_effect=ops.eagle_quant_block_sparse_attention_fake,
+        create=True,
+    ) as native:
+        out, lse = ops.eagle_quant_block_sparse_attention(
+            q,
+            kv,
+            kv,
+            block_sparse_mask=torch.ones((1, 8, 2, 2), dtype=torch.int8),
+            query_scale=torch.ones((1, 8, 3)),
+            key_scale=torch.ones((1, 1, 3)),
+            value_scale=torch.ones((1, 1, 128)),
+            softmax_lse_flag=1,
+            **options,
+        )
+    assert native.call_args.kwargs["inner_precise"] == (4 if mode is None else mode)
+    assert out.shape == q.shape and out.dtype == torch.bfloat16
+    assert lse.shape == (1, 8, 129, 1) and lse.dtype == torch.float32
+
+
+@pytest.mark.parametrize(
+    "q_dtype,k_dtype,mode",
+    [
+        (torch.int8, torch.int8, 0),
+        (torch.int8, torch.int8, 5),
+        (torch.int8, torch.int8, 7),
+        (torch.bfloat16, torch.bfloat16, 6),
+        (torch.bfloat16, torch.bfloat16, 7),
+        (torch.int8, torch.bfloat16, 6),
+        (torch.bfloat16, torch.int8, 7),
+    ],
+)
+def test_eqbsa_int8_rejects_invalid_precision(q_dtype, k_dtype, mode):
+    shape = (1, 1, 128, 128)
+    query = torch.empty(shape, dtype=q_dtype)
+    key = torch.empty(shape, dtype=k_dtype)
+    with pytest.raises(RuntimeError, match="inner_precise"):
+        ops.eagle_quant_block_sparse_attention_fake(query, key, key, inner_precise=mode)
+
+
 @pytest.mark.parametrize("shape", [(2, 3, 8), (5, 3, 8)])
 def test_adaln_and_layernorm_fake_shapes(shape):
     x = torch.zeros(shape)

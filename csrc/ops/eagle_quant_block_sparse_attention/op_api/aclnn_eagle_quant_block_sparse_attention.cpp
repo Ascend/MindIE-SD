@@ -275,11 +275,12 @@ static aclnnStatus MakeContiguous(const aclTensor *&query, const aclTensor *&key
     return ACLNN_SUCCESS;
 }
 
-static aclnnStatus ValidateAdditionalParams(
-    int64_t innerPrecise, const aclTensor *attentionOut, uint64_t *workspaceSize, aclOpExecutor **executor) {
-    if (innerPrecise != 0 && innerPrecise != 1 && innerPrecise != 4 && innerPrecise != 5) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-            "innerPrecise must be 0, 1, 4 or 5 (5 requires Ascend 950 MXFP4 qmode2), got %ld.", innerPrecise);
+static aclnnStatus ValidateAdditionalParams(int64_t innerPrecise, const aclTensor *query, const aclTensor *attentionOut,
+    uint64_t *workspaceSize, aclOpExecutor **executor) {
+    const bool int8Probability = innerPrecise == 6 && query->GetDataType() == DataType::DT_INT8;
+    if (innerPrecise != 0 && innerPrecise != 1 && innerPrecise != 4 && innerPrecise != 5 && !int8Probability) {
+        OP_LOGE(
+            ACLNN_ERR_PARAM_INVALID, "innerPrecise must be 0, 1, 4, 5 (MXFP4) or 6 (INT8 Q/K), got %ld.", innerPrecise);
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -344,7 +345,7 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    ret = ValidateAdditionalParams(innerPrecise, attentionOut, workspaceSize, executor);
+    ret = ValidateAdditionalParams(innerPrecise, query, attentionOut, workspaceSize, executor);
     if (ret != ACLNN_SUCCESS) {
         return ret;
     }

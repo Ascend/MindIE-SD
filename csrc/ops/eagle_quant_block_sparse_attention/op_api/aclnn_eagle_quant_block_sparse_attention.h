@@ -37,7 +37,7 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
     const aclTensor *valueSclaleOptional, const aclTensor *queryLevel0ScaleOptional,
     const aclTensor *keyLevel0ScaleOptional, const aclTensor *valueLevel0ScaleOptional, char *qInputLayout,
     char *kvInputLayout, int64_t numKeyValueHeads, int64_t maskType, double scaleValue,
-    int64_t innerPrecise, // Ascend 950 MXFP4 qmode2: 4=APPROX (default), 5=EXP.
+    int64_t innerPrecise, // Ascend 950: 4=default, 5=MXFP4 EXP, 6=INT8 split scale.
     int64_t blockSize, int64_t preTokens, int64_t nextTokens, int64_t softmaxLseFlag, aclTensor *attentionOut,
     aclTensor *softmaxLseOptional, uint64_t *workspaceSize, aclOpExecutor **executor);
 

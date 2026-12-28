@@ -1399,6 +1399,11 @@ def eagle_quant_block_sparse_attention_fake(
             or block_eff_rows.shape[3] != 2
         ):
             raise RuntimeError("Expected block_eff_rows[B,qHeads,maxBlockNum,2] covering both axes")
+    if query.dtype == torch.int8 and key.dtype == torch.int8:
+        if inner_precise not in (4, 6):
+            raise RuntimeError("INT8 Q/K requires inner_precise=4 or 6.")
+    elif inner_precise in (6, 7):
+        raise RuntimeError("inner_precise=6 requires INT8 Q/K; 7 is unsupported.")
     is_mxfp4 = query_dtype is not None and query_dtype == getattr(torch_npu, "float4_e2m1fn_x2", None)
     out_shape = (*query.shape[:-1], query.shape[-1] * 2) if is_mxfp4 else query.shape
     if output_dtype is not None:

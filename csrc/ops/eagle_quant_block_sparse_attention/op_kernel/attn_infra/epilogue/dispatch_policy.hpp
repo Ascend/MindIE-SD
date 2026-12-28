@@ -53,7 +53,9 @@ struct EpilogueBsaMask2Idx {
 // Legacy mask2idx implementation retained for comparison and fallback.
 struct EpilogueBsaMask2IdxV1 : EpilogueBsaMask2Idx {};
 
-template <bool QK_MX> struct EpilogueOnlineSoftmaxBsaQMode {
+enum class QMode1Probability { APPROX = 4, SPLIT = 6 };
+
+template <bool QK_MX, QMode1Probability MODE = QMode1Probability::APPROX> struct EpilogueOnlineSoftmaxBsaQMode {
     using ArchTag = Arch::AtlasA5;
 };
 

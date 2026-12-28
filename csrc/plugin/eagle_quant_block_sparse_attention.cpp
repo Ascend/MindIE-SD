@@ -120,6 +120,11 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
             "MXFP8 Q/K/V scales must contain E8M0 bytes in torch.uint8 storage.");
         TORCH_CHECK(inner_precise == 4, "MXFP8 fixed P scale requires inner_precise=4.");
     }
+    if (query.scalar_type() == at::kChar && key.scalar_type() == at::kChar) {
+        TORCH_CHECK(inner_precise == 4 || inner_precise == 6, "INT8 Q/K requires inner_precise=4 or 6.");
+    } else {
+        TORCH_CHECK(inner_precise != 6 && inner_precise != 7, "inner_precise=6 requires INT8 Q/K; 7 is unsupported.");
+    }
     TORCH_CHECK(!isMxfp4 || (IsMxfp4Dtype(query_dtype) && IsMxfp4Dtype(key_dtype) && IsMxfp4Dtype(value_dtype)),
         "eagle_quant_block_sparse_attention: MXFP4 requires query/key/value dtype to all be "
         "torch_npu.float4_e2m1fn_x2.");

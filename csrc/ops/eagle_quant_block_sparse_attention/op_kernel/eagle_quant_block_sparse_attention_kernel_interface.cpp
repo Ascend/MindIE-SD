@@ -40,6 +40,7 @@ using namespace BsaKernelArch35;
 
 template <class InQKDtype, class InVDtype, class OUTPODType, class SMDtype, class REDtype, Format qFormat,
     Format kvFormat, int quantMode, Epilogue::LseMode lseMode, Epilogue::LseFormat lseFormat,
+    Epilogue::QMode1Probability probability = Epilogue::QMode1Probability::APPROX,
     std::enable_if_t<quantMode == 1 || quantMode == 3, int> = 0>
 __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR mask, GM_ADDR blockTables,
     GM_ADDR query_scale, GM_ADDR key_scale, GM_ADDR value_scale, GM_ADDR o, GM_ADDR actualQseqlen,
@@ -83,7 +84,7 @@ __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, 
     using BlockMmadQK = Gemm::Block::BlockMmadTla<DispatchPolicyQK, L1TileShapeQK, L0TileShapeQK, ElementQ, ElementK,
         ElementS, void, TileCopyQK>;
     // online softmax
-    using DispatchPolicyOnlineSoftmax = Epilogue::EpilogueOnlineSoftmaxBsaQMode<quantMode == 3>;
+    using DispatchPolicyOnlineSoftmax = Epilogue::EpilogueOnlineSoftmaxBsaQMode<quantMode == 3, probability>;
     using PType = Gemm::GemmType<ElementP, layout::zN>;
     using SType = Gemm::GemmType<ElementS, LayoutS>;
     using EpilogueOnlineSoftmax = Epilogue::Block::BlockEpilogue<DispatchPolicyOnlineSoftmax, PType, SType>;

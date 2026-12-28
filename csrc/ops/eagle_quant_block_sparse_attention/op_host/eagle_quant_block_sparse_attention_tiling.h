@@ -161,7 +161,8 @@ enum BsaInnerCalcPrec : uint32_t {
     ALL_HIGH = 0,
     ALL_LOW = 1,
     LOW_HIGH_MIXED = 4, // qmode2 APPROX
-    LOW_HIGH_MIXED_EXP = 5 // MXFP4 qmode2 EXP, Ascend 950 only
+    LOW_HIGH_MIXED_EXP = 5, // MXFP4 qmode2 EXP, Ascend 950 only
+    PROB_SPLIT = 6 // INT8 qmode1: split FP16 scale, E4M3 ties away
 };
 
 // Tiling类

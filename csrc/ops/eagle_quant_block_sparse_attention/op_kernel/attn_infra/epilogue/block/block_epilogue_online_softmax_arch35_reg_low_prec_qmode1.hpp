@@ -47,10 +47,10 @@ template <> struct ElementPTmpTypeLookup<float8_e4m3_t> {
 
 enum class KvBaseTileRegSplitStages { ONE, TWO };
 
-template <class OutputType_, class LayoutS_>
-class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<half, LayoutS_>> {
+template <QMode1Probability PROB_MODE, class OutputType_, class LayoutS_>
+class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode<false, PROB_MODE>, OutputType_, Gemm::GemmType<half, LayoutS_>> {
   public:
-    using DispatchPolicy = EpilogueOnlineSoftmaxBsaQMode1;
+    using DispatchPolicy = EpilogueOnlineSoftmaxBsaQMode<false, PROB_MODE>;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using ElementOutput = typename OutputType_::Element;
     using ElementOutputTmp = typename ElementPTmpTypeLookup<ElementOutput>::type;
@@ -348,8 +348,8 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
         __ubuf__ float *expSumUbStart = (__ubuf__ float *)expSumTensor.GetPhyAddr();
         __ubuf__ T *scaleUb = (__ubuf__ T *)scaleTensor.GetPhyAddr();
 
-        DnSoftmaxQuantBlock_fused_2x512x32_vf<T2, T, SAVE_LSE_GM>(dstUbStart, srcUbStart, maxUbStart, inMaxUbStart,
-            expMaxUbStart, expSumUbStart, inSumUbStart, scaleUb, lseGmUb, isLastKvSTile);
+        DnSoftmaxQuantBlock_fused_2x512x32_vf<T2, T, SAVE_LSE_GM, false, PROB_MODE>(dstUbStart, srcUbStart, maxUbStart,
+            inMaxUbStart, expMaxUbStart, expSumUbStart, inSumUbStart, scaleUb, lseGmUb, isLastKvSTile);
     }
 
     template <typename T2, typename T, bool SAVE_LSE_GM, bool HAS_PADDING = false, uint16_t m = 32, bool DEQ = true,
@@ -542,31 +542,7 @@ class BlockEpilogue<EpilogueOnlineSoftmaxBsaQMode1, OutputType_, Gemm::GemmType<
                     Add(vregAcc2, vregAcc2, vregSrc2, pregAll);
                     Add(vregAcc3, vregAcc3, vregSrc3, pregAll);
 
-                    constexpr float pQuantScale = 448.0f;
-                    Muls(vregSrc0, vregSrc0, (T)pQuantScale, pregAll);
-                    Muls(vregSrc1, vregSrc1, (T)pQuantScale, pregAll);
-                    Muls(vregSrc2, vregSrc2, (T)pQuantScale, pregAll);
-                    Muls(vregSrc3, vregSrc3, (T)pQuantScale, pregAll);
-
-                    // rna
-                    Maxs(
-                        (RegTensor<int16_t> &)vregSrc0, (RegTensor<int16_t> &)vregSrc0, (int16_t)(8128 + 128), pregAll);
-                    Maxs(
-                        (RegTensor<int16_t> &)vregSrc1, (RegTensor<int16_t> &)vregSrc1, (int16_t)(8128 + 128), pregAll);
-                    Maxs(
-                        (RegTensor<int16_t> &)vregSrc2, (RegTensor<int16_t> &)vregSrc2, (int16_t)(8128 + 128), pregAll);
-                    Maxs(
-                        (RegTensor<int16_t> &)vregSrc3, (RegTensor<int16_t> &)vregSrc3, (int16_t)(8128 + 128), pregAll);
-
-                    Adds((RegTensor<int16_t> &)vregSrc0, (RegTensor<int16_t> &)vregSrc0, (int16_t)(-8128), pregAll);
-                    Adds((RegTensor<int16_t> &)vregSrc1, (RegTensor<int16_t> &)vregSrc1, (int16_t)(-8128), pregAll);
-                    Adds((RegTensor<int16_t> &)vregSrc2, (RegTensor<int16_t> &)vregSrc2, (int16_t)(-8128), pregAll);
-                    Adds((RegTensor<int16_t> &)vregSrc3, (RegTensor<int16_t> &)vregSrc3, (int16_t)(-8128), pregAll);
-
-                    ShiftRights((RegTensor<int16_t> &)vregSrc0, (RegTensor<int16_t> &)vregSrc0, (int16_t)7, pregAll);
-                    ShiftRights((RegTensor<int16_t> &)vregSrc1, (RegTensor<int16_t> &)vregSrc1, (int16_t)7, pregAll);
-                    ShiftRights((RegTensor<int16_t> &)vregSrc2, (RegTensor<int16_t> &)vregSrc2, (int16_t)7, pregAll);
-                    ShiftRights((RegTensor<int16_t> &)vregSrc3, (RegTensor<int16_t> &)vregSrc3, (int16_t)7, pregAll);
+                    EQBSA_ENCODE_E4M3_4X(PROB_MODE, vregSrc0, vregSrc1, vregSrc2, vregSrc3, pregAll);
 
                     StoreAlign<T2, PostLiteral::POST_MODE_UPDATE, StoreDist::DIST_PACK_B16>(
                         dst_wr_ptr2, (RegTensor<T2> &)vregSrc0, VL_ELE_B16, pregAll);

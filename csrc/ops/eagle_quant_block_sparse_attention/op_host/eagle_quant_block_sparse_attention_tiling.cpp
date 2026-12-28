@@ -95,6 +95,7 @@ constexpr uint32_t BASIC_BLOCK_SIZE = 128;
 constexpr uint32_t WORKSPACE_BLOCK_SIZE_DB = 131072;
 constexpr uint32_t NUM3 = 3;
 constexpr uint32_t SOC_VER_950_CODE = 4;
+constexpr uint64_t INNER_PRECISE_OFFSET = 100000ULL;
 constexpr uint32_t INF_WINDOW_SIZE_PRE_NEXT = 2147483647;
 constexpr uint32_t SPARSE_PATTERN_MODE_MASK = 0;
 constexpr uint32_t SPARSE_PATTERN_MODE_TABLE = 1;
@@ -112,6 +113,8 @@ constexpr uint32_t QUAD_BUF = 4;
 constexpr uint32_t SEXT_BUF = 6;
 
 std::unordered_map<std::string, std::string> inputLayoutMapQ2Kv = {{"TND", "TND"}, {"BNSD", "BNSD"}};
+
+static inline bool IsInt8ProbabilityMode(uint32_t precision) { return precision == BsaInnerCalcPrec::PROB_SPLIT; }
 
 static inline uint32_t CeilDiv(uint32_t n1, uint32_t n2) {
     if (n1 == 0) {
@@ -636,10 +639,11 @@ ge::graphStatus BSATiling::ParseAttrs(gert::TilingContext *bsaContext) {
         const auto *qInputDesc = bsaContext->GetInputDesc(QUERY_INDEX);
         OP_CHECK_NULL_WITH_CONTEXT(bsaContext, qInputDesc);
         if (innerPrecise_ != BsaInnerCalcPrec::LOW_HIGH_MIXED &&
+            !(IsInt8ProbabilityMode(innerPrecise_) && qInputDesc->GetDataType() == ge::DT_INT8) &&
             !(innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED_EXP &&
                 qInputDesc->GetDataType() == ge::DT_FLOAT4_E2M1)) {
             OP_LOGE(bsaContext->GetNodeName(),
-                "On chip 950, innerPrec = 4 is supported; 5 requires MXFP4 qmode2, "
+                "On chip 950, innerPrec = 4 is supported; 5 requires MXFP4, 6 requires INT8 Q/K, "
                 "but got %u.",
                 innerPrecise_);
             return ge::GRAPH_FAILED;
@@ -716,7 +720,8 @@ uint32_t BSATiling::GetCurQSTileNum950(int64_t curQSeqlen) {
 
 void BSATiling::CalcBaseTileTilingParams950() {
     qBaseTile_ = (blockShapeX_ > TILE_SIZE_128) ? TILE_SIZE_128 : blockShapeX_;
-    if ((innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED || innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED_EXP) &&
+    if ((innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED || innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED_EXP ||
+            IsInt8ProbabilityMode(innerPrecise_)) &&
         embeddingSize_ <= D_SIZE_128) {
         kvBaseTile_ = (dataType_ == ge::DT_FLOAT4_E2M1) ? TILE_SIZE_256 : TILE_SIZE_512;
     } else {
@@ -919,7 +924,11 @@ ge::graphStatus BSATiling::FillTilingData(gert::TilingContext *bsaContext) {
     // 生成tilingKey（按照开发规范：在tiling层生成）
     uint64_t tilingKey = GenerateTilingKey(bsaContext);
     if (dataType_ != ge::DT_FLOAT4_E2M1) {
-        const uint64_t baseKey = softmaxLseFlag_ ? tilingKey - 100000000ULL : tilingKey;
+        // All INT8 probability modes support the same layout/output combinations.
+        uint64_t baseKey = softmaxLseFlag_ ? tilingKey - 100000000ULL : tilingKey;
+        if (IsInt8ProbabilityMode(innerPrecise_)) {
+            baseKey -= (innerPrecise_ - BsaInnerCalcPrec::LOW_HIGH_MIXED) * INNER_PRECISE_OFFSET;
+        }
         if (baseKey != 9050010030444442ULL && baseKey != 9050010050444443ULL && baseKey != 9050010030455552ULL &&
             baseKey != 9050010050455553ULL && baseKey != 9050030030444442ULL && baseKey != 9050030050444443ULL &&
             baseKey != 9050030030455552ULL && baseKey != 9050030050455553ULL) {
@@ -979,7 +988,7 @@ uint64_t BSATiling::GenerateTilingKey(gert::TilingContext *bsaContext) {
      * AAAABBBBCCCCDDDDEEEE
      * - 位0-1:   Q Layout（个位）      2=TND, 3=BNSD
      * - 位2-4:   Mask Type（千位）    0=NoMask, 3=CausalMask
-     * - 位5-7:   Softmax Precision（十万位） 0=Float, 1=Half
+     * - 位5-7:   Softmax Precision（十万位） 0=Float, 1=Half, 4=Default, 5=MXFP4 EXP, 6=INT8 Split
      * - 位8-10:  PagedCache Flag（千万位）  0=NoCache, 1=WithCache
      * - 位11-13: KV Layout（十亿位）   00=TND, 20=BNSD
      * - 位14-15: Data Type（百亿位）  00=FP16, 22=BF16
@@ -1025,14 +1034,7 @@ uint64_t BSATiling::GenerateTilingKey(gert::TilingContext *bsaContext) {
     }
 
     // [位5-7] Softmax Precision（十万位）
-    if (innerPrecise_ == 1) {
-        tilingKey += 100000ULL; // 1 for Half (FP16) Softmax
-    } else if (innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED) {
-        tilingKey += 400000ULL; // qmode2 APPROX (qmode1 unchanged)
-    } else if (innerPrecise_ == BsaInnerCalcPrec::LOW_HIGH_MIXED_EXP) {
-        tilingKey += 500000ULL; // MXFP4 qmode2 EXP
-    }
-    // innerPrecise_ == 0: 0 for Float Softmax
+    tilingKey += innerPrecise_ * INNER_PRECISE_OFFSET;
 
     // [位2-4] Mask Type（千位）
     if (maskType_ == 3) { // Causal mask

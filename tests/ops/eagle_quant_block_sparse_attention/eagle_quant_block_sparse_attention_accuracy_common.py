@@ -118,6 +118,8 @@ def name(s):
     suffix = "" if prefix == "none" else "_" + prefix
     if prefix == "mixed":
         suffix += "_" + s.get("eff_rows", "preset")
+    if "inner_precise" in s:
+        suffix += f"_p{s['inner_precise']}"
     return (
         f"{'mxfp8_' if s.get('precision') == 'mxfp8' else ''}{s['layout']}_B{s['batch_size']}_N{s['num_query_heads']}-{s['num_kv_heads']}_"
         f"Q{s['query_seq_len']}_KV{s['kv_seq_len']}_D{s['head_dim']}_{s['output_dtype']}_"
@@ -362,7 +364,7 @@ def attributes(s):
         "kv_input_layout": s["layout"],
         "num_key_value_heads": s["num_kv_heads"],
         "scale_value": s["head_dim"] ** -0.5,
-        "inner_precise": 4,
+        "inner_precise": s.get("inner_precise", 4),
         "actual_seq_lengths": lengths(s, "query"),
         "actual_seq_lengths_kv": lengths(s, "kv"),
         "softmax_lse_flag": s["softmax_lse_flag"],
@@ -507,7 +509,30 @@ def _kv_tiles(selected, length, prefixes):
     return torch.cat(parts).split(512) if parts else ()
 
 
-def _kernel_tile(q, k, v, qs, ks, vs, selected, scale, prefixes=None):
+def _double_cast_reference(p):
+    """Test-only FP32 scaling followed by E4M3 round-to-nearest-even."""
+    import torch
+
+    return (p.float() * 448).to(torch.float8_e4m3fn).float()
+
+
+def _quantize_probability(p, inner_precise):
+    """Reference for half softmax weights, using each mode's scale and rounding."""
+    import torch
+
+    scaled = (p * 448).half()
+    code = (scaled.view(torch.int16).int() - 8128) >> 7
+    if inner_precise == 4:
+        code = code.clamp_min(1)
+    elif inner_precise == 6:
+        # Ties away from zero on the linear E4M3 subnormal grid.
+        code = torch.where(scaled < 2**-6, (scaled.float() * 512 + 0.5).floor().int(), code)
+    else:
+        raise ValueError(f"unsupported inner_precise={inner_precise}")
+    return code.to(torch.uint8).view(torch.float8_e4m3fn).float()
+
+
+def _kernel_tile(q, k, v, qs, ks, vs, selected, scale, prefixes=None, inner_precise=4):
     """INT32 QK -> FP16 Fixpipe/dequant/exp -> FP8 P/V -> FP32 online O/LSE."""
     import torch
 
@@ -532,12 +557,10 @@ def _kernel_tile(q, k, v, qs, ks, vs, selected, scale, prefixes=None):
         alpha = (gm - new_max).half().exp().half().float()
         p = (scores - new_max[:, None]).half().exp().half()
         gl = alpha * gl + _sum_fp16_dn32(p)
-        # The kernel's positive FP16->FP8 RNA bit encoding (including its minimum code).
-        multiplier = 448
-        bits = (((p * multiplier).half().view(torch.int16).int().clamp_min(8256) - 8128) >> 7).to(torch.uint8)
+        weights = _quantize_probability(p, inner_precise)
         if prefixes is not None:
-            bits[:, tile < 0] = 0
-        pv = bits.view(torch.float8_e4m3fn).float() @ v[indices].float()
+            weights[:, tile < 0] = 0
+        pv = weights @ v[indices].float()
         go = go * alpha[:, None] + pv
         gm = new_max
     if not tiles:
@@ -600,6 +623,7 @@ def golden(data, s, staged=False):
                         selected,
                         s.get("scale_value", s["head_dim"] ** -0.5),
                         None if rows is None else rows[b, h, :, 1],
+                        inner_precise=s.get("inner_precise", 4),
                     )
                 else:
                     # All arithmetic, including dequantization, remains on NPU.
