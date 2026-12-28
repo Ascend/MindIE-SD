@@ -167,7 +167,9 @@ def local_moe_ffn_bf16(
       ``>= 256`` multiples of 256 for ``d_expert``, ``d_hidden_sh``, and ``d_inter_sh``;
       ``w_shared_fc1`` (``[N, 2 * d_inter_sh, d_hidden_sh]``) uses **stacked** ``[gate; up]``
       layout along axis 1. Supports native pure-routed mode when ``x_shared`` is ``None``
-      (returns ``(out_routed, None)``) or ``M_sh == 0``.
+      (returns ``(out_routed, None)``) or ``M_sh == 0``. Routing indices outside
+      ``[0, num_experts)`` are safely ignored in-kernel with zero output contribution
+      (no blocking host-device range scan on the hot path).
     """
     validate_bf16_weight_tensors(
         _BF16_OP_NAME,
@@ -294,7 +296,9 @@ def local_moe_ffn_mixed_w4a4_w8a8(
     - ``d256`` profile: routed MXFP4 ``256 -> 1280 -> 256`` (``top_k = 6``), shared/group
       OCP MXFP8 ``3072 -> 1280 -> 3072`` (``1 <= N <= 4``, stacked ``[gate; up]``).
     - ``d512`` profile: routed MXFP4 ``512 -> 2048 -> 512`` (``top_k = 8``), shared/group
-      OCP MXFP8 ``6144 -> 2048 -> 6144`` (``1 <= N <= 4``, stacked ``[gate; up]``).
+      OCP MXFP8 ``6144 -> 2048 -> 6144`` (``1 <= N <= 4``, stacked ``[gate; up]``). Routing
+      indices outside ``[0, num_experts)`` are safely ignored in-kernel with zero output
+      contribution (no blocking host-device range scan on the hot path).
 
     When ``x_shared`` is ``None``, runs native pure-routed mode and returns ``(out_routed, None)``.
     """
@@ -433,6 +437,8 @@ def local_moe_ffn_w8a8(
     - Optional shared/group OCP MXFP8 ``6144 -> 2048 -> 6144`` (``1 <= N <= 4``, stacked ``[gate; up]``).
 
     When ``x_shared`` is ``None``, runs native pure-routed mode and returns ``(out_routed, None)``.
+    Routing indices outside ``[0, num_experts)`` are safely ignored in-kernel with zero output
+    contribution (no blocking host-device range scan on the hot path).
     """
     validate_w8a8_weight_tensors(
         _W8A8_OP_NAME,
@@ -566,6 +572,8 @@ def local_moe_ffn_w4a4(
     - Optional shared/group MXFP4 ``6144 -> 2048 -> 6144`` (``1 <= N <= 4``, stacked ``[gate; up]``).
 
     When ``x_shared`` is ``None``, runs native pure-routed mode and returns ``(out_routed, None)``.
+    Routing indices outside ``[0, num_experts)`` are safely ignored in-kernel with zero output
+    contribution (no blocking host-device range scan on the hot path).
     """
     validate_w4a4_weight_tensors(
         _W4A4_OP_NAME,

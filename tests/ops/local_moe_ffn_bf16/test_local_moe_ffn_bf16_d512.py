@@ -827,7 +827,7 @@ def test_bf16_d512_2mi_boundary_npu():
 
 
 def test_bf16_d512_routing_bounds_and_dtype_validation_npu():
-    """Verify [0, E_per_h) index bounds (-1, E_per_h rejected; E_per_h-1 exact) and routing dtype parity on NPU."""
+    """Verify [0, E_per_h) in-kernel bounds guards (out-of-range ignored, E_per_h-1 exact) and routing dtype parity."""
     device = torch.device("npu")
     max_groups = _device_groups(device)
     num_experts = 8
@@ -862,15 +862,35 @@ def test_bf16_d512_routing_bounds_and_dtype_validation_npu():
     ).squeeze(1)
     _assert_close("BF16_D512_IdxBound_Eminus1", out_i32, ref_ok, rel_l2_tol=4e-3)
 
-    # 2) Out-of-range indices (-1 and E_per_h) rejected cleanly by wrapper and direct torch.ops
-    for bad_idx_vals in ([0, 1, 2, 3, 4, 5, 6, -1], [0, 1, 2, 3, 4, 5, 6, num_experts]):
+    # 2) Out-of-range indices (-1 and E_per_h) safely ignored in-kernel without host-syncing aminmax (zero contribution)
+    probs_zero_slot7 = probs.clone()
+    probs_zero_slot7[:, 7] = 0.0
+    ref_masked = torch_routed_moe_ffn_bf16_ref(
+        x.unsqueeze(1).cpu(),
+        probs_zero_slot7.unsqueeze(0).cpu(),
+        idx_ok_i32.unsqueeze(0).cpu(),
+        num_experts,
+        wg.cpu(),
+        wu.cpu(),
+        wd.cpu(),
+    ).squeeze(1)
+    probs_dirty_slot7 = probs.clone()
+    probs_dirty_slot7[:, 7] = float("nan")
+    for tag, bad_idx_vals in (("neg1", [0, 1, 2, 3, 4, 5, 6, -1]), ("oob_E", [0, 1, 2, 3, 4, 5, 6, num_experts])):
         bad_idx = torch.tensor([bad_idx_vals], dtype=torch.int32, device=device)
-        with pytest.raises(RuntimeError, match=r"topk_indices values must be in \[0, 8\)"):
-            local_moe_ffn_bf16(x, probs, bad_idx, num_experts, wg, wu, wd)
-        with pytest.raises(RuntimeError, match=r"topk_indices values must be in \[0, 8\)"):
-            torch.ops.mindiesd.local_moe_ffn_bf16(
-                x, probs, bad_idx, num_experts, wg, wu, wd, None, None, None, None, max_groups
-            )
+        out_wrap, out_wrap_s = local_moe_ffn_bf16(x, probs_dirty_slot7, bad_idx, num_experts, wg, wu, wd)
+        out_direct, _ = torch.ops.mindiesd.local_moe_ffn_bf16(
+            x, probs_dirty_slot7, bad_idx, num_experts, wg, wu, wd, None, None, None, None, max_groups
+        )
+        torch.npu.synchronize()
+        assert out_wrap_s is None and torch.equal(out_wrap, out_direct)
+        _assert_close(f"BF16_D512_OobSafe_{tag}", out_wrap, ref_masked, rel_l2_tol=4e-3)
+
+    for all_bad_vals in ([-1] * D512_TOP_K, [num_experts] * D512_TOP_K):
+        all_bad_idx = torch.tensor([all_bad_vals], dtype=torch.int32, device=device)
+        out_zero, _ = local_moe_ffn_bf16(x, probs_dirty_slot7, all_bad_idx, num_experts, wg, wu, wd)
+        torch.npu.synchronize()
+        assert torch.isfinite(out_zero).all() and torch.count_nonzero(out_zero).item() == 0
 
     # 3) Float/bool indices and integer probs rejected by BOTH is_*_supported and wrapper before op call
     bad_idx_f32 = torch.tensor([[0.0, 1.9, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]], dtype=torch.float32, device=device)

@@ -72,17 +72,6 @@ inline void CheckSharedGroupSizesSum(int64_t m0, int64_t m1, int64_t m2, int64_t
         ok2, opLabel, ": shared_group_sizes (", m0, ", ", m1, ", ", m2, ") must be nonnegative and sum to M_sh=", mSh);
 }
 
-inline void CheckTopkIndicesRange(const at::Tensor &topkIndices, int64_t numExperts, const char *opLabel) {
-    if (topkIndices.numel() == 0) {
-        return;
-    }
-    const auto [minVal, maxVal] = at::aminmax(topkIndices);
-    const int64_t lo = minVal.item<int64_t>();
-    const int64_t hi = maxVal.item<int64_t>();
-    TORCH_CHECK(lo >= 0 && hi < numExperts, opLabel, ": topk_indices values must be in [0, ", numExperts,
-        "), got range [", lo, ", ", hi, "]");
-}
-
 inline int64_t ComputeShPredrainWaves(
     int64_t numAic, int64_t H, int64_t S, int64_t mMax, int64_t nShStripes, int64_t topK) {
     const int64_t nShWaves = (mMax + 1) / 2;
@@ -287,8 +276,6 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_w8a8_mindie_sd_impl_npu(const a
     const int64_t shPredrainWaves = (mSh > 0) ? ComputeShPredrainWaves(G, H, S, mMax, nShStripes, kTopK) : 0;
 
     const c10::DeviceGuard deviceGuard(x.device());
-    at::Tensor topk2d = topk_indices.contiguous().view({H, sTopk});
-    CheckTopkIndicesRange(topk2d, num_experts, kOpLabel);
     auto bf16Opts = x.options().dtype(at::kBFloat16);
     auto u8Opts = x.options().dtype(at::kByte);
     auto i32Opts = x.options().dtype(at::kInt);
@@ -343,7 +330,10 @@ std::tuple<at::Tensor, at::Tensor> local_moe_ffn_w8a8_mindie_sd_impl_npu(const a
         }
     }
 
+    // Device kernels enforce [0, num_experts) bounds in hist/scatter/unpermute (out-of-range slots contribute 0);
+    // avoid a host-syncing at::aminmax().item() scan on the async dispatch path.
     at::Tensor xFlat = x.contiguous().view({R, kDHead});
+    at::Tensor topk2d = topk_indices.contiguous().view({H, sTopk});
     at::Tensor probs2d = topk_probs.contiguous().view({H, sTopk});
     at::Tensor xSharedC = (mSh > 0) ? x_shared->contiguous() : at::zeros({1, kDHiddenSh}, bf16Opts);
 

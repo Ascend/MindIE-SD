@@ -74,17 +74,6 @@ inline void CheckSharedGroupSizesSum(int64_t m0, int64_t m1, int64_t m2, int64_t
         ok2, opLabel, ": shared_group_sizes (", m0, ", ", m1, ", ", m2, ") must be nonnegative and sum to M_sh=", mSh);
 }
 
-inline void CheckTopkIndicesRange(const at::Tensor &topkIndices, int64_t numExperts, const char *opLabel) {
-    if (topkIndices.numel() == 0) {
-        return;
-    }
-    const auto [minVal, maxVal] = at::aminmax(topkIndices);
-    const int64_t lo = minVal.item<int64_t>();
-    const int64_t hi = maxVal.item<int64_t>();
-    TORCH_CHECK(lo >= 0 && hi < numExperts, opLabel, ": topk_indices values must be in [0, ", numExperts,
-        "), got range [", lo, ", ", hi, "]");
-}
-
 std::tuple<at::Tensor, at::Tensor> RunLocalMoeFfnBf16D256(const at::Tensor &x, const at::Tensor &topk_probs,
     const at::Tensor &topk_indices, int64_t num_experts, const at::Tensor &w_gate, const at::Tensor &w_up,
     const at::Tensor &w_down, const c10::optional<at::Tensor> &x_shared, const c10::optional<at::Tensor> &w_shared_fc1,
@@ -462,8 +451,6 @@ std::tuple<at::Tensor, at::Tensor> RunLocalMoeFfnBf16D512(const at::Tensor &x, c
     int64_t shPredrainWaves = 0;
 
     const c10::DeviceGuard deviceGuard(x.device());
-    at::Tensor topk2d = topk_indices.contiguous().view({H, sTopk});
-    CheckTopkIndicesRange(topk2d, num_experts, kOpLabel);
     auto bf16Opts = x.options().dtype(at::kBFloat16);
     auto i32Opts = x.options().dtype(at::kInt);
 
@@ -500,7 +487,10 @@ std::tuple<at::Tensor, at::Tensor> RunLocalMoeFfnBf16D512(const at::Tensor &x, c
         }
     }
 
+    // Device kernels enforce [0, num_experts) bounds in hist/scatter/unpermute (out-of-range slots contribute 0);
+    // avoid a host-syncing at::aminmax().item() scan on the async dispatch path.
     at::Tensor xFlat = x.contiguous().view({R, kD512Head});
+    at::Tensor topk2d = topk_indices.contiguous().view({H, sTopk});
     at::Tensor probs2d = topk_probs.contiguous().view({H, sTopk});
 
     at::Tensor sortedOutput = at::empty({nCap, kD512Head}, bf16Opts);
