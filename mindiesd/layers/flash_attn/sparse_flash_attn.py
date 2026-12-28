@@ -27,7 +27,7 @@ from .sparse_flash_attn_rf_v2 import (
 from .sparse_flash_attn_ada_bsa import get_estimate_mask, ada_block_sparse_attention
 from .sparse_flash_attn_rf_v3 import bsa_sparse_attention_v3
 from ...utils.exception import ParametersInvalid
-from ...utils.get_platform import is_a5_device
+from ...utils.get_platform import NPUDevice, get_npu_device, is_a5_device
 from ...utils.logs.logging import logger
 
 MAX_TOKEN = 2147483647
@@ -41,12 +41,17 @@ def check_params(input_layout, sparse_type):
         raise ParametersInvalid(f"sparse_type must be None, 'rf_v2', 'rf_v3' or 'ada_bsa', but got {sparse_type}.")
 
 
-def _resolve_sparse_type_for_a5(sparse_type, inner_precise):
+def _resolve_sparse_type_for_a5(sparse_type, inner_precise, precision="bf16"):
     """Route deprecated sparse types to their A5 replacements.
 
     Returns the (possibly remapped) ``sparse_type`` together with the
     ``inner_precise`` value that should be forwarded downstream.
     """
+    if inner_precise == 6:
+        if sparse_type != "rf_v3" or precision != "mix" or not is_a5_device() or not isinstance(inner_precise, int):
+            raise ParametersInvalid("inner_precise=6 requires A5 RF-v3 with precision='mix'.")
+        # Only the INT8 Q/K path supports this mode. Older native builds reject it at tiling.
+        return sparse_type, inner_precise
     if not is_a5_device():
         return sparse_type, inner_precise
 
@@ -87,6 +92,34 @@ def _resolve_sparse_type_for_a5(sparse_type, inner_precise):
     return sparse_type, inner_precise
 
 
+def _rf_kv_heads(q, k, v, head_axis, head_num, num_key_value_heads, precision, inner_precise):
+    """Validate the unpadded RF self-attention contract before constructing a block mask."""
+    device = get_npu_device()
+    if isinstance(inner_precise, bool) or not isinstance(inner_precise, int):
+        raise ParametersInvalid("inner_precise must be an integer.")
+    if device == NPUDevice.A5:
+        if precision != "mix" or inner_precise not in (4, 6):
+            raise ParametersInvalid("RF GQA/LSE on A5 requires precision='mix' and inner_precise=4 or 6.")
+    elif device not in (NPUDevice.A2, NPUDevice.A3) or precision != "bf16" or inner_precise != 0:
+        raise ParametersInvalid("RF GQA/LSE requires A2/A3 BF16 with inner_precise=0 or A5 mix.")
+    if any(not isinstance(x, torch.Tensor) or x.ndim != 4 or x.dtype != torch.bfloat16 for x in (q, k, v)):
+        raise ParametersInvalid("RF GQA/LSE requires rank-4 BF16 Q/K/V.")
+    if q.device != k.device or q.device != v.device or k.shape != v.shape:
+        raise ParametersInvalid("Q/K/V must share a device and K/V must have matching shapes.")
+    seq_axis = 3 - head_axis
+    if q.shape[seq_axis] != k.shape[seq_axis] or any(x.shape[0] != 1 or x.shape[-1] != 128 for x in (q, k)):
+        raise ParametersInvalid("RF GQA/LSE requires one unpadded self-attention sequence with head dim 128.")
+    if not q.numel() or not k.numel():
+        raise ParametersInvalid("Q/K/V must be nonempty.")
+    kv_heads = k.shape[head_axis]
+    for arg, actual in ((head_num, q.shape[head_axis]), (num_key_value_heads, kv_heads)):
+        if arg is not None and (isinstance(arg, bool) or not isinstance(arg, int) or arg != actual):
+            raise ParametersInvalid("head_num and num_key_value_heads must match Q and K/V respectively.")
+    if head_num is None or head_num % kv_heads:
+        raise ParametersInvalid("head_num must be a positive multiple of the K/V head count.")
+    return kv_heads
+
+
 def sparse_attention(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -116,6 +149,9 @@ def sparse_attention(
     pre_rearranged: bool = False,
     image_spans: Optional[list] = None,
     image_sparsity: Optional[float] = None,
+    *,
+    num_key_value_heads: Optional[int] = None,
+    return_lse: bool = False,
     **kwargs,
 ):
     """
@@ -136,13 +172,14 @@ def sparse_attention(
         is_causal (bool, default to False):
             Whether to apply causal mask to the attention matrix.
         head_num (int, default to 1):
-            The head of qkv.
+            Number of query heads.
         input_layout (str, default to 'BNSD'):
             The tensor layout, either 'BSND' or 'BNSD'.
         inner_precise (int, default to 0):
             0 represents high-precision; 1 represents high-performance.
             On A5 devices, when sparse_type='rf_v2' is routed to 'rf_v3', this value is forced to 4
-            because the v3 operator requires inner_precise=4 on 950 chips.
+            to preserve its original behavior. Explicit A5 RF-v3 mix also accepts 6
+            with matching INT8 EagleQBSA plugin, host and kernel support.
         sparse_type (str, default to None):
             Sparse type: 'rf_v2', 'rf_v3', 'ada_bsa', or opt-in 'vsa2'.
             VSA2 requires vsa2_model='wan' or 'qwen'. vsa2_enabled=False
@@ -161,14 +198,18 @@ def sparse_attention(
         block_size (int, default to 128):
             Only supports 128.
         latent_shape_q (list, default to None):
-            Video grid (t, h, w) for 'rf_v2' and 'rf_v3' when video_spans is omitted.
-            The sequence contains txt_len + t*h*w tokens.
+            Grid (t, h, w) for the legacy single-video layout of 'rf_v2' and 'rf_v3'.
+            The sequence contains txt_len + t*h*w tokens. Omit both grids for
+            RF GQA, explicit num_key_value_heads (even for equal heads), or LSE.
         latent_shape_k (list, default to None):
             Optional key grid for the single-video layout. Native 'rf_v2' uses latent_shape_q
-            for Q, K, and V. In 'rf_v3', latent_shape_k defaults to latent_shape_q.
+            for Q, K, and V. Legacy 'rf_v3' defaults to latent_shape_q. Omit this
+            grid for RF GQA, explicit num_key_value_heads, or LSE.
         video_spans (list, default to None):
-            Non-empty ordered video layout for self-attention over one unpadded
-            effective sequence. Each span is ``{"start": int, "latent_shape": [T, H, W]}``.
+            RF GQA, explicit num_key_value_heads (even for equal heads), and LSE each require
+            spans for nonzero sparsity.
+            At zero sparsity, omit spans to keep all blocks in original token order.
+            Spans describe one unpadded sequence. Each span is ``{"start": int, "latent_shape": [T, H, W]}``.
             For example, reference and target videos in one packed sequence use::
 
                 video_spans = [
@@ -182,9 +223,9 @@ def sparse_attention(
             images, audio, and other non-video rows may occur before, between,
             or after spans; they are kept as dense context.
             When supplied, it is mutually exclusive with ``txt_len`` and
-            ``latent_shape_q``/``latent_shape_k``. Non-video rows remain dense
-            context. On A5, ``sparse_type='rf_v2'`` follows the regular rf_v2
-            to rf_v3 route while preserving this layout.
+            ``latent_shape_q``/``latent_shape_k``. Non-video query rows always remain dense.
+            Only unprotected video queries can drop reference-image key blocks via image_sparsity.
+            On A5, legacy RF-v2 calls use RF-v3 while preserving this layout.
         keep_sink (bool, default to True):
             Only takes effect when sparse_type ims 'ada_bsa'.
         keep_recent (bool, default to True):
@@ -192,7 +233,7 @@ def sparse_attention(
         cdf_threshold (float, default to 1.0):
             Only takes effect when sparse_type is 'ada_bsa'.
         sparsity:
-            Target drop ratio for top-k KV block selection, in [0, 1). A value of 0 keeps all blocks at this step.
+            Target drop ratio for top-k KV block selection, in [0, 1). Zero keeps all video blocks.
             Text and protected first-frame KV blocks are additionally kept dense after top-k
             selection, so the realized drop ratio can be lower than this value.
         precision (str, default to 'bf16'):
@@ -210,14 +251,15 @@ def sparse_attention(
             a positive value (typically in [6, 12]) selects CX scaling (quantMode=3).
         image_spans: Independent reference-image regions, each with start and latent_shape=[H,W].
             Requires video_spans; images must not overlap video regions.
+            Also supported with grouped queries. Omit both image arguments to keep images dense.
         image_sparsity: Fraction of each reference image's key blocks dropped for queries in video_spans.
             Must be provided together with image_spans; both default to None.
             Protected first-frame query blocks remain dense.
         mxfp4_scale_alg (int, *optional*, defaults to `None`):
             Optional scale_alg forwarded to npu_dynamic_mx_quant on the MXFP4 path.
         bsa_backend (str, optional):
-            Explicit RF-v3 backend, 'cann' or 'eagle'; omitted defaults to 'cann'.
-            Mix always uses Eagle Quant BSA; either backend selection accepts it.
+            Optional RF-v3 override. GQA, explicit K/V heads, LSE and full blocks use CANN
+            for BF16 and Eagle for mix. Legacy calls retain their original dispatch.
         exec_kernel (str, optional):
             Compatibility selection 'eagle_bsa' maps to bsa_backend='eagle'.
         vsa2_model (str, keyword argument):
@@ -230,7 +272,28 @@ def sparse_attention(
             Total denoising steps; validated VSA2 policies require 50.
         pre_rearranged (bool):
             BF16 RF-v3 inputs already follow RF order; preserve that output order.
+        num_key_value_heads (int, keyword-only):
+            RF K/V head count, inferred from K if omitted. Must divide head_num.
+            Explicit values use the GQA layout rules even when equal to head_num.
+        return_lse (bool, keyword-only):
+            Return (out, lse) instead of out. LSE is the same kernel's FP32 natural-log
+            normalizer [1, head_num, sequence] in original token order. GQA and LSE require
+            unpadded BF16 self-attention (B=1, D=128). RF-v2 and RF-v3 use CANN BSA on
+            A2/A3 (BF16, inner_precise=0). Use RF-v3 Eagle mix (4/6) on A5.
+            Omitting both spans and grids at sparsity=0 keeps token order and uses all blocks.
     """
+    if "learnable_sink" in kwargs:
+        raise ParametersInvalid("sparse_attention does not support learnable_sink.")
+    if not isinstance(return_lse, bool):
+        raise ParametersInvalid("return_lse must be a bool.")
+    rf_request = return_lse or num_key_value_heads is not None
+    explicit_rf_v3 = sparse_type == "rf_v3"
+    if rf_request and sparse_type not in ("rf_v2", "rf_v3"):
+        raise ParametersInvalid("GQA and LSE require explicit RF-v2 or RF-v3.")
+    if inner_precise == 7:
+        raise ParametersInvalid("inner_precise=7 is unsupported.")
+    if inner_precise == 6 and not explicit_rf_v3:
+        raise ParametersInvalid("inner_precise=6 requires sparse_type='rf_v3'.")
     if sparse_type == "vsa2":
         from .vsa2.dispatch import dispatch
 
@@ -254,7 +317,7 @@ def sparse_attention(
             supported_device=is_a5_device(),
         )
     check_params(input_layout, sparse_type)
-    sparse_type, inner_precise = _resolve_sparse_type_for_a5(sparse_type, inner_precise)
+    sparse_type, inner_precise = _resolve_sparse_type_for_a5(sparse_type, inner_precise, precision)
     if sparse_type == "rf_v3" and precision not in ("bf16", "fp16", "mix", "fp8", "mxfp8", "mxfp4"):
         raise ParametersInvalid("precision must be 'bf16', 'fp16', 'mix', 'fp8', 'mxfp8' or 'mxfp4'")
     if bsa_backend not in (None, "cann", "eagle"):
@@ -265,7 +328,9 @@ def sparse_attention(
         raise ParametersInvalid("exec_kernel conflicts with bsa_backend")
     if (bsa_backend is not None or exec_kernel is not None) and sparse_type != "rf_v3":
         raise ParametersInvalid("backend selection requires sparse_type='rf_v3'")
-    backend = "eagle" if exec_kernel is not None else (bsa_backend or "cann")
+    backend = bsa_backend or ("eagle" if exec_kernel or inner_precise == 6 else "cann")
+    if inner_precise == 6 and backend != "eagle":
+        raise ParametersInvalid("inner_precise=6 does not accept bsa_backend='cann'.")
     if backend == "eagle" and precision not in ("bf16", "fp16", "mix"):
         raise ParametersInvalid("bsa_backend='eagle' requires precision='bf16', 'fp16' or 'mix'")
     if not isinstance(pre_rearranged, bool):
@@ -290,10 +355,42 @@ def sparse_attention(
             raise ParametersInvalid("video_spans requires sparse_type='rf_v2' or sparse_type='rf_v3'.")
         if txt_len != 0 or latent_shape_q is not None or latent_shape_k is not None:
             raise ParametersInvalid("video_spans cannot be combined with txt_len, latent_shape_q, or latent_shape_k.")
+    # RF-v2 GQA/LSE uses the binary-mask CANN BSA path. Legacy equal-head calls keep RF-v2 indices.
+    use_bsa = sparse_type == "rf_v3"
+    if sparse_type in ("rf_v2", "rf_v3"):
+        head_axis = 1 if input_layout == "BNSD" else 2
+        no_layout = video_spans is None and latent_shape_q is None
+        gqa = (
+            isinstance(q, torch.Tensor)
+            and isinstance(k, torch.Tensor)
+            and q.ndim == k.ndim == 4
+            and q.shape[head_axis] != k.shape[head_axis]
+        )
+        if rf_request or gqa or (use_bsa and no_layout):
+            if use_bsa and not explicit_rf_v3:
+                raise ParametersInvalid("RF GQA/LSE on A5 requires explicit RF-v3.")
+            required = "eagle" if precision == "mix" else "cann"
+            if (bsa_backend or exec_kernel) and backend != required:
+                raise ParametersInvalid(f"RF GQA/LSE with {precision} requires bsa_backend={required!r}.")
+            backend = required
+            use_bsa = True
+            if block_size != 128 or attn_mask is not None or is_causal:
+                raise ParametersInvalid(
+                    "RF GQA/LSE requires non-causal attention with 128x128 blocks and no attn_mask."
+                )
+            if pre_rearranged or txt_len != 0 or latent_shape_q is not None or latent_shape_k is not None:
+                raise ParametersInvalid("RF GQA/LSE supports only original-order inputs and optional span layouts.")
+            if isinstance(sparsity, bool) or not isinstance(sparsity, (int, float)) or not 0 <= sparsity < 1:
+                raise ParametersInvalid("sparsity must be a number in [0, 1).")
+            if no_layout and sparsity != 0:
+                raise ParametersInvalid("Nonzero RF sparsity requires video_spans.")
+            num_key_value_heads = _rf_kv_heads(
+                q, k, v, head_axis, head_num, num_key_value_heads, precision, inner_precise
+            )
     batch, head_dim = q.shape[0], q.shape[-1]
     scale = head_dim**-0.5 if scale is None else scale
 
-    if sparse_type == "rf_v2":
+    if sparse_type == "rf_v2" and not use_bsa:
         if video_spans is not None:
             q_rf, k_rf, v_rf, qkv_pool, inverse, dense_blocks, first_frame_blocks, reference_plan = (
                 do_multi_span_tensor_rearrange_pooling(
@@ -350,7 +447,7 @@ def sparse_attention(
             out = out.index_select(1 if input_layout == "BSND" else 2, inverse)
         else:
             out = do_tensor_inv_rearrange(out, txt_len, latent_shape_q, latent_shape_k, input_layout)
-    elif sparse_type == "rf_v3":
+    elif use_bsa:
         out, _ = bsa_sparse_attention_v3(
             q,
             k,
@@ -372,6 +469,8 @@ def sparse_attention(
             mxfp4_scale_alg=mxfp4_scale_alg,
             bsa_backend=backend,
             pre_rearranged=pre_rearranged,
+            num_key_value_heads=num_key_value_heads,
+            return_lse=return_lse,
         )
     elif sparse_type == "ada_bsa":
         smask, sct = get_estimate_mask(

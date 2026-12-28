@@ -12,6 +12,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 import torch
 from einops import rearrange
 from .. import _custom_ops as ops
@@ -447,10 +448,10 @@ def _normalize_video_spans(video_spans, sequence_len):
 def _span_rearranged_indices(start, shape, input_layout, device):
     """Return this clip's rf_v2 spatial reordering as source row indices."""
     length = math.prod(shape)
-    if input_layout == "BSND":
-        indices = torch.arange(start, start + length, device=device).reshape(1, length, 1, 1)
-    else:
-        indices = torch.arange(start, start + length, device=device).reshape(1, 1, length, 1)
+    indices = torch.arange(start, start + length, device=device, dtype=torch.long)
+    if shape[1] < 8 or shape[2] < 8:
+        return indices
+    indices = indices.reshape(1, length, 1, 1) if input_layout == "BSND" else indices.reshape(1, 1, length, 1)
     return rearrange_with_remaining(indices, shape, shape, input_layout).reshape(-1).to(torch.long)
 
 
@@ -579,6 +580,12 @@ def pool_qk_separately(query, key, pool_size=128, input_layout="BSND"):
     return torch.cat(pooled, dim=1) if len(pooled) == 2 else pooled[0]
 
 
+@lru_cache(maxsize=64)
+def _reference_indices(indices, device, stream):
+    """Reuse immutable image indices only on the stream where they were created."""
+    return torch.tensor(indices, device=device, dtype=torch.long)
+
+
 def get_multi_span_blockwise_mask(
     qkv_pool,
     sparsity,
@@ -635,11 +642,12 @@ def get_multi_span_blockwise_mask(
     image_groups, target_blocks = reference_plan
     rows = sorted(set(target_blocks).difference(dense_blocks, first_frame_blocks)) if image_groups else []
     if rows and image_sparsity > 0:
-        row_idx = torch.tensor(rows, device=mask.device, dtype=torch.long)
+        stream = torch.npu.current_stream(mask.device) if mask.device.type == "npu" else None
+        row_idx = _reference_indices(tuple(rows), mask.device, stream)
         for group in image_groups:
             if not group:
                 continue
-            columns = torch.tensor(group, device=mask.device, dtype=torch.long)
+            columns = _reference_indices(tuple(group), mask.device, stream)
             values = scores.index_select(-2, row_idx).index_select(-1, columns)
             keep = max(1, math.ceil(len(group) * (1 - image_sparsity)))
             selected = values.topk(keep, dim=-1).indices

@@ -15,6 +15,7 @@
 from ...rf_attention import build_rf_attention_plan
 from ...utils.get_platform import is_a5_device
 import math
+from functools import lru_cache
 from typing import Optional
 import threading
 
@@ -466,6 +467,8 @@ def rain_fusion_attention_v3(
     k_scale_dtype=None,
     v_scale_dtype=None,
     bsa_backend="cann",
+    *,
+    return_lse=False,
 ):
     """Sparse attention forward using aclnnBlockSparseAttentionV3/V2.
 
@@ -504,7 +507,7 @@ def rain_fusion_attention_v3(
         bsa_backend:        'cann' (default) or 'eagle'; selected explicitly by the caller
 
     Returns:
-        out (Tensor): same layout and dtype as input
+        Attention result, with raw kernel LSE as the second tuple element if requested.
     """
     if bsa_backend not in ("cann", "eagle"):
         raise ValueError("bsa_backend must be cann or eagle")
@@ -544,7 +547,7 @@ def rain_fusion_attention_v3(
         inner_precise=inner_precise,
         actual_seq_lengths=actual_seq_lengths,
         actual_seq_lengths_kv=actual_seq_lengths_kv,
-        softmax_lse_flag=0,
+        softmax_lse_flag=int(return_lse),
     )
     if fp8_mode:
         kwargs.update(
@@ -567,12 +570,12 @@ def rain_fusion_attention_v3(
         if dtype is not None:
             kwargs[name] = dtype
 
-    attention_out, _ = _bsa_dispatch(kwargs, bsa_backend)
+    attention_out, lse = _bsa_dispatch(kwargs, bsa_backend)
 
     if permuted:
         attention_out = attention_out.permute(0, 2, 1, 3).contiguous()
 
-    return attention_out
+    return (attention_out, lse) if return_lse else attention_out
 
 
 def _bsa_dispatch(kwargs, bsa_backend):
@@ -584,6 +587,47 @@ def _bsa_dispatch(kwargs, bsa_backend):
             raise ValueError("quantized BSA requires bsa_backend='cann'; Eagle BSA has no dequant-scale interface")
         return torch.ops.mindiesd.eagle_block_sparse_attention(**kwargs)
     raise ValueError(f"bsa_backend must be cann or eagle, got {bsa_backend!r}")
+
+
+@lru_cache(maxsize=8)
+def _gqa_span_plan(spans, images, rows, block_size, input_layout, device, stream):
+    """Cache only immutable indices, scoped to the creating stream. Scores depend on each Q/K pair."""
+    perm, inverse, dense, first, reference = _multi_span_permutation(
+        spans, rows, block_size, input_layout, device, images, return_reference_plan=True
+    )
+    retained = torch.tensor(sorted(dense | first), device=device, dtype=torch.long)
+    return perm, inverse, dense, first, retained, reference
+
+
+def _prepare_gqa_spans(q, k, v, video_spans, block_size, input_layout, sparsity, scale, image_spans, image_sparsity):
+    seq_axis = 2 if input_layout == "BNSD" else 1
+    head_axis = 3 - seq_axis
+    rows = q.shape[seq_axis]
+    spans = tuple(_normalize_video_spans(video_spans, rows))
+    images = tuple(_normalize_image_spans(image_spans, rows)) if image_spans is not None else ()
+    stream = torch.npu.current_stream(q.device) if q.device.type == "npu" else None
+    perm, inverse, dense, first, retained, reference = _gqa_span_plan(
+        spans, images, rows, block_size, input_layout, q.device, stream
+    )
+    q, k, v = (x.index_select(seq_axis, perm) for x in (q, k, v))
+    # GQA groups share only pooled keys during ranking. The operator still consumes the original K/V heads.
+    q_pool = avgpool(q, block_size, input_layout)
+    k_pool = avgpool(k, block_size, input_layout)
+    k_pool = k_pool.repeat_interleave(q.shape[head_axis] // k.shape[head_axis], dim=head_axis)
+    mask = get_multi_span_blockwise_mask(
+        torch.cat((q_pool, k_pool), dim=0),
+        sparsity,
+        scale,
+        dense,
+        first,
+        input_layout,
+        return_binary=True,
+        retained_idx=retained,
+        reference_plan=reference,
+        image_sparsity=image_sparsity,
+        pool_parts=2,
+    )
+    return q, k, v, mask, inverse
 
 
 def bsa_sparse_attention_v3(
@@ -613,6 +657,8 @@ def bsa_sparse_attention_v3(
     pre_rearranged=False,
     image_spans: Optional[list] = None,
     image_sparsity: Optional[float] = None,
+    *,
+    return_lse=False,
 ):
     """End-to-end rf_v3 sparse attention: rearrange -> mask -> [quant] -> BSA -> inv-rearrange.
 
@@ -681,7 +727,7 @@ def bsa_sparse_attention_v3(
                              in RF order, with no Q/K/V gather or output inverse.
 
     Returns:
-        out (Tensor):      Attention output in the same layout as the input.
+        out:               Attention output in input layout, or (output, FP32 [B,Hq,S] LSE) on request.
         new_mask (Tensor): int8 block_sparse_mask for caching
     """
     if (image_spans is None) != (image_sparsity is None):
@@ -710,6 +756,13 @@ def bsa_sparse_attention_v3(
     if pre_rearranged and video_spans is None:
         raise ValueError("pre_rearranged requires video_spans")
     multi_span = video_spans is not None
+    full_blocks = not multi_span and latent_shape_q is None
+    if full_blocks and (sparsity != 0 or cached_mask is not None):
+        raise ValueError("RF without a layout requires sparsity=0 and no cached mask.")
+    if (full_blocks or return_lse) and bsa_backend == "cann" and precision != "bf16":
+        raise ValueError("CANN BSA requires BF16 for full blocks or LSE.")
+    if return_lse and (pre_rearranged or latent_shape_q is not None):
+        raise ValueError("LSE requires original-order inputs and optional video_spans.")
     if not multi_span and latent_shape_k is None:
         latent_shape_k = latent_shape_q
     if head_num is None:
@@ -753,7 +806,12 @@ def bsa_sparse_attention_v3(
 
     new_mask = None
     inverse = None
-    if pre_rearranged:
+    if full_blocks:
+        # No RF packing, pooling or top-k. Explicit layouts keep their original packing even at sparsity=0.
+        q_, k_, v_ = q, k, v
+        blocks = math.ceil(q.shape[s_dim] / block_size)
+        new_mask = torch.ones((q.shape[0], head_num, blocks, blocks), dtype=torch.int8, device=q.device)
+    elif pre_rearranged:
         q_, k_, v_ = q, k, v
         if k.shape[s_dim] != q.shape[s_dim] or v.shape[s_dim] != q.shape[s_dim]:
             raise ValueError("pre_rearranged Q/K/V must have identical sequence lengths")
@@ -785,6 +843,12 @@ def bsa_sparse_attention_v3(
                 reference_plan=reference_plan,
                 image_sparsity=image_sparsity,
             )
+    elif multi_span and num_key_value_heads != head_num:
+        if cached_mask is not None:
+            raise ValueError("GQA requires dynamic masks.")
+        q_, k_, v_, new_mask, inverse = _prepare_gqa_spans(
+            q, k, v, video_spans, block_size, input_layout, sparsity, scale, image_spans, image_sparsity
+        )
     elif multi_span:
         pool_parts = 2 if precision == "bf16" else 3
         (q_, k_, v_, tensor_pool, inverse, dense_blocks, first_frame_blocks, reference_plan) = (
@@ -896,7 +960,7 @@ def bsa_sparse_attention_v3(
         q_q, k_q, v_q, q_scales, k_scales, v_scales = _eagle_qbsa_quant_qkv(
             q_, k_, v_, block_size_q=64, layout=input_layout
         )
-        out, _ = torch.ops.mindiesd.eagle_quant_block_sparse_attention(
+        out, lse = torch.ops.mindiesd.eagle_quant_block_sparse_attention(
             query=q_q,
             key=k_q,
             value=v_q.view(torch.int8),
@@ -907,7 +971,7 @@ def bsa_sparse_attention_v3(
             num_key_value_heads=num_key_value_heads,
             scale_value=scale,
             inner_precise=inner_precise,
-            softmax_lse_flag=0,
+            softmax_lse_flag=int(return_lse),
             actual_seq_lengths=actual_seq_lens,
             actual_seq_lengths_kv=actual_seq_lens,
             query_scale=q_scales,
@@ -970,7 +1034,7 @@ def bsa_sparse_attention_v3(
 
         # BSA kernel (V3: BF16/FP8/MXFP4; V2: BF16/FP8)
         bsa_layout = "BNSD" if (fp8_mode or mxfp8_mode or mxfp4_mode) else input_layout
-        out = rain_fusion_attention_v3(
+        result = rain_fusion_attention_v3(
             q_,
             k_,
             v_,
@@ -996,7 +1060,12 @@ def bsa_sparse_attention_v3(
             q_scale_dtype=q_scale_dtype,
             k_scale_dtype=k_scale_dtype,
             v_scale_dtype=v_scale_dtype,
+            return_lse=return_lse,
         )
+        if return_lse:
+            out, lse = result
+        else:
+            out = result
 
         # FP8/MXFP4 output is BNSD; convert back for inv-rearrange.
         if (fp8_mode or mxfp8_mode or mxfp4_mode) and input_layout == "BSND":
@@ -1014,7 +1083,20 @@ def bsa_sparse_attention_v3(
         out = out.index_select(1 if input_layout == "BSND" else 2, inverse)
     elif txt_len > 0:
         out = do_tensor_inv_rearrange(out, txt_len, latent_shape_q, latent_shape_k, input_layout)
-    else:
+    elif not full_blocks:
         tq, hq, wq = latent_shape_q
         out = _bsa_inv_rearrange(out, tq, hq, wq, input_layout)
+    if return_lse:
+        expected = (q.shape[0], head_num, seqlen, 1)
+        if (
+            not isinstance(lse, torch.Tensor)
+            or lse.shape != expected
+            or lse.dtype != torch.float32
+            or lse.device != q.device
+        ):
+            raise RuntimeError(f"{bsa_backend} must return FP32 LSE with shape {expected}.")
+        lse = lse.squeeze(-1)
+        if inverse is not None:
+            lse = lse.index_select(2, inverse)
+        return (out, lse), new_mask
     return out, new_mask

@@ -12,7 +12,7 @@ FA（Flash Attention）系列接口提供昇腾亲和的注意力计算能力，
 | attention_forward | 函数 | 标准注意力前向计算，支持自动算子寻优 |
 | block_causal_attention | 函数 | 在因果序列中对指定区间计算双向自注意力 |
 | attention_forward_varlen | 函数 | 变长序列注意力前向计算 |
-| sparse_attention | 函数 | 稀疏注意力前向计算，支持 rf_v2 / ada_bsa 稀疏策略 |
+| sparse_attention | 函数 | 稀疏注意力前向计算，支持 rf_v2 / rf_v3 / ada_bsa 稀疏策略 |
 | sol_attn | 函数 | 在 KV 块上结合精确与近似计算的非因果 BF16 自注意力 |
 
 ### attention_forward
@@ -213,8 +213,11 @@ sparse_attention(
     pre_rearranged=False,
     image_spans=None,
     image_sparsity=None,
+    *,
+    num_key_value_heads=None,
+    return_lse=False,
     **kwargs
-) -> torch.Tensor
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]
 ```
 
 #### 参数说明
@@ -229,18 +232,23 @@ sparse_attention(
 |is_causal| `bool` | 否 | `False` | 是否使用因果注意力掩码，仅在 `ada_bsa` 时生效 |
 |head_num| `int` | 否 | `1` | 注意力头数量 |
 |input_layout| `str` | 否 | `"BNSD"` | 张量布局，支持 `"BNSD"` 或 `"BSND"` |
-|inner_precise| `int` | 否 | `0` | 计算精度模式：`0` 为高精度，`1` 为高性能。在Ascend 950PR&950DT系列产品上，`sparse_type`="rf_v3"需要`4`（在入口强制执行）。 |
+|inner_precise| `int` | 否 | `0` | `0` 为高精度，`1` 为高性能。Ascend 950 的 RF-v3 使用 `4`，配套算子支持时 Eagle INT8 Q/K 也可选 `6`。 |
 |sparse_type| `str` | 否 | `None` | 稀疏类型，支持 `None`、`"rf_v2"`、`"rf_v3"`、`"ada_bsa"` |
 |txt_len| `int` | 否 | `0` | `rf_v2` 或 `rf_v3` 的文本前缀长度。提供 `video_spans` 时必须为 `0` |
 |block_size| `int` | 否 | `128` | 块大小，当前仅支持 `128` |
-|latent_shape_q| `list` | 条件必填 | `None` | 使用 `rf_v2` 或 `rf_v3` 且省略 `video_spans` 时必填。网格 `[t, h, w]` 的乘积为视频 token 数，不含文本前缀 |
-|latent_shape_k| `list` | 否 | `None` | 单视频布局的可选 Key 网格。原生 `rf_v2` 使用 `latent_shape_q` 处理 Q、K、V。`rf_v3` 中此参数默认取 `latent_shape_q` |
-|video_spans| `list` | 否 | `None` | `rf_v2` 或 `rf_v3` 的视频区间列表，每项为 `{"start": int, "latent_shape": [T, H, W]}`。提供此参数时，`latent_shape_q` 和 `latent_shape_k` 必须为 `None` |
+|latent_shape_q| `list` | 条件必填 | `None` | 传统 `rf_v2`、`rf_v3` 单视频布局不传 `video_spans` 时使用的网格 `[t, h, w]`，乘积仅计视频 token。GQA、显式设置 `num_key_value_heads` 或 LSE 时禁止传入此网格。 |
+|latent_shape_k| `list` | 否 | `None` | 传统单视频布局的可选 Key 网格。原生 `rf_v2` 始终使用 `latent_shape_q`，传统 `rf_v3` 默认取该值。GQA、显式设置 `num_key_value_heads` 或 LSE 时禁止传入此网格。 |
+|video_spans| `list` | 条件必填 | `None` | 视频区间列表，每项含 `start` 和 `latent_shape=[T, H, W]`。GQA、显式设置 `num_key_value_heads` 或 LSE 时，若 `sparsity > 0` 则必须提供此参数，零稀疏率下省略可保留原序。传入区间时禁用两个网格，保持 `txt_len=0`。 |
+|image_spans| `list` | 否 | `None` | 参考图区间，需同时提供 `video_spans` 和 `image_sparsity`。支持 GQA。 |
+|image_sparsity| `float` | 否 | `None` | 参考图独立稀疏率，范围为 `[0, 1]`，需同时提供 `image_spans`。 |
 |keep_sink| `bool` | 否 | `True` | 是否保留 sink token，仅在 `sparse_type="ada_bsa"` 时生效 |
 |keep_recent| `bool` | 否 | `True` | 是否保留 recent token，仅在 `sparse_type="ada_bsa"` 时生效 |
 |cdf_threshold| `float` | 否 | `1.0` | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
-|sparsity| `float` | 否 | `0.0` | RainFusion 的 top-k KV 块选择目标丢弃比例，取值范围为 `[0, 1)`。设置为 `0` 时，该步骤保留全部块。文本块和受保护的首帧块会额外保持稠密，实际丢弃比例可能更低 |
+|sparsity| `float` | 否 | `0.0` | RainFusion 的 top-k KV 块选择目标丢弃比例，取值范围为 `[0, 1)`。设置为 `0` 时保留全部视频块，参考图受 `image_sparsity` 单独控制。文本块和受保护的首帧块会额外保持稠密，实际丢弃比例可能更低 |
 |precision| `str` | 否 | `"bf16"` | RF-v3 的执行精度，可选 `bf16`、`fp16`、`mix`、`fp8`、`mxfp8`、`mxfp4` |
+|bsa_backend| `str` | 否 | `None` | 可选的 RF-v3 后端。省略时由 MindIE SD 选择。使用 GQA、显式 K/V 头数、LSE 或无布局 RF-v3 时，A2/A3 的 BF16 使用 CANN BSA，950 的 mix 使用 Eagle EQBSA。显式指定冲突后端会报错。旧调用的选择规则保持不变。 |
+|num_key_value_heads| `int` | 否 | `None` | RainFusion 的 K/V 头数。默认从 K 推断，必须整除 `head_num`。 |
+|return_lse| `bool` | 否 | `False` | 请求同一次 BSA 计算产生的 FP32 对数归一化因子。 |
 
 在 Ascend 950 上直接调用 `torch.ops.mindiesd.eagle_quant_block_sparse_attention` 时，若 Q、K 为 INT8 且 V 为 FP8 E4M3，可通过 `inner_precise` 选择写入 PV 的概率编码。
 默认值 `4` 保留原有近似计算。`6` 采用两次 FP16 乘法，保留零和次正规数，中点远离零。
@@ -248,7 +256,7 @@ sparse_attention(
 
 #### 返回值
 
-`torch.Tensor`：注意力计算结果，布局与输入一致。
+默认返回与 Q 布局相同的单个张量。指定 `return_lse=True` 时返回 `(out, lse)`。FP32 张量 `lse[1, Hq, T]` 为各查询行在相同可见键上的指数和的自然对数。两个结果均按原 token 顺序返回。适用条件和示例见 [RainFusion](sparse.md)。
 
 #### 使用示例
 

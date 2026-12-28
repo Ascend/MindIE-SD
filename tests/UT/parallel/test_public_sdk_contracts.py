@@ -52,7 +52,7 @@ def public_sparse():
         "Optional": Optional,
         "ParametersInvalid": ValueError,
         "check_params": lambda *args: None,
-        "_resolve_sparse_type_for_a5": lambda sparse_type, inner: (
+        "_resolve_sparse_type_for_a5": lambda sparse_type, inner, precision="bf16": (
             "rf_v3" if sparse_type == "rf_v2" else sparse_type,
             inner,
         ),
@@ -169,6 +169,16 @@ def test_public_precision_backend_order_matrix(public_sparse, precision, options
     else:
         assert sparse(query, query, query, **kwargs) is query
         assert calls[-1]["precision"] == precision and calls[-1]["pre_rearranged"] == pre_rearranged
+        expected = "eagle" if "exec_kernel" in options else options.get("bsa_backend", "cann")
+        assert calls[-1]["bsa_backend"] == expected
+
+
+def test_extended_mix_uses_eagle_without_explicit_backend(public_sparse):
+    mode = 6
+    sparse, calls = public_sparse
+    q = torch.ones(1, 1, 4, 128, dtype=torch.bfloat16)
+    sparse(q, q, q, sparse_type="rf_v3", precision="mix", inner_precise=mode, latent_shape_q=[1, 2, 2])
+    assert calls[-1]["bsa_backend"] == "eagle" and calls[-1]["inner_precise"] == mode
 
 
 def test_foundation_rejects_cp_before_any_collective(producer):

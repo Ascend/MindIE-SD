@@ -27,7 +27,7 @@ RainFusion2.0 是一种在线自适应的块稀疏注意力方案，通过以下
 
 视频中相邻帧的相同空间位置的 Token 高度相似，但按光栅顺序展平后相距很远，破坏了分块自相似性。RainFusion2.0 将 Token 按 `[t, h, w]` 三维窗口重排，使块内 Token 更相似，提升稀疏掩码的命中率和硬件效率。
 
-**首帧 Sink 机制**
+#### 首帧 Sink 机制
 
 视频生成模型中，首帧 Token 对最终生成质量有决定性影响（类似 LLM 中的 attention sink 现象）。RainFusion2.0 强制首帧参与全注意力计算，在 80% 稀疏率下保持生成质量基本无损。
 
@@ -49,6 +49,33 @@ RainFusion2.0 是一种在线自适应的块稀疏注意力方案，通过以下
 
 接口参数与调用示例参见[核心加速API中的 sparse_attention 章节](core_layers.md#sparse_attention)。
 <!-- end id1 -->
+
+### RainFusion 分组查询和可选 LSE
+
+输入单条已裁去填充的非因果 BF16 自注意力序列。支持 BSND 和 BNSD，头维为 128，块大小为 128 × 128。Q 头数必须是 K/V 头数的整数倍。不传入注意力掩码或预重排张量。
+
+在 `video_spans` 中单独列出需要稀疏的参考视频。参考图通过 `image_spans` 与 `image_sparsity` 独立选块。未列出的参考输入保持稠密。
+
+- A2/A3 指定 `precision="bf16"` 和 `inner_precise=0`。省略 `bsa_backend`，`rf_v2`、`rf_v3` 均使用 CANN BlockSparseAttention。`rf_v3` 也支持显式指定 `bsa_backend="cann"`。未请求上述扩展的等头调用保持原路径。
+- Ascend 950 自动选择 Eagle EQBSA，指定 `sparse_type="rf_v3"`、`precision="mix"` 和 `inner_precise=4` 保留原近似。Q/K 按 64 分组量化为 INT8，V 按通道量化为 E4M3。选用 6（双乘）需配套插件、Host 库和内核。
+
+以下 A2/A3 示例中 Q 形状为 `[1, 653, 8, 128]`，K/V 形状为 `[1, 653, 1, 128]`。
+
+```python
+from mindiesd import sparse_attention
+
+options = dict(
+    input_layout="BSND", head_num=8, num_key_value_heads=1,
+    sparse_type="rf_v2", precision="bf16", inner_precise=0,
+)
+out, lse = sparse_attention(
+    q, k, v, **options, return_lse=True, sparsity=0.8,
+    video_spans=[{"start": 7, "latent_shape": [5, 8, 16]}],
+)
+dense = sparse_attention(q, k, v, **options, sparsity=0.0)
+```
+
+传入 `video_spans` 时，掩码在行和列上都保护上下文、首帧和混合块。分组查询分别池化 Q 和 K，每次调用按 Q 头动态选块，再恢复两个输出的 token 原序。要跳过重排和选块，设置 `sparsity=0` 并省略视频区间和网格。指定布局后，即使稀疏率为零也保留 RF 重排。
 
 ### ada_bsa（自适应块稀疏）
 
@@ -80,13 +107,13 @@ out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="r
 | 参数 | 必选 | 说明 |
 |------|------|------|
 | sparse_type | 否 | 稀疏策略：`None`（全注意力）、`"rf_v2"`、`"rf_v3"`、`"ada_bsa"` |
-| sparsity | 否 | RainFusion 的 top-k KV 块选择目标丢弃比例，取值范围为 `[0, 1)`。设置为 `0` 时，该步骤保留全部块。文本块和受保护的首帧块会额外保持稠密，实际丢弃比例可能更低 |
-| video_spans | 否 | 视频区间列表，每项为 `{"start": int, "latent_shape": [T, H, W]}`，支持多个视频片段 |
+| sparsity | 否 | RainFusion 的 top-k KV 块选择目标丢弃比例，取值范围为 `[0, 1)`。设置为 `0` 时保留全部视频块，参考图受 `image_sparsity` 单独控制。文本块和受保护的首帧块会额外保持稠密，实际丢弃比例可能更低 |
+| video_spans | 条件必填 | 视频区间列表，每项含 `start` 和 `latent_shape=[T, H, W]`。GQA、显式设置 `num_key_value_heads` 或 LSE 时，若 `sparsity > 0` 则必须提供此参数，零稀疏率下省略可保留原序。传入区间时禁用两个网格，保持 `txt_len=0`。 H 或 W 小于 8 时无法组成完整的 8×8 图块，区间内保留原始顺序。 |
 | image_spans | 否 | 参考图区间列表，每项为 `{"start": int, "latent_shape": [H, W]}`，需同时提供 `video_spans` 和 `image_sparsity` |
 | image_sparsity | 否 | 参考图独立稀疏率，范围 `[0, 1]`；`0` 表示保留全部参考图块，默认 `None` |
 | txt_len | 否 | 文本 Token 长度，仅用于 `rf_v2` 或 `rf_v3` 的单视频布局 |
-| latent_shape_q | 条件必填 | 潜空间网格 `[t, h, w]`。使用 `rf_v2` 或 `rf_v3` 且省略 `video_spans` 时必填。原生 `rf_v2` 使用该网格处理 Q、K、V |
-| latent_shape_k | 否 | 单视频布局的可选 Key 网格。即使传入此参数，原生 `rf_v2` 仍从 `latent_shape_q` 读取 Key 网格。在 `rf_v3` 中，此参数默认取 `latent_shape_q` |
+| latent_shape_q | 条件必填 | 传统 `rf_v2`、`rf_v3` 单视频布局不传 `video_spans` 时使用的网格 `[t, h, w]`，乘积仅计视频 token。GQA、显式设置 `num_key_value_heads` 或 LSE 时禁止传入此网格。 |
+| latent_shape_k | 否 | 传统单视频布局的可选 Key 网格。原生 `rf_v2` 始终使用 `latent_shape_q`，传统 `rf_v3` 默认取该值。GQA、显式设置 `num_key_value_heads` 或 LSE 时禁止传入此网格。 |
 | keep_sink | 否 | 是否保留 Sink Token，仅在 `sparse_type="ada_bsa"` 时生效 |
 | keep_recent | 否 | 是否保留 Recent Token，仅在 `sparse_type="ada_bsa"` 时生效 |
 | cdf_threshold | 否 | CDF 阈值，仅在 `sparse_type="ada_bsa"` 时生效 |
@@ -135,7 +162,7 @@ out = sparse_attention(
 
 - `start` 为原始 Q/K/V 序列中的 Token 偏移，区间长度为潜空间形状各维的乘积。区间须按起点排序、互不重叠，并位于未填充的有效序列内。
 - 提供 `video_spans` 时，不再设置 `txt_len`、`latent_shape_q`、`latent_shape_k`，适用于 Q/K/V 等长的自注意力。
-- `image_spans` 与 `image_sparsity` 必须同时提供或同时省略（均默认 `None`）。无参考图时省略两者；未单独配置的非视频 Token 保持全注意力。
+- `image_spans` 与 `image_sparsity` 必须同时提供或同时省略（均默认 `None`）。支持 GQA。未单独配置的非视频 token 保持全注意力。
 - 参考图稀疏作用于视频 Query 对参考图 Key 块的访问，保留首帧保护，每张参考图至少保留一个块。
 
 例如，有效序列依次包含 256 个文本 Token、256 个参考图 Token 和 1024 个视频 Token：

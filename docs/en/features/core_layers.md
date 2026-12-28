@@ -12,7 +12,7 @@ The FA (Flash Attention) series interfaces provide Ascend-optimized attention co
 | attention_forward | Function | Standard attention forward computation, supports automatic operator tuning |
 | block_causal_attention | Function | Self-attention with bidirectional spans in a causal sequence |
 | attention_forward_varlen | Function | Variable-length sequence attention forward computation |
-| sparse_attention | Function | Sparse attention forward computation, supports rf_v2 / ada_bsa sparse strategies |
+| sparse_attention | Function | Sparse attention forward computation, supports rf_v2 / rf_v3 / ada_bsa sparse strategies |
 | sol_attn | Function | Noncausal BF16 self-attention with exact and approximate KV blocks |
 
 ### attention_forward
@@ -213,8 +213,11 @@ sparse_attention(
     pre_rearranged=False,
     image_spans=None,
     image_sparsity=None,
+    *,
+    num_key_value_heads=None,
+    return_lse=False,
     **kwargs
-) -> torch.Tensor
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]
 ```
 
 #### Parameter Description
@@ -229,18 +232,23 @@ sparse_attention(
 |is_causal| `bool` | No | `False` | Whether to use a causal attention mask; effective only for `ada_bsa` |
 |head_num| `int` | No | `1` | Number of attention heads |
 |input_layout| `str` | No | `"BNSD"` | Tensor layout, supports `"BNSD"` or `"BSND"` |
-|inner_precise| `int` | No | `0` | Computation precision mode, `0` for high precision, `1` for high performance. On 950PR&950DT products, `sparse_type="rf_v3"` requires `4` (enforced at the entry) |
+|inner_precise| `int` | No | `0` | `0` for high precision, `1` for high performance. Use `4` for RF-v3 on Ascend 950. Eagle INT8 Q/K also accepts `6` with matching native operators. |
 |sparse_type| `str` | No | `None` | Sparse type, supports `None`, `"rf_v2"`, `"rf_v3"`, `"ada_bsa"` |
 |txt_len| `int` | No | `0` | Text prefix length for `rf_v2` or `rf_v3`. Must be `0` when `video_spans` is provided |
 |block_size| `int` | No | `128` | Block size, currently only supports `128` |
-|latent_shape_q| `list` | Conditional | `None` | Grid `[t, h, w]` required by `rf_v2` and `rf_v3` when `video_spans` is omitted. The product `t * h * w` counts video tokens only, excluding the text prefix |
-|latent_shape_k| `list` | No | `None` | Optional key grid for the single-video layout. Native `rf_v2` uses `latent_shape_q` for Q, K, and V. In `rf_v3`, this parameter defaults to `latent_shape_q` |
-|video_spans| `list` | No | `None` | List of video spans for `rf_v2` or `rf_v3`. Each entry is `{"start": int, "latent_shape": [T, H, W]}`. When provided, both `latent_shape_q` and `latent_shape_k` must be `None` |
+|latent_shape_q| `list` | Conditional | `None` | Grid `[t, h, w]` for the legacy single-video layout of `rf_v2` and `rf_v3` without `video_spans`. The product counts video tokens only. Omit this grid for GQA, explicit `num_key_value_heads` or LSE. |
+|latent_shape_k| `list` | No | `None` | Optional key grid for the legacy single-video layout. Native `rf_v2` always uses `latent_shape_q`. Legacy `rf_v3` defaults to it. Omit this grid for GQA, explicit `num_key_value_heads` or LSE. |
+|video_spans| `list` | Conditional | `None` | List of video regions, each with `start` and `latent_shape=[T, H, W]`. For GQA, explicit `num_key_value_heads` or LSE, provide spans when `sparsity > 0` and omit them at zero to preserve token order. With spans, omit both grids and keep `txt_len=0`. |
+|image_spans| `list` | No | `None` | Reference-image regions. Requires `video_spans` and `image_sparsity`. Supports GQA. |
+|image_sparsity| `float` | No | `None` | Independent reference-image sparsity in `[0, 1]`. Requires `image_spans`. |
 |keep_sink| `bool` | No | `True` | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
 |keep_recent| `bool` | No | `True` | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
 |cdf_threshold| `float` | No | `1.0` | CDF threshold, only effective when `sparse_type="ada_bsa"` |
-|sparsity| `float` | No | `0.0` | Target drop ratio `[0, 1)` for RainFusion top-k KV block selection. `0` keeps all blocks at this step. Text and protected first-frame blocks are also kept dense, so the actual drop ratio may be lower |
+|sparsity| `float` | No | `0.0` | Target drop ratio `[0, 1)` for RainFusion top-k KV block selection. `0` retains all video blocks. Reference images follow `image_sparsity` independently. Text and protected first-frame blocks are also kept dense, so the actual drop ratio may be lower |
 |precision| `str` | No | `"bf16"` | Kernel precision mode for `sparse_type="rf_v3"`: `"bf16"` (default) no quantization, pure BF16 sparse attention; `"mix"` EagleQBSA mixed precision (Q/K per-block INT8 + V per-channel FP8); `"fp8"` BSA FP8 path (Hadamard rotation + full FP8 block quantization) Also supports `fp16`, `mxfp8`, and `mxfp4`; available combinations depend on the backend operator and hardware. |
+|bsa_backend| `str` | No | `None` | Optional RF-v3 backend. Omit for automatic selection. For GQA, explicit K/V heads, LSE or layout-free RF-v3, BF16 on A2/A3 uses CANN BSA and mix on Ascend 950 uses Eagle EQBSA. Conflicting overrides raise an error. Legacy dispatch is unchanged. |
+|num_key_value_heads| `int` | No | `None` | RainFusion K/V heads, inferred from K. Must divide `head_num`. |
+|return_lse| `bool` | No | `False` | Request the FP32 log-sum-exp from the same BSA operation. |
 
 When calling `torch.ops.mindiesd.eagle_quant_block_sparse_attention` directly on Ascend 950 with INT8 Q/K and FP8 E4M3 V, use `inner_precise` to select how softmax probabilities are encoded for PV.
 The default `4` retains the original approximation. Mode `6` uses two FP16 multiplies, preserves zero and subnormals, and rounds ties away from zero.
@@ -248,7 +256,7 @@ Both modes use the same row sums and LSE calculation. The parameter constraints 
 
 #### Return Value
 
-`torch.Tensor`: Attention computation result, layout matches the input.
+By default the result is one tensor with the layout of Q. With `return_lse=True`, the result is `(out, lse)`. The FP32 tensor `lse[1, Hq, T]` stores the natural log of the sum of exponentials over exactly the visible keys for each query. Both outputs follow the original token order. See [RainFusion](sparse.md) for restrictions and an example.
 
 #### Usage Example
 

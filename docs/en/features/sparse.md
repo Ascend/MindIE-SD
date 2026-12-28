@@ -25,7 +25,7 @@ Instead of computing the full attention score matrix to generate sparse masks, Q
 
 Tokens at the same spatial position in adjacent video frames are highly similar, but become far apart after raster-scan flattening, breaking block self-similarity. RainFusion2.0 reorders tokens by `[t, h, w]` 3D windows, making tokens within blocks more similar and improving sparse mask hit rate and hardware efficiency.
 
-**First-Frame Sink Mechanism**
+#### First-Frame Sink Mechanism
 
 In video generation models, first-frame tokens have a decisive impact on final generation quality (similar to the attention sink phenomenon in LLMs). RainFusion2.0 forces the first frame to participate in full attention computation, maintaining near-lossless generation quality at 80% sparsity.
 
@@ -47,6 +47,33 @@ A block sparse attention solution for 950PR&950DT products. Mask generation and 
 
 For API parameters and usage examples, see the [sparse_attention section in Core Acceleration API](core_layers.md#sparse_attention).
 <!-- end id1 -->
+
+### RainFusion with grouped queries and optional LSE
+
+Use a single unpadded, non-causal BF16 self-attention sequence. BSND and BNSD layouts support head dimension 128 and 128 × 128 blocks. Q heads must be a multiple of K/V heads. Omit attention masks and prearranged inputs.
+
+List each reference video to sparsify in `video_spans`. Set `image_spans` and `image_sparsity` for independent reference-image selection. Unlisted references stay dense.
+
+- A2/A3 use `precision="bf16"` and `inner_precise=0`. Omit `bsa_backend`. Both `rf_v2` and `rf_v3` use CANN BlockSparseAttention. Explicit `bsa_backend="cann"` is also supported for `rf_v3`. Equal-head calls without these extensions keep their original dispatch.
+- Ascend 950 selects Eagle EQBSA automatically with `sparse_type="rf_v3"`, `precision="mix"` and `inner_precise=4` for the original approximation. Q/K use INT8 groups of 64 and V uses per-channel E4M3. Mode 6 (two multiplies) requires the corresponding plugin, host library and kernel.
+
+For example, on A2/A3, start with Q of shape `[1, 653, 8, 128]` and K/V of shape `[1, 653, 1, 128]`.
+
+```python
+from mindiesd import sparse_attention
+
+options = dict(
+    input_layout="BSND", head_num=8, num_key_value_heads=1,
+    sparse_type="rf_v2", precision="bf16", inner_precise=0,
+)
+out, lse = sparse_attention(
+    q, k, v, **options, return_lse=True, sparsity=0.8,
+    video_spans=[{"start": 7, "latent_shape": [5, 8, 16]}],
+)
+dense = sparse_attention(q, k, v, **options, sparsity=0.0)
+```
+
+With `video_spans`, the operator protects context, first frames and mixed blocks in both mask dimensions. It pools Q and K separately for grouped queries, selects blocks per query head on each call and restores both output token axes. To skip reordering and selection entirely, set `sparsity=0` and omit spans and grids. Providing a layout retains RF packing even at zero sparsity.
 
 ### ada_bsa (Adaptive Block Sparse Attention)
 
@@ -78,13 +105,13 @@ out = sparse_attention(q, k, v, head_num=24, input_layout="BNSD", sparse_type="r
 | Parameter | Required | Description |
 | ------ | ------ | ------ |
 | sparse_type | No | Sparse strategy: `None` (full attention), `"rf_v2"`, `"rf_v3"`, `"ada_bsa"` |
-| sparsity | No | Target drop ratio `[0, 1)` for RainFusion top-k KV block selection. `0` keeps all blocks at this step. Text and protected first-frame blocks are also kept dense, so the actual drop ratio may be lower |
-| video_spans | No | Video span list; each entry is `{"start": int, "latent_shape": [T, H, W]}`. Supports multiple video clips |
+| sparsity | No | Target drop ratio `[0, 1)` for RainFusion top-k KV block selection. `0` retains all video blocks. Reference images follow `image_sparsity` independently. Text and protected first-frame blocks are also kept dense, so the actual drop ratio may be lower |
+| video_spans | Conditional | List of video regions, each with `start` and `latent_shape=[T, H, W]`. For GQA, explicit `num_key_value_heads` or LSE, provide spans when `sparsity > 0` and omit them at zero to preserve token order. With spans, omit both grids and keep `txt_len=0`. If H or W is below 8, no complete 8×8 tile fits. Tokens within that span retain their original order. |
 | image_spans | No | Reference-image span list; each entry is `{"start": int, "latent_shape": [H, W]}`. Requires both `video_spans` and `image_sparsity` |
 | image_sparsity | No | Independent reference-image sparsity in `[0, 1]`; `0` keeps all reference-image blocks. Defaults to `None` |
 | txt_len | No | Text token length, used in the single-video layout with `rf_v2` or `rf_v3` |
-| latent_shape_q | Conditional | Latent grid `[t, h, w]` required by `rf_v2` and `rf_v3` when `video_spans` is omitted. Native `rf_v2` uses this grid for Q, K, and V |
-| latent_shape_k | No | Optional key grid for the single-video layout. Native `rf_v2` derives the key grid from `latent_shape_q` even when this argument is supplied. In `rf_v3`, it defaults to `latent_shape_q` |
+| latent_shape_q | Conditional | Grid `[t, h, w]` for the legacy single-video layout of `rf_v2` and `rf_v3` without `video_spans`. The product counts video tokens only. Omit this grid for GQA, explicit `num_key_value_heads` or LSE. |
+| latent_shape_k | No | Optional key grid for the legacy single-video layout. Native `rf_v2` always uses `latent_shape_q`. Legacy `rf_v3` defaults to it. Omit this grid for GQA, explicit `num_key_value_heads` or LSE. |
 | keep_sink | No | Whether to keep sink tokens, only effective when `sparse_type="ada_bsa"` |
 | keep_recent | No | Whether to keep recent tokens, only effective when `sparse_type="ada_bsa"` |
 | cdf_threshold | No | CDF threshold, only effective when `sparse_type="ada_bsa"` |
@@ -133,7 +160,7 @@ For `rf_v2` and `rf_v3`, use `video_spans` to describe video clips in a packed s
 
 - `start` is the token offset in the original Q/K/V sequence; the span length is the product of its latent dimensions. Spans must be ordered by start, non-overlapping, and within the unpadded effective sequence.
 - When using `video_spans`, omit `txt_len`, `latent_shape_q`, and `latent_shape_k`. This mode supports self-attention with equal Q/K/V sequence lengths.
-- Provide both `image_spans` and `image_sparsity`, or omit both (default: `None`). Omit both when no reference image is present. Other non-video tokens remain dense unless configured separately.
+- Provide both `image_spans` and `image_sparsity`, or omit both (default: `None`). Supports GQA. Other non-video tokens remain dense unless configured separately.
 - Reference-image sparsity controls video queries attending to reference-image key blocks. First-frame protection is preserved, and at least one block per reference image is retained.
 
 For example, the effective sequence contains 256 text tokens, 256 reference-image tokens, and 1024 video tokens, in that order:
