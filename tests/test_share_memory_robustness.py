@@ -210,7 +210,9 @@ class TestPortConflictDetection(unittest.TestCase):
         """P2 回归：rep 绑定成功、pub 失败时，已绑定的 rep 必须被回滚关闭（不再泄漏）。"""
         real_ctx = zmq.Context()
         msm.ZMQ_CONTEXT = real_ctx
-        port, occupier = self._pick_port_pair(zmq.PUB, real_ctx)  # 占住 pub 端口（rep 邻位空闲）
+        occupier = None
+        # R8-4（仍存在）：`_pick_port_pair` 必须在 try **之内** —— 否则选端口失败时
+        # real_ctx 还没被销毁、选到的 occupier 也没人关（"选择失败会跳过上下文销毁"）。
         # R4-2（第 3 次）：必须证明 **REP 真的绑定成功过**（不只是"socket 被创建过"）。
         # 第 2 次修法只判 `zmq.REP in created_types`——若实现只 socket(REP) 而不 bind，
         # 断言仍成立、回滚路径其实没跑。这次记录 bind() 的端口，逐个核验：
@@ -238,6 +240,7 @@ class TestPortConflictDetection(unittest.TestCase):
         # 之前清理块在最外层、且断言先执行：任一断言失败就会跳过 occupier.close/ctx.destroy，
         # 泄漏的套接字会让后续测试或进程 hang。
         try:
+            port, occupier = self._pick_port_pair(zmq.PUB, real_ctx)
             real_ctx.socket = _recording_socket
             try:
                 with self.assertRaises(msm.ParametersInvalid) as ctx:
@@ -268,7 +271,8 @@ class TestPortConflictDetection(unittest.TestCase):
             finally:
                 probe.close(linger=0)
         finally:
-            occupier.close(linger=0)
+            if occupier is not None:
+                occupier.close(linger=0)
             real_ctx.destroy(linger=0)  # 用 destroy 兜底：残留 socket 不会让清理永久阻塞
 
     def test_derived_port_range_checked(self):
@@ -627,6 +631,34 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
             "两次发送的负载必须相同（同一轮的同一份 payload）",
         )
 
+    def test_master_frame_seq_increments_across_rounds(self):
+        """R9-5（仍存在）：**多轮**广播的帧序号必须递增（此前只验首轮 seq=1）。"""
+        sock = make_mock_socket()
+        sock.recv.side_effect = [
+            b"READY:1:1",
+            b"RECV_OK:1:1",  # 第 1 轮
+            b"READY:2:1",
+            b"RECV_OK:2:1",  # 第 2 轮
+        ]
+        mock_zmq_ctx.reset_mock()
+        mock_zmq_ctx.socket.return_value = sock
+        mgr = ShareMemoryManager(instance_world_size=2, instance_id=0)
+
+        mgr.broadcast_handle(("h1",))
+        mgr.broadcast_handle(("h2",))
+
+        payloads = [
+            c.args[0]
+            for c in sock.send.call_args_list
+            if c.args
+            and isinstance(c.args[0], bytes)
+            and c.args[0] != b"ACK"
+            and not c.args[0].startswith(b"READY")
+            and not c.args[0].startswith(b"RECV_OK")
+        ]
+        seqs = [safe_loads(p)[0] for p in payloads]
+        self.assertEqual(seqs[:2], [1, 2], "多轮广播的帧序号必须递增（R9-5）")
+
     def test_master_single_instance_sends_once(self):
         self.sock = make_mock_socket()
         mock_zmq_ctx.reset_mock()
@@ -697,9 +729,12 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         req_sock = make_mock_socket(recv_seq=[b"ACK", b"ACK"])
         sub_sock = make_mock_socket(recv_seq=[safe_dumps((1, (1, 2)))])
         mock_zmq_ctx.reset_mock()
+        # R11-4：安装工厂后**立即注册清理**（addCleanup）——否则构造/广播一旦抛异常，
+        # side_effect 就残留，后续用例拿到被耗尽的替身（R9-6 同类，又漏了一处）。
         mock_zmq_ctx.socket.side_effect = lambda sock_type, *a, **k: (
             sub_sock if sock_type == zmq.SUB else req_sock if sock_type == zmq.REQ else make_mock_socket()
         )
+        self.addCleanup(lambda: setattr(mock_zmq_ctx.socket, "side_effect", None))
         events = []
         for name, sk in (("req", req_sock), ("sub", sub_sock)):
             for kind in ("send", "recv"):
@@ -714,7 +749,6 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
 
         mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
         handle = mgr.broadcast_handle(None)
-        mock_zmq_ctx.socket.side_effect = None
 
         self.assertEqual(handle, (1, 2))
         # R10-4：负载必须从 SUB 读、确认必须走 REQ（通道身份进断言）
@@ -731,6 +765,17 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
             any(n == "req" and k == "recv" and isinstance(d, bytes) and len(d) > 3 for n, k, d in events),
             "负载帧不得从 REQ 读（R10-4）",
         )
+        # R11-5：断言**完整交互顺序**（不只是"帧先于 RECV_OK"）：
+        # REQ 发 READY → REQ 收 ACK → SUB 收帧 → REQ 发 RECV_OK → REQ 收 ACK
+        ridx = next(i for i, (n, k, d) in enumerate(events) if k == "send" and d == b"READY:1:1")
+        ack1 = next(i for i, (n, k, d) in enumerate(events) if k == "recv" and d == b"ACK")
+        framei = next(i for i, (n, k, d) in enumerate(events) if k == "recv" and n == "sub" and isinstance(d, bytes))
+        roki = next(i for i, (n, k, d) in enumerate(events) if k == "send" and d == b"RECV_OK:1:1")
+        last_ack = max(i for i, (n, k, d) in enumerate(events) if k == "recv" and d == b"ACK")
+        self.assertLess(ridx, ack1, "应先发 READY 再收 ACK")
+        self.assertLess(ack1, framei, "ACK 之后才从 SUB 收帧")
+        self.assertLess(framei, roki, "收帧后才发 RECV_OK")
+        self.assertLess(roki, last_ack, "发 RECV_OK 后还要收 ACK")
 
 
 def _storage_rep_names(module):
@@ -1444,6 +1489,37 @@ class TestTiedStorageDedup(unittest.TestCase):
         # 3 次广播（签名轮 + 2 个唯一 storage）
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
 
+    def test_master_to_called_with_contiguous_memory_format(self):
+        """R11-3 护栏：主端必须**在 to() 里**就指定 contiguous_format（避免两份张量）。"""
+        share_calls = []
+        torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        mgr.instance_world_size = 2
+        msm.manager = mgr
+
+        m = nn.Module()
+        m.w = nn.Parameter(torch.randn(4, 4).t())  # 转置（非连续）
+
+        seen = {}
+        orig_to = torch.Tensor.to
+
+        def _to(self, *a, **k):
+            seen["memory_format"] = k.get("memory_format")
+            return orig_to(self, *a, **k)
+
+        torch.Tensor.to = _to
+        try:
+            share_memory(m, device="npu:0")
+        finally:
+            torch.Tensor.to = orig_to
+
+        self.assertIs(
+            seen.get("memory_format"),
+            torch.contiguous_format,
+            "主端 to() 应指定 memory_format=contiguous_format（R11-3，避免两份张量）",
+        )
+
     def test_master_contiguous_for_transposed_view(self):
         """R9-1/R9-2 护栏：主端共享非连续视图（转置）前必须连续化——
         否则从端按连续布局解释同一存储会数值错位。
@@ -1563,7 +1639,11 @@ class TestTiedStorageDedup(unittest.TestCase):
         torch.empty_like = _empty_like
         torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
         m = self._build_tied_module()  # p1/p2 同 storage（fp32），p3 独立
-        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep), target_dtype=torch.float16)
+        # R7-4（仍存在）：本用例同样要给**每个代表参数唯一句柄**（此前仍是相同的 ("h",)，
+        # 重建桩忽略句柄内容 → "重复使用首个句柄"的错误实现也能通过）。
+        mgr = self._slave_manager_for(
+            m, handle_factory=lambda i, rep: ((f"h{i}", rep), rep), target_dtype=torch.float16
+        )
         share_memory(m, device="npu:0", dtype=torch.float16)  # 不得抛 ParametersInvalid
 
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "签名轮 + tie 组一次 + p3 一次")

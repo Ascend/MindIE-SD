@@ -119,7 +119,13 @@ class TestShareMemoryManager(unittest.TestCase):
         self.assertEqual(ret_handle, 99999)
         # Master 广播的帧是 (seq, handle)，经 safe_dumps 序列化
         sent = [c.args[0] for c in self.mock_socket.send.call_args_list if c.args and isinstance(c.args[0], bytes)]
-        self.assertTrue(any(b"RECV_OK" not in p and p != b"ACK" and safe_loads(p)[1] == 99999 for p in sent))
+        payloads = [p for p in sent if b"RECV_OK" not in p and p != b"ACK"]
+        self.assertTrue(payloads, "应发送过一次负载帧")
+        # R9-5（仍存在）：必须同时校验 **seq** 与 handle —— 此前只比第 2 项，
+        # 若把首轮误编码成第二轮序号（seq 不递增）也照样通过。
+        seq, handle = safe_loads(payloads[0])
+        self.assertEqual(seq, 1, "首轮的帧序号应为 1")
+        self.assertEqual(handle, 99999, "帧内 handle 应与传入一致")
 
     def test_broadcast_handle_slave(self):
         # 确认协议：slave 收 (seq=1, handle) 帧，回 READY:{seq}:{sid} 与 RECV_OK:{seq}:{sid}

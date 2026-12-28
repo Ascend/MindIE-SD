@@ -184,8 +184,13 @@ class ShareMemoryManager:
         # 主端会永久等待。
         deadline = time.monotonic() + self._confirm_timeout_s
         while len(ready_ids) < needed:
-            if time.monotonic() > deadline:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
                 raise TimeoutError("Master timeout waiting for child processes ready")
+            # R8-2（仍存在）：recv 的 RCVTIMEO 必须按**剩余时间**收紧 ——
+            # 否则整轮截止到了，最后这一次 recv 还要白等 10 秒（固定 RCVTIMEO），
+            # 截止后到达的 READY 也可能被计入。
+            self.rep_socket.setsockopt(zmq.RCVTIMEO, min(remaining_ms, 10000))
             try:
                 msg = self.rep_socket.recv()
             except zmq.Again as e:
@@ -201,6 +206,7 @@ class ShareMemoryManager:
                 ready_ids.add(sid_idx)
             elif kind == "READY" and mseq > seq:
                 self._stash_ready(sid_idx, mseq)  # 快进 slave 的未来轮 READY：绑定轮次暂存
+        self.rep_socket.setsockopt(zmq.RCVTIMEO, 10000)  # 还原默认（与 _bind_socket 一致）
 
     def broadcast_handle(self, handle=None, expect_signature=None):
         if self.is_master:
@@ -649,8 +655,15 @@ def share_memory(
         if sm_manager.instance_id == 0:
             # R9-1/R9-2：主端若保留非连续布局（如转置视图），从端按连续布局
             # set_+view 会解释出**错位的数值**。共享前先显式连续化，让两端布局一致。
-            migrated = param.to(device=target_device, dtype=cast_dtype)
-            if not migrated.is_contiguous():
+            # R11-3：`to()` 之后再 `.contiguous()` 会**同时保留两份完整张量**
+            # （大参数在显存只够一份时就会失败）—— 用 `to(..., memory_format=contiguous_format)`
+            # 一次拿到连续结果，避免瞬时峰值翻倍。
+            migrated = param.to(
+                device=target_device,
+                dtype=cast_dtype,
+                memory_format=torch.contiguous_format,
+            )
+            if not migrated.is_contiguous():  # 兜底：极端实现可能忽略 memory_format
                 migrated = migrated.contiguous()
             param.data = migrated
             local_storage = param.untyped_storage()._share_npu_()
