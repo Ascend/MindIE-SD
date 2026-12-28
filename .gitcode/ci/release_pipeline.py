@@ -15,7 +15,6 @@
 import json
 import os
 import platform
-import runpy
 import shutil
 import subprocess
 import sys
@@ -28,6 +27,7 @@ from check_release_wheel import inspect_wheel
 from release_plan import (
     CANN_BY_IMAGE,
     FLEX,
+    FLEX_SDIST,
     PLUGIN,
     SOCS,
     TORCH,
@@ -35,11 +35,15 @@ from release_plan import (
     check_plan,
     checkout,
     digest,
+    flex_packager,
     identity,
     save,
+    verify_wheel_files,
     wheel_tag,
 )
 
+TORCH_DIR = Path("torch-wheels").resolve()
+MIRROR = "https://repo.huaweicloud.com/repository/pypi/simple"
 CHECKS = Path(__file__).resolve().with_name("check_release_wheel.py")
 PARTS = Path("parts").resolve()
 BUNDLE = Path("bundle").resolve()
@@ -72,30 +76,59 @@ def pip(python, *args):
     run(python, "-m", "pip", "--isolated", "install", "--disable-pip-version-check", *args)
 
 
+def torch_wheel(python, variant, hashes, npu):
+    pin = TORCH[variant][0]
+    if not npu:
+        run(
+            python,
+            "-m",
+            "pip",
+            "--isolated",
+            "download",
+            "--no-deps",
+            "--only-binary=:all:",
+            "--dest",
+            TORCH_DIR,
+            "--index-url",
+            "https://download.pytorch.org/whl/cpu",
+            f"torch=={pin}",
+        )
+    (wheel,) = TORCH_DIR.glob(f"torch-{pin}-*.whl")
+    check(wheel.is_file() and not wheel.is_symlink(), "Unsafe Torch wheel")
+    sha = digest(wheel)
+    if npu or variant in hashes:
+        check(hashes.get(variant) == sha, f"Torch transfer mismatch: {variant}")
+    else:
+        hashes[variant] = sha
+    return wheel
+
+
 @contextmanager
-def environment(variant, npu=False):
+def environment(variant, hashes, npu=False):
     """One disposable venv per Torch pair, with compiler tools from the pinned image."""
     with TemporaryDirectory(prefix=variant + "-") as tmp:
         root = Path(tmp)
         run(sys.executable, "-m", "venv", "--system-site-packages", root)
         python = root / "bin/python"
         torch, torch_npu = TORCH[variant]
-        for distribution, pin, index in (
-            ("torch", torch, "https://download.pytorch.org/whl/cpu"),
-            ("torch-npu", torch_npu, "https://pypi.org/simple"),
-        ):
-            pip(
-                python,
-                "--no-deps",
-                "--only-binary=:all:",
-                "--index-url",
-                index,
-                f"{distribution}=={pin}",
-            )
+        wheel = torch_wheel(python, variant, hashes, npu)
+        pip(python, "--no-index", "--no-deps", "--force-reinstall", wheel)
+        # CMake locates torch_npu next to torch even if the image already has the pinned version.
+        pip(
+            python,
+            "--force-reinstall",
+            "--no-deps",
+            "--only-binary=:all:",
+            "--index-url",
+            MIRROR,
+            f"torch-npu=={torch_npu}",
+        )
         if npu and variant in FLEX:
             pip(
                 python,
                 "--only-binary=:all:",
+                "--index-url",
+                MIRROR,
                 "ascend-catlass-dsl==2.2.0",
                 f"torch=={torch}",
                 f"torch-npu=={torch_npu}",
@@ -112,8 +145,10 @@ def environment(variant, npu=False):
 
 def plugins(src, plan):
     PARTS.mkdir()
+    plan["torch_sha256"] = {}
+    shutil.copyfile(Path("plan") / FLEX_SDIST, PARTS / FLEX_SDIST)
     for variant in TORCH:
-        with environment(variant) as (_, env, root):
+        with environment(variant, plan["torch_sha256"]) as (_, env, root):
             # build_plugin.sh writes to a fixed plugin_build path. Keep a clean tree per variant.
             tree = root / "source"
             shutil.copytree(src, tree, ignore=shutil.ignore_patterns(".git"), symlinks=True)
@@ -127,22 +162,17 @@ def plugins(src, plan):
     save(PARTS / "build-manifest.json", plan)
 
 
-def flex_source(src, *, stage=False):
-    """Carry the A5 producer's pinned sdist for offline CPU packaging."""
-    packager = runpy.run_path(str(src / "build/block_causal/package_flash_attn.py"))
-    archive = PARTS / "flash_attn_npu.tar.gz"
-    if stage:
-        with packager["source_archive"]().open("rb") as source, archive.open("xb") as output:
-            shutil.copyfileobj(source, output)
+def flex_source(src):
+    archive = PARTS / FLEX_SDIST
     check(archive.is_file() and not archive.is_symlink(), "Missing Flex sdist")
-    check(digest(archive) == packager["SDIST_SHA256"], "Unexpected Flex sdist SHA256")
+    check(digest(archive) == flex_packager(src)["SDIST_SHA256"], "Unexpected Flex sdist SHA256")
     return archive
 
 
 def flex(src, plan):
-    archive = flex_source(src, stage=True)
+    archive = flex_source(src)
     for variant in FLEX:
-        with environment(variant, npu=True) as (python, env, root):
+        with environment(variant, plan["torch_sha256"], npu=True) as (python, env, root):
             env["MINDIESD_FLASH_ATTN_SDIST"] = str(archive)
             target = PARTS / "spans" / variant
             run(
@@ -165,20 +195,20 @@ def flex(src, plan):
             )
 
 
-def build_and_repair(src, paths, tag):
+def build_and_repair(src, paths, plan):
     archive = flex_source(src)
     BUNDLE.mkdir()
-    with environment("torch213") as (python, env, root):
+    check("torch213" in plan["torch_sha256"], "Missing packaging Torch digest")
+    with environment("torch213", plan["torch_sha256"]) as (python, env, root):
         env.update(
             MINDIESD_MULTI_TORCH_PLUGIN_DIR=str(PARTS),
             MINDIESD_SPANS_TARGETS=os.pathsep.join(map(str, paths)),
             MINDIESD_FLASH_ATTN_SDIST=str(archive),
         )
-        pip(python, "auditwheel==6.8.2", "patchelf", "twine==6.2.0", "wheel", "setuptools>=65.5")
+        pip(python, "--index-url", MIRROR, "auditwheel==6.8.2", "patchelf", "twine==6.2.0", "wheel", "setuptools>=65.5")
         raw = root / "raw"
         run(python, "setup.py", "bdist_wheel", "--dist-dir", raw, cwd=src, env=env)
         (original,) = raw.glob("*.whl")
-        # Resolve both packages inside the selected venv, including image-provided pairs.
         libraries = subprocess.check_output([python, CHECKS, "library-paths"], text=True, env=env, cwd=root).strip()
         env["AUDITWHEEL_LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (libraries, env.get("LD_LIBRARY_PATH"))))
         run("auditwheel", "show", original, cwd=root, env=env)
@@ -188,7 +218,7 @@ def build_and_repair(src, paths, tag):
             "repair",
             "--only-plat",
             "--plat",
-            tag.split("-", 2)[2],
+            plan["tag"].split("-", 2)[2],
             *excluded,
             "-w",
             BUNDLE,
@@ -205,7 +235,7 @@ def build_and_repair(src, paths, tag):
 def package(src, plan):
     paths = [PARTS / "spans" / v for v in FLEX]
     check(all((p / "target.json").is_file() for p in paths), "Missing Flex target")
-    wheel = build_and_repair(src, paths, plan["tag"])
+    wheel = build_and_repair(src, paths, plan)
     inspect_wheel(wheel, plan["version"], plan["python"], plan["tag"])
     plan.update(wheel=wheel.name, sha256=digest(wheel), runtime_libraries=list(RUNTIME_LIBS))
     save(BUNDLE / "build-manifest.json", plan)
@@ -213,14 +243,11 @@ def package(src, plan):
 
 
 def validate(src, plan):
-    (wheel,) = BUNDLE.glob("*.whl")
-    check(wheel.name == plan["wheel"] and digest(wheel) == plan["sha256"], "Wheel transfer mismatch")
-    checksums = (BUNDLE / "SHA256SUMS").read_text(encoding="utf-8")
-    check(checksums.strip() == f"{plan['sha256']}  {wheel.name}", "Invalid wheel checksum list")
+    wheel = verify_wheel_files(BUNDLE, plan)
     inspect_wheel(wheel, plan["version"], plan["python"], plan["tag"])
     passed, spans = [], []
     for variant in TORCH:
-        with environment(variant, npu=True) as (python, env, root):
+        with environment(variant, plan["torch_sha256"], npu=True) as (python, env, root):
             install = root / "install"
             pip(python, "--no-index", "--no-deps", "--target", install, wheel)
             run(python, CHECKS, "installed", install, variant, plan["version"], env=env, cwd=root)

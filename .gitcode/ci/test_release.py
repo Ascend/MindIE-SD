@@ -20,12 +20,17 @@ import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import chdir, nullcontext
+from http.client import HTTPResponse, IncompleteRead
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
+import archive_release
 import release_pipeline
+import release_plan
 from check_release_wheel import inspect_wheel, verify_install
 from release_plan import (
     CANN_BY_IMAGE,
@@ -91,7 +96,7 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(CANN_BY_IMAGE[RELEASE_IMAGE], "9.3.0")
         self.assertIn(f"RELEASE_IMAGE: {RELEASE_IMAGE}", lines)
         images = [line.removeprefix("image: ") for line in lines if line.startswith("image: ")]
-        self.assertEqual(images, [RELEASE_IMAGE] * 9)
+        self.assertEqual(images, [RELEASE_IMAGE] * 10)
 
     def test_frozen_head_short_full(self):
         a, b = "abc01234" + "a" * 32, "b" * 40
@@ -120,6 +125,39 @@ class PrepareTest(unittest.TestCase):
                 release_version(version, {})
 
 
+class DependencyTest(unittest.TestCase):
+    def test_short_download_is_retryable(self):
+        src = Path(__file__).resolve().parents[2]
+        fetch = release_plan.flex_packager(src)["source_archive"]
+        sock = Mock()
+        sock.makefile.return_value = BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nshort")
+        response = HTTPResponse(sock)
+        response.begin()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(fetch.__globals__, PROJECT_ROOT=Path(tmp), urlopen=Mock(return_value=response)),
+            patch.dict(os.environ, MINDIESD_FLASH_ATTN_SDIST=""),
+            self.assertRaises(IncompleteRead),
+        ):
+            fetch()
+
+    def test_a5_requires_matching_local_torch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(release_pipeline, "TORCH_DIR", Path(tmp)):
+            wheel = Path(tmp) / f"torch-{TORCH['torch27'][0]}-cp312-cp312-linux_x86_64.whl"
+            wheel.write_bytes(b"wheel")
+            hashes = {}
+            with patch.object(release_pipeline, "run") as download:
+                release_pipeline.torch_wheel("python", "torch27", hashes, False)
+                self.assertEqual(release_pipeline.torch_wheel("python", "torch27", hashes, True), wheel)
+                wheel.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "Torch transfer mismatch"):
+                    release_pipeline.torch_wheel("python", "torch27", hashes, True)
+                wheel.unlink()
+                with self.assertRaises(ValueError):
+                    release_pipeline.torch_wheel("python", "torch27", hashes, True)
+                download.assert_called_once()
+
+
 class FlexSourceTest(unittest.TestCase):
     def setUp(self):
         self.src = Path("source")
@@ -128,24 +166,39 @@ class FlexSourceTest(unittest.TestCase):
             "source_archive": self.fetch,
             "SDIST_SHA256": hashlib.sha256(b"pinned").hexdigest(),
         }
-        loader = patch("release_pipeline.runpy.run_path", return_value=packager)
+        loader = patch("release_plan.runpy.run_path", return_value=packager)
         loader.start()
         self.addCleanup(loader.stop)
 
-    def test_a5_stages_once_cpu_reuses_offline(self):
+    @patch("release_plan.time.sleep")
+    def test_prepare_retries_then_both_architectures_reuse_source(self, sleep):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.fetch.return_value = root / "upstream.tar.gz"
-            self.fetch.return_value.write_bytes(b"pinned")
-            parts = root / "parts"
-            parts.mkdir()
-            with patch.object(release_pipeline, "PARTS", parts):
-                staged = release_pipeline.flex_source(self.src, stage=True)
-                self.assertEqual(staged.parent, parts)
-                self.fetch.return_value.unlink()
-                self.assertEqual(release_pipeline.flex_source(self.src), staged)
-                self.assertEqual(staged.read_bytes(), b"pinned")
-        self.fetch.assert_called_once_with()
+            source = root / "upstream.tar.gz"
+            source.write_bytes(b"pinned")
+            self.fetch.side_effect = [TimeoutError(), ConnectionResetError(), source]
+            (root / "plan").mkdir()
+            release_plan.stage_flex_source(self.src, root / "plan")
+            for arch in release_plan.ARCHES:
+                parts = root / arch
+                with (
+                    chdir(root),
+                    patch.object(release_pipeline, "PARTS", parts),
+                    patch.object(release_pipeline, "TORCH", {}),
+                ):
+                    release_pipeline.plugins(self.src, {})
+                    self.assertEqual(release_pipeline.flex_source(self.src).read_bytes(), b"pinned")
+        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(5), call(10)])
+
+    @patch("release_plan.time.sleep")
+    def test_prepare_stops_on_bad_checksum_or_third_timeout(self, _sleep):
+        for error, attempts in ((ValueError("SHA256"), 1), (TimeoutError(), 3)):
+            self.fetch.reset_mock()
+            self.fetch.side_effect = error
+            with self.assertRaises(type(error)):
+                release_plan.stage_flex_source(self.src, Path("plan"))
+            self.assertEqual(self.fetch.call_count, attempts)
 
     def test_missing_archive_does_not_trigger_cpu_download(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release_pipeline, "PARTS", Path(tmp)):
@@ -153,29 +206,18 @@ class FlexSourceTest(unittest.TestCase):
                 release_pipeline.flex_source(self.src)
         self.fetch.assert_not_called()
 
-    def test_bad_transfer_stops_before_compilation(self):
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(release_pipeline, "PARTS", Path(tmp)),
-            patch.object(release_pipeline, "BUNDLE", Path(tmp) / "bundle"),
-            patch.object(release_pipeline, "environment") as environment,
-        ):
-            (Path(tmp) / "flash_attn_npu.tar.gz").write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "SHA256"):
-                release_pipeline.build_and_repair(self.src, [], PLATFORM)
-        self.fetch.assert_not_called()
-        environment.assert_not_called()
-
-    def test_wrong_a5_archive_prevents_flex_compilation(self):
+    def test_bad_transfer_stops_before_flex_and_packaging(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(release_pipeline, "PARTS", Path(tmp)),
             patch.object(release_pipeline, "environment") as environment,
         ):
-            self.fetch.return_value = Path(tmp) / "upstream.tar.gz"
-            self.fetch.return_value.write_bytes(b"wrong")
+            (Path(tmp) / release_plan.FLEX_SDIST).write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "SHA256"):
                 release_pipeline.flex(self.src, {})
+            with self.assertRaisesRegex(ValueError, "SHA256"):
+                release_pipeline.build_and_repair(self.src, [], {})
+        self.fetch.assert_not_called()
         environment.assert_not_called()
 
 
@@ -286,7 +328,7 @@ class StructureTest(unittest.TestCase):
             inspect_wheel(self.wheel, "3.3.5", self.PYTHON_VERSION, PLATFORM)
 
 
-class TransferTest(unittest.TestCase):
+class BundleTestCase(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
@@ -307,12 +349,15 @@ class TransferTest(unittest.TestCase):
             catlass="2.2.0",
             wheel=self.wheel.name,
             sha256=hashlib.sha256(self.wheel.read_bytes()).hexdigest(),
+            torch_sha256={},
             matrix=TORCH,
             flex=FLEX,
         )
         self.checksums = self.root / "SHA256SUMS"
         self.checksums.write_text(f"{self.plan['sha256']}  {self.wheel.name}\n")
 
+
+class TransferTest(BundleTestCase):
     def test_plan_is_bound_to_workflow_and_run(self):
         check_plan(self.plan, self.run_info, "aarch64")
         with self.assertRaises(ValueError):
@@ -377,6 +422,170 @@ class TransferTest(unittest.TestCase):
         ):
             release_pipeline.package(self.root, self.plan)
         self.assertFalse((self.root / "output").exists())
+
+
+class ArchiveTest(BundleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.prefix = "artifact/gitcode/MindIE-SD/release-ci/canary/3.3.5/123/"
+        self.expiry = None
+        self.objects = {}
+        self.client = Mock()
+        self.client.getObject.side_effect = self.get_object
+        self.client.putFile.side_effect = self.put_file
+        self.verified = self.root / "verified"
+        for arch in release_plan.ARCHES:
+            directory = self.verified / arch
+            directory.mkdir(parents=True)
+            tag = wheel_tag(arch)
+            wheel = directory / self.wheel.name.replace(PLATFORM, tag)
+            wheel.write_bytes(arch.encode())
+            plan = dict(self.plan, tag=tag, wheel=wheel.name, sha256=release_plan.digest(wheel))
+            release_plan.save(directory / "build-manifest.json", plan)
+            report = {key: plan[key] for key in (*release_plan.RUN_FIELDS, "source_sha", "sha256", "version", "tag")}
+            report.update(device="A5", passed=list(TORCH), spans_passed=FLEX, mul_add_dtypes=["float16", "bfloat16"])
+            release_plan.save(directory / "test-report.json", report)
+            (directory / "SHA256SUMS").write_text(f"{plan['sha256']}  {wheel.name}\n", encoding="utf-8")
+
+    def get_object(self, bucket, key, *, downloadPath):
+        if key not in self.objects:
+            return SimpleNamespace(status=404, errorCode="NoSuchKey")
+        Path(downloadPath).write_bytes(self.objects[key])
+        return SimpleNamespace(status=200, body=SimpleNamespace(expiration=self.expiry))
+
+    def put_file(self, bucket, key, path, *, headers, extensionHeaders):
+        self.assertEqual(bucket, "mindie")
+        self.assertEqual(headers.expires, 90)
+        self.assertEqual(extensionHeaders["x-obs-forbid-overwrite"], "true")
+        if key in self.objects:
+            return SimpleNamespace(status=409)
+        self.objects[key] = Path(path).read_bytes()
+        return SimpleNamespace(status=200)
+
+    def upload(self):
+        with (
+            patch.dict(os.environ, RELEASE_IMAGE=RELEASE_IMAGE),
+            patch.dict(sys.modules, obs=SimpleNamespace(PutObjectHeader=SimpleNamespace)),
+        ):
+            return archive_release.upload_bundle(self.verified, self.run_info, self.client)
+
+    def test_client_requires_credentials_and_verifies_hostname(self):
+        factory = Mock()
+        factory.return_value.context.check_hostname = False
+        with (
+            patch.dict(
+                sys.modules, obs=SimpleNamespace(ObsClient=factory), certifi=SimpleNamespace(where=lambda: "ca")
+            ),
+            patch.dict(os.environ, MINDIE_OBS_AK="ak", MINDIE_OBS_SK="sk"),
+        ):
+            for key in ("MINDIE_OBS_AK", "MINDIE_OBS_SK"):
+                with patch.dict(os.environ, {key: "  "}), self.assertRaisesRegex(ValueError, key):
+                    archive_release.obs_client()
+            factory.assert_not_called()
+            client = archive_release.obs_client()
+            factory.assert_called_once_with(
+                access_key_id="ak", secret_access_key="sk", server=archive_release.ENDPOINT, ssl_verify="ca"
+            )
+            self.assertIs(client.context.check_hostname, True)
+
+    def test_expired_objects_block_reuse_and_readback(self):
+        self.expiry = 'expiry-date="Mon, 01 Jan 2024 00:00:00 GMT", rule-id="test"'
+        self.objects[self.prefix + "aarch64/" + self.wheel.name] = b"aarch64"
+        with self.assertRaisesRegex(ValueError, "Expired"):
+            self.upload()
+        self.client.putFile.assert_not_called()
+        self.objects.clear()
+        with self.assertRaisesRegex(ValueError, "Expired"):
+            self.upload()
+        self.client.putFile.assert_called_once()
+        self.assertNotIn(self.prefix + "release-manifest.json", self.objects)
+
+    def test_resume_missing_files_then_seal_once(self):
+        wheel = self.prefix + "aarch64/" + self.wheel.name
+        marker = self.prefix + "release-manifest.json"
+        self.objects[wheel] = b"aarch64"
+        self.upload()
+        original = Path.iterdir
+        with patch.object(Path, "iterdir", lambda path: reversed(list(original(path)))):
+            self.upload()
+        writes = [call.args[1] for call in self.client.putFile.call_args_list]
+        self.assertEqual(len(writes), 8)
+        self.assertEqual(writes[-1], marker)
+        files = json.loads(self.objects[marker])["files"]
+        self.assertEqual(len(files), 8)
+        for arch in release_plan.ARCHES:
+            for path in (self.verified / arch).iterdir():
+                self.assertEqual(files[f"{arch}/{path.name}"], release_plan.digest(path))
+        del self.objects[wheel]
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.upload()
+        self.assertNotIn(wheel, self.objects)
+
+    def test_require_matching_builds_before_upload(self):
+        directory = self.verified / "x86_64"
+        manifest = directory / "build-manifest.json"
+        original = json.loads(manifest.read_text(encoding="utf-8"))
+        for version in ("3.11.1", ""):
+            data = original.copy()
+            del data["python"]
+            if version:
+                data["python"] = version
+            release_plan.save(manifest, data)
+            with self.assertRaisesRegex(ValueError, "cp312"):
+                self.upload()
+        self.client.putFile.assert_not_called()
+        release_plan.save(manifest, original)
+        for name in ("build-manifest.json", "test-report.json"):
+            path = directory / name
+            data = json.loads(path.read_text(encoding="utf-8"))
+            release_plan.save(path, dict(data, source_sha="c" * 40))
+        with self.assertRaisesRegex(ValueError, "source_sha"):
+            self.upload()
+        shutil.rmtree(directory)
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            self.upload()
+        shutil.copytree(self.verified / "aarch64", directory)
+        with self.assertRaisesRegex(ValueError, "wheel tag mismatch"):
+            self.upload()
+        self.client.putFile.assert_not_called()
+
+    def test_reject_incomplete_or_unsafe_report(self):
+        path = self.verified / "x86_64" / "test-report.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        for field in ("passed", "spans_passed", "device", "tag", "mul_add_dtypes", "sha256"):
+            release_plan.save(path, {**report, field: None})
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.upload()
+        path.unlink()
+        path.symlink_to(self.verified / "aarch64" / path.name)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            self.upload()
+        self.client.putFile.assert_not_called()
+
+    def test_conflict_or_access_denied_stops_before_writing(self):
+        self.objects[self.prefix + "x86_64/SHA256SUMS"] = b"different"
+        with self.assertRaisesRegex(ValueError, "readback mismatch"):
+            self.upload()
+        self.client.getObject.side_effect = None
+        self.client.getObject.return_value = SimpleNamespace(status=403)
+        with self.assertRaisesRegex(ValueError, "HTTP 403"):
+            self.upload()
+        self.client.putFile.assert_not_called()
+
+    def test_readback_after_upload_or_concurrent_write(self):
+        def concurrent_write(bucket, key, path, **kwargs):
+            self.objects[key] = Path(path).read_bytes() if matches else b"corrupted"
+            return SimpleNamespace(status=status)
+
+        self.client.putFile.side_effect = concurrent_write
+        for status, matches in ((200, False), (409, False), (409, True)):
+            self.objects.clear()
+            if matches:
+                self.upload()
+            else:
+                with self.assertRaisesRegex(ValueError, "readback mismatch"):
+                    self.upload()
+                self.assertNotIn(self.prefix + "release-manifest.json", self.objects)
 
 
 if __name__ == "__main__":

@@ -17,13 +17,18 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
+import time
+from http.client import IncompleteRead
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import URLError
 from urllib.request import urlopen
 
 UPSTREAM = "https://gitcode.com/Ascend/MindIE-SD.git"
+FLEX_SDIST = "flash_attn_npu.tar.gz"
 ARCHES = ("aarch64", "x86_64")
 SOCS = ["ascend910", "ascend910b", "ascend910_93", "ascend950"]
 # Use the A5 Omni tag from docker/omni/daily for the Ascend 950 runtime operators.
@@ -166,11 +171,21 @@ def wheel_tag(arch):
     return f"cp312-cp312-manylinux_2_35_{arch}"
 
 
+def verify_wheel_files(root, plan):
+    (wheel,) = root.glob("*.whl")
+    check(wheel.name == f"mindiesd-{plan['version']}-{plan['tag']}.whl", "Unexpected wheel")
+    check(wheel.name == plan["wheel"] and digest(wheel) == plan["sha256"], "Wheel transfer mismatch")
+    sums = (root / "SHA256SUMS").read_text(encoding="utf-8")
+    check(sums.strip() == f"{plan['sha256']}  {wheel.name}", "Invalid wheel checksum list")
+    return wheel
+
+
 def check_plan(plan, run, arch):
     for key in RUN_FIELDS:
         check(plan.get(key) == run[key], f"Different workflow run: {key}")
     check(re.fullmatch("[0-9a-f]{40}", plan["source_sha"]), "Invalid source SHA")
     check(VERSION.fullmatch(plan["version"]), "Bad version")
+    check(re.fullmatch(r"3\.12\.[0-9]+", plan.get("python", "")), "Python version incompatible with cp312")
     check(
         plan["source"] == UPSTREAM and plan["socs"] == SOCS and plan["tag"] == wheel_tag(arch),
         "Source, SoC or wheel tag mismatch",
@@ -207,10 +222,31 @@ def prepare(src, run):
     )
 
 
+def flex_packager(src):
+    return runpy.run_path(str(src / "build/block_causal/package_flash_attn.py"))
+
+
+def stage_flex_source(src, directory):
+    # The pinned upstream downloader verifies SHA-256 before returning a path.
+    fetch = flex_packager(src)["source_archive"]
+    for attempt in range(1, 4):
+        try:
+            archive = fetch()
+            break
+        except (TimeoutError, ConnectionError, URLError, IncompleteRead) as error:
+            if attempt == 3:
+                raise
+            print(f"Flex download attempt {attempt} failed: {error}. Retrying...", flush=True)
+            time.sleep(5 * attempt)
+    shutil.copyfile(archive, directory / FLEX_SDIST)
+
+
 def main():
     with TemporaryDirectory() as tmp:
-        frozen = prepare(Path(tmp) / "source", identity())
+        src = Path(tmp) / "source"
+        frozen = prepare(src, identity())
         Path("plan").mkdir(exist_ok=True)
+        stage_flex_source(src, Path("plan"))
         save(Path("plan/release.json"), frozen)
 
 

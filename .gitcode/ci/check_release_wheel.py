@@ -122,6 +122,10 @@ def inspect_wheel(path, version, python_version, tag):
 def check_environment(variant, npu):
     import torch
 
+    site = Path(sysconfig.get_path("purelib")).resolve()
+    for package in ("torch", "torch_npu"):
+        origin = Path(find_spec(package).origin).resolve()
+        check(origin.parent.parent == site, f"{package} resolved to {origin}, expected installation under {site}")
     versions = [metadata.version("torch"), metadata.version("torch-npu")]
     check(versions == TORCH[variant] and torch.__version__ == versions[0], f"{variant}: {versions}")
     check(torch.compiled_with_cxx11_abi(), f"Unexpected C++ ABI for {variant}")

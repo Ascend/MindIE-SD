@@ -14,6 +14,7 @@
 import ast
 from contextlib import contextmanager
 import hashlib
+from http.client import IncompleteRead
 from importlib import metadata
 import json
 import os
@@ -108,7 +109,10 @@ def source_archive() -> Path:
     with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
         download = Path(temporary) / SDIST_NAME
         with urlopen(SDIST_URL, timeout=90) as response, download.open("wb") as output:
+            expected = getattr(response, "length", None)
             shutil.copyfileobj(response, output)
+            if expected is not None and output.tell() < expected:
+                raise IncompleteRead(b"", expected - output.tell())
         if _sha256(download) != SDIST_SHA256:
             raise ValueError(f"Unexpected SHA256 downloading {SDIST_NAME}")
         download.replace(path)

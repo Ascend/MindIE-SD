@@ -45,12 +45,12 @@ jobs:
     steps:
       - name: Checkout workflow scripts
         uses: checkout
-      - name: Resolve source and version
+      - name: Resolve source and version and stage Flex source
         env:
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: python3.12 .gitcode/ci/release_plan.py
-      - name: Upload release plan
+      - name: Upload release plan and Flex source
         uses: upload-artifact
         with:
           name: release-plan
@@ -81,6 +81,12 @@ jobs:
         env:
           RELEASE_ARCH: aarch64
         run: bash .gitcode/ci/build_release_wheel.sh plugins
+      - name: Upload arm Torch
+        uses: upload-artifact
+        with:
+          name: arm-torch
+          path: torch-wheels/
+          if-no-files-found: error
       - name: Upload arm-plugins
         uses: upload-artifact
         with:
@@ -102,6 +108,11 @@ jobs:
     steps:
       - name: Checkout workflow scripts
         uses: checkout
+      - name: Download arm Torch
+        uses: download-artifact
+        with:
+          name: arm-torch
+          path: torch-wheels/
       - name: Download arm-plugins
         uses: download-artifact
         with:
@@ -162,6 +173,11 @@ jobs:
     steps:
       - name: Checkout workflow scripts
         uses: checkout
+      - name: Download arm Torch
+        uses: download-artifact
+        with:
+          name: arm-torch
+          path: torch-wheels/
       - name: Download arm-wheel
         uses: download-artifact
         with:
@@ -202,6 +218,12 @@ jobs:
         env:
           RELEASE_ARCH: x86_64
         run: bash .gitcode/ci/build_release_wheel.sh plugins
+      - name: Upload x86 Torch
+        uses: upload-artifact
+        with:
+          name: x86-torch
+          path: torch-wheels/
+          if-no-files-found: error
       - name: Upload x86-plugins
         uses: upload-artifact
         with:
@@ -223,6 +245,11 @@ jobs:
     steps:
       - name: Checkout workflow scripts
         uses: checkout
+      - name: Download x86 Torch
+        uses: download-artifact
+        with:
+          name: x86-torch
+          path: torch-wheels/
       - name: Download x86-plugins
         uses: download-artifact
         with:
@@ -283,6 +310,11 @@ jobs:
     steps:
       - name: Checkout workflow scripts
         uses: checkout
+      - name: Download x86 Torch
+        uses: download-artifact
+        with:
+          name: x86-torch
+          path: torch-wheels/
       - name: Download x86-wheel
         uses: download-artifact
         with:
@@ -298,3 +330,41 @@ jobs:
           name: x86-verified
           path: bundle/
           if-no-files-found: error
+
+  archive:
+    permissions:
+      repository: read
+    name: Archive verified ARM and x86 wheels in OBS (canary)
+    select: selected_by_default
+    needs: [validate, validate_x86]
+    runs-on: [self-hosted, mindie, arm, cpu=32]
+    timeout-minutes: 30
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261125-574fb73-a5
+      options: --user root
+    steps:
+      - name: Checkout workflow scripts
+        uses: checkout
+      - name: Download arm-verified
+        uses: download-artifact
+        with:
+          name: arm-verified
+          path: verified/aarch64/
+      - name: Download x86-verified
+        uses: download-artifact
+        with:
+          name: x86-verified
+          path: verified/x86_64/
+      - name: Verify checkout and install isolated OBS client
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$ATOMGIT_SHA"
+          git diff --quiet "$ATOMGIT_SHA" -- .gitcode/ci
+          python3.12 -m venv .obs-client
+          .obs-client/bin/python -m pip install --index-url https://repo.huaweicloud.com/repository/pypi/simple esdk-obs-python==3.26.6
+      - name: Archive and verify files with 90-day expiry
+        if: ${{ atomgit.repository == 'Ascend/MindIE-SD' && atomgit.ref == 'refs/heads/dev' }}
+        env:
+          MINDIE_OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+          MINDIE_OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+        run: .obs-client/bin/python -Es .gitcode/ci/archive_release.py
