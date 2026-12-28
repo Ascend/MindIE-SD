@@ -61,12 +61,15 @@ share_memory(module, device=None, dtype=None)
 `dtype` differs from the current one, the dtype conversion is applied (previous versions silently
 ignored `dtype`). When dtypes already match (or `dtype` is omitted), the original behavior is kept:
 the module is returned without entering the sharing path. Parameters sharing one underlying storage (e.g. tied weights) keep sharing it after
-migration; each unique storage is shared/rebuilt once. **Views with differing
-shape/dtype/stride (e.g. transposes) are not merged and migrate independently.**
+migration; each unique storage is shared/rebuilt once. **The dedup unit is the "same source
+view"** — a migration is reused only when the storage address, offset, shape, dtype, stride and
+the conjugate/negative flags are **all identical**; any view differing in any of them (transposes,
+equal-shaped slices at different offsets of the same storage, conjugate views) migrates
+independently.
 
-Invalid arguments (module type, dtype type) raise `ParametersInvalid`; different views of one
-storage (differing shape/dtype/stride) migrate independently and are not treated as a conflict;
-a timeout while waiting for the shared handle raises `TimeoutError`.
+Invalid arguments (module type, dtype type) raise `ParametersInvalid`; views of one storage that
+differ in offset, shape, dtype or stride (or the conjugate flags) migrate independently and are
+not treated as a conflict; a timeout while waiting for the shared handle raises `TimeoutError`.
 
 ### Usage Example
 
@@ -116,7 +119,7 @@ otherwise the master still holds the listening port and the new manager's bind f
 again. Then re-run `init_share_memory` with the same parameters on every instance and
 call `share_memory` again on a **new** module.
 
-**Non-contiguous parameters**: the dedup check distinguishes strides (transposed
-views migrate independently), but the slave side still rebuilds a contiguous
-layout (same as upstream dev) — non-contiguous source views become contiguous
-tensors on the slave.
+**Non-contiguous parameters**: the dedup check distinguishes strides (transposed views migrate
+independently); **the master calls `contiguous()` before sharing and the slave also rebuilds in
+contiguous layout**, so both ends always agree (no more "non-contiguous master / contiguous slave"
+element misalignment).

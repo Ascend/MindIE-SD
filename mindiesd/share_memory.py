@@ -660,9 +660,12 @@ def share_memory(
             # slave 侧显式使用 cast_dtype，与 master 写入共享 storage 的实际 dtype 一致
             # R9-1/R9-2 对称性：主端已把非连续视图连续化，从端也必须用**连续**布局重建
             # （empty_like 会继承 param 的非连续 stride，若不显式连续化则两端布局不一致）
-            new_tensor = torch.empty_like(param, dtype=cast_dtype, device=target_device)
-            if not new_tensor.is_contiguous():
-                new_tensor = torch.empty(tuple(param.shape), dtype=cast_dtype, device=target_device)
+            new_tensor = torch.empty(
+                tuple(param.shape),
+                dtype=cast_dtype,
+                device=target_device,
+                memory_format=torch.contiguous_format,  # R10-2：一次就分配连续布局（不再二次分配）
+            )
             recv_storage, got_name = _split_handle(sm_manager.broadcast_handle(None))
             if got_name is not None and got_name != param_name:
                 raise ParametersInvalid(

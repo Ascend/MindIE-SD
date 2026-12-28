@@ -689,42 +689,48 @@ class TestBroadcastConfirmProtocol(unittest.TestCase):
         self.assertEqual(h2, ("h2",))
 
     def test_slave_sends_recv_ok_after_receive(self):
-        """R6-8：不只是「包含 RECV_OK」，还要验证**顺序**——RECV_OK 必须在收到负载之后发出。
+        """R10-4：REQ 与 SUB 必须**分开 mock** —— 否则"从 REQ 读负载 / 向 SUB 发确认"
+        这类通道混用也能通过顺序断言。
 
-        之前只 assertIn，实现若先发 RECV_OK 再收数据也能通过（语义完全反了）。
+        顺序要求：READY(REQ) → ACK/帧(SUB) → RECV_OK(REQ)。
         """
-        sock = make_mock_socket(recv_seq=[b"ACK", safe_dumps((1, (1, 2))), b"ACK"])
+        req_sock = make_mock_socket(recv_seq=[b"ACK", b"ACK"])
+        sub_sock = make_mock_socket(recv_seq=[safe_dumps((1, (1, 2)))])
         mock_zmq_ctx.reset_mock()
-        mock_zmq_ctx.socket.return_value = sock
-        mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
-
-        # 用同一个记录器同时记 send/recv，断言 RECV_OK 出现在"收到负载"之后
-        events = []
-        real_send = sock.send
-        real_recv = sock.recv
-
-        def _send(data, *a, **k):
-            events.append(("send", data))
-            return real_send(data, *a, **k)
-
-        def _recv(*a, **k):
-            out = real_recv(*a, **k)
-            events.append(("recv", out))
-            return out
-
-        # 用 MagicMock(wraps=...) 保留 call_args_list / call_count 等属性（否则 pylint E1101）
-        sock.send = MagicMock(side_effect=_send)
-        sock.recv = MagicMock(side_effect=_recv)
-        handle = mgr.broadcast_handle(None)
-        self.assertEqual(handle, (1, 2))
-
-        recv_ok_idx = next(i for i, (kind, d) in enumerate(events) if kind == "send" and d == b"RECV_OK:1:1")
-        frame_idx = next(
-            i for i, (kind, d) in enumerate(events) if kind == "recv" and isinstance(d, bytes) and len(d) > 3
+        mock_zmq_ctx.socket.side_effect = lambda sock_type, *a, **k: (
+            sub_sock if sock_type == zmq.SUB else req_sock if sock_type == zmq.REQ else make_mock_socket()
         )
-        self.assertLess(frame_idx, recv_ok_idx, "RECV_OK 必须在收到负载（帧）之后发送（R6-8）")
-        # 也从记录里确认发过 READY（不再读 sock.send.call_args_list —— 已被替身覆盖）
-        self.assertTrue(any(k == "send" and d == b"READY:1:1" for k, d in events), "应发送 READY:1:1")
+        events = []
+        for name, sk in (("req", req_sock), ("sub", sub_sock)):
+            for kind in ("send", "recv"):
+                orig = getattr(sk, kind)
+
+                def _wrap(*a, _orig=orig, _name=name, _kind=kind, **k):
+                    out = _orig(*a, **k)
+                    events.append((_name, _kind, out if _kind == "recv" else (a[0] if a else None)))
+                    return out
+
+                setattr(sk, kind, _wrap)
+
+        mgr = ShareMemoryManager(instance_world_size=2, instance_id=1)
+        handle = mgr.broadcast_handle(None)
+        mock_zmq_ctx.socket.side_effect = None
+
+        self.assertEqual(handle, (1, 2))
+        # R10-4：负载必须从 SUB 读、确认必须走 REQ（通道身份进断言）
+        frame_ev = next(i for i, (n, k, d) in enumerate(events) if k == "recv" and n == "sub" and isinstance(d, bytes))
+        recv_ok_ev = next(i for i, (n, k, d) in enumerate(events) if k == "send" and d == b"RECV_OK:1:1")
+        self.assertLess(frame_ev, recv_ok_ev, "RECV_OK 必须在收到负载（帧）之后（R6-8）")
+        self.assertEqual(events[recv_ok_ev][0], "req", "RECV_OK 必须经 REQ 发送（R10-4）")
+        # 反向：SUB 上不应出现控制消息；REQ 上不应出现负载帧
+        self.assertFalse(
+            any(n == "sub" and k == "send" and d in (b"READY:1:1", b"RECV_OK:1:1") for n, k, d in events),
+            "控制消息不得走 SUB（R10-4）",
+        )
+        self.assertFalse(
+            any(n == "req" and k == "recv" and isinstance(d, bytes) and len(d) > 3 for n, k, d in events),
+            "负载帧不得从 REQ 读（R10-4）",
+        )
 
 
 def _storage_rep_names(module):
@@ -1115,6 +1121,7 @@ class TestTiedStorageDedup(unittest.TestCase):
         self.orig_share = getattr(torch.UntypedStorage, "_share_npu_", None)
         self.orig_new_shared = getattr(torch.UntypedStorage, "_new_shared_npu", None)
         self._orig_empty_like = None
+        self._orig_empty = None
         self._orig_set_ = None
         torch.Tensor.to = _identity_to
         msm.manager = None
@@ -1133,6 +1140,9 @@ class TestTiedStorageDedup(unittest.TestCase):
         if getattr(self, "_orig_empty_like", None) is not None:
             torch.empty_like = self._orig_empty_like
             self._orig_empty_like = None
+        if getattr(self, "_orig_empty", None) is not None:
+            torch.empty = self._orig_empty
+            self._orig_empty = None
         if getattr(self, "_orig_set_", None) is not None:
             torch.Tensor.set_ = self._orig_set_
             self._orig_set_ = None
@@ -1149,6 +1159,9 @@ class TestTiedStorageDedup(unittest.TestCase):
         return m
 
     def test_master_shares_each_storage_once_and_keeps_tie(self):
+        """R10-3：迁移必须**真的换地址**才有意义 —— 恒等 to() 会让"缓存命中后重新绑定"
+        这一步被漏掉也看不出来（两个参数本来就同指针）。
+        """
         share_calls = []
         torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(self.data_ptr()) or ("h",)
         mgr = MagicMock()
@@ -1157,8 +1170,16 @@ class TestTiedStorageDedup(unittest.TestCase):
         msm.manager = mgr
 
         m = self._build_tied_module()
-        share_memory(m, device="npu:0")
+        before_p1 = m.p1.data_ptr()
+        # 让迁移返回独立副本（地址会变），这样"缓存命中后是否重新绑定"才可观测
+        orig_to = torch.Tensor.to
+        torch.Tensor.to = lambda self, *a, **k: self.clone()
+        try:
+            share_memory(m, device="npu:0")
+        finally:
+            torch.Tensor.to = orig_to
 
+        self.assertNotEqual(m.p1.data_ptr(), before_p1, "迁移后地址应变化（前件）")
         self.assertEqual(len(share_calls), 2, "3 参数 2 个唯一 storage，_share_npu_ 应恰 2 次")
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "广播次数 = 签名轮 + 唯一 storage 数(2)")
         self.assertEqual(m.p1.data_ptr(), m.p2.data_ptr(), "tie 被拆散：迁移后应仍共享 storage")
@@ -1300,6 +1321,43 @@ class TestTiedStorageDedup(unittest.TestCase):
         msm.manager = mgr
         return mgr
 
+    def test_slave_rebuild_is_contiguous_for_transposed(self):
+        """R9-1/R9-2 对称性 + R10-2：转置参数在从端重建后必须是**连续**布局
+        （empty_like 会继承非连续 stride → 与主端连续化后的布局不一致 → 数值错位）。
+
+        变异敏感：改回 empty_like 的旧写法会让本用例倒。
+        """
+        storages = []
+        shape_ctx = {"need": 0}
+        _orig_empty_here = self._orig_empty if self._orig_empty is not None else torch.empty
+
+        def _empty(shape, *a, **k):
+            need = 1
+            for d in shape:
+                need *= int(d)
+            shape_ctx["need"] = need * 4  # float32 = 4 字节
+            return torch.zeros(tuple(shape), dtype=k.get("dtype"))
+
+        def _new_shared(*handle_args):
+            need = shape_ctx["need"] or 64
+            st = torch.UntypedStorage(need)
+            storages.append(st)
+            return st
+
+        torch.empty = _empty
+        torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
+
+        m = nn.Module()
+        base = torch.randn(4, 4)
+        m.w = nn.Parameter(base.t())  # 转置视图（非连续）
+        self.assertFalse(m.w.is_contiguous(), "构造后应为非连续（前件）")
+
+        mgr = self._slave_manager_for(m, handle_factory=lambda i, rep: (("h",), rep))
+        share_memory(m, device="npu:0")
+
+        self.assertTrue(m.w.is_contiguous(), "slave 侧重建必须是连续布局（R10-2/R9-2）")
+        self.assertEqual(mgr.broadcast_handle.call_count, 2, "签名轮 + 该参数一次广播")
+
     def test_slave_maps_tied_params_onto_same_storage(self):
         """R2-16：slave 侧必须真把参数绑到共享 storage 上（用真实 set_，不是空操作）。
 
@@ -1337,6 +1395,19 @@ class TestTiedStorageDedup(unittest.TestCase):
                 storages.append(st)
             return st
 
+        # R10-2：实现已改为 torch.empty(..., memory_format=contiguous_format) 一次分配，
+        # 测试桩必须同时拦 torch.empty（否则会真的分到 privateuseone）。
+        if self._orig_empty is None:
+            self._orig_empty = torch.empty
+
+        def _empty(shape, *a, **k):
+            shape_ctx["need"] = 1
+            for d in shape:
+                shape_ctx["need"] *= int(d)
+            shape_ctx["need"] *= 4  # float32
+            return torch.zeros(tuple(shape), dtype=k.get("dtype"))
+
+        torch.empty = _empty
         torch.empty_like = _empty_like
         torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
 
@@ -1478,6 +1549,17 @@ class TestTiedStorageDedup(unittest.TestCase):
             storages.append(st)
             return st
 
+        if self._orig_empty is None:
+            self._orig_empty = torch.empty
+
+        def _empty(shape, *a, **k):
+            shape_ctx["need"] = 1
+            for d in shape:
+                shape_ctx["need"] *= int(d)
+            shape_ctx["need"] *= 2  # fp16
+            return torch.zeros(tuple(shape), dtype=k.get("dtype"))
+
+        torch.empty = _empty
         torch.empty_like = _empty_like
         torch.UntypedStorage._new_shared_npu = staticmethod(_new_shared)
         m = self._build_tied_module()  # p1/p2 同 storage（fp32），p3 独立
