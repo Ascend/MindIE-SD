@@ -42,6 +42,13 @@ inline bool ValidPhaseTypes(ge::DataType qkv, ge::DataType cosine, ge::DataType 
     return cosine == sine && (cosine == qkv || (qkv == ge::DT_BF16 && cosine == ge::DT_FLOAT));
 }
 
+inline bool ValidWeightTypes(ge::DataType qkv, ge::DataType phase, ge::DataType query, ge::DataType key, bool indexed) {
+    if (indexed || query == ge::DT_FLOAT || key == ge::DT_FLOAT) {
+        return qkv == ge::DT_BF16 && phase == ge::DT_FLOAT && query == ge::DT_FLOAT && key == ge::DT_FLOAT;
+    }
+    return (query == ge::DT_UNDEFINED || query == qkv) && (key == ge::DT_UNDEFINED || key == qkv);
+}
+
 inline const char *ResolveSectionTensor(
     const gert::Tensor *sections, const gert::Shape &packed, int64_t ropeType, int64_t &rotaryDim) {
     if (sections == nullptr || sections->GetDataType() != ge::DT_INT64 ||

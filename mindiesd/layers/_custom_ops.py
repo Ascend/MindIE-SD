@@ -380,6 +380,7 @@ def eagle_split_norm_rope_concat_v2_fake(
         torch._check(rotary_dim is not None and tuple(rotary_dim) in ((32,), (32, 48, 48)))
         torch._check(rope_cos.ndim == 2 and rope_cos.dtype == torch.float32)
         torch._check(rope_cos.shape[-1] == sum(rotary_dim) // 2)
+    packed_fp32_weights = False
     if head_counts is None:
         torch._check(qkv.ndim in (4, 5), lambda: "head_counts=None requires SH3D or BHS3D")
         torch._check(qkv.shape[-2] == 3, lambda: "interleaved QKV requires a component dimension of 3")
@@ -391,6 +392,17 @@ def eagle_split_norm_rope_concat_v2_fake(
         qkv = qkv.view(*prefix, heads * 3, qkv.shape[-1])
     else:
         torch._check(qkv.ndim in (3, 4), lambda: "qkv must be SND or BSND")
+        if not indexed and norm_query_weight is not None and norm_query_weight.dtype == torch.float32:
+            torch._check(
+                qkv.dtype == torch.bfloat16 and rope_cos.dtype == torch.float32,
+                lambda: "FP32 norm weights require BF16 qkv and FP32 rope_cos/rope_sin",
+            )
+            torch._check(
+                norm_type == 3 and norm_out_fp32 and not norm_bf16_gain,
+                lambda: "FP32 norm weights require norm_type=3, norm_out_fp32=True and norm_bf16_gain=False",
+            )
+            torch._check(qkv.shape[-1] == 128, lambda: "FP32 norm weights require head_dim=128")
+            packed_fp32_weights = True
     if norm_bf16_gain:
         torch._check(
             qkv.dtype == torch.bfloat16 and norm_type == 3,
@@ -431,6 +443,7 @@ def eagle_split_norm_rope_concat_v2_fake(
         allow_fp32_phase=True,
         allow_empty_seq=sh3d,
         indexed=indexed,
+        packed_fp32_weights=packed_fp32_weights,
     )
     cache = outputs[1].new_empty(outputs[1].shape) if k_cache_mode else None
     return (*outputs, cache)
@@ -492,6 +505,7 @@ def _eagle_split_norm_rope_concat_meta(
     num_head_partitions: int = 1,
     allow_empty_seq: bool = False,
     indexed: bool = False,
+    packed_fp32_weights: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     torch._check(qkv.ndim in (3, 4), lambda: "qkv must be SND or BSND")
     torch._check(qkv.dtype in (torch.float16, torch.bfloat16), lambda: "qkv must be FP16/BF16")
@@ -549,10 +563,14 @@ def _eagle_split_norm_rope_concat_meta(
         torch._check(tensor.is_contiguous())
         torch._check((tensor.numel() > 0) | (allow_empty_seq & (sequence == 0)))
         torch._check(tensor.numel() <= 2147483647)
+    weight_dtype = torch.float32 if indexed or packed_fp32_weights else qkv.dtype
     for weight in (norm_query_weight, norm_key_weight):
         torch._check(norm_type != 3 or weight is not None, lambda: "weights are required for norm_type=3")
         if weight is not None:
-            torch._check(weight.dtype == (torch.float32 if indexed else qkv.dtype))
+            torch._check(
+                weight.dtype == weight_dtype,
+                lambda: f"norm_query_weight and norm_key_weight must both be {weight_dtype}",
+            )
             if indexed and weight.ndim == 2:
                 torch._check(weight.shape[0] == 3)
             else:

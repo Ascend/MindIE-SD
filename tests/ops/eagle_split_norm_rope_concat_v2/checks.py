@@ -119,12 +119,12 @@ def assert_compiled_keys():
         modes = (11, 21) if signature[0] == "float16" else (12, 22, 32)
         expected = {key + dim + fma for key in modes for dim in (0, 100, 1000) for fma in (0, 10000)}
         if signature == ("bfloat16", "float32"):
-            expected.add(20012)
+            expected.update({20012, 30012, 31012, 40012, 41012})
         keys = [int(item["kernelName"].rsplit("_", 1)[1]) for item in data["kernelList"]]
         assert sorted(keys) == sorted(expected), (signature, keys)
         all_keys.update(keys)
     assert seen == {("float16", "float16"), ("bfloat16", "bfloat16"), ("bfloat16", "float32")}
-    assert len(all_keys) == 31
+    assert len(all_keys) == 35
 
 
 INVALID = (

@@ -109,7 +109,9 @@ def eagle_split_norm_rope_concat_v2(
     On Ascend 950, rope_fused=True rounds the signed sine product to FP32 first,
     then fuses the cosine product and addition. This is independent of norm_out_fp32.
     Both phase tables must match the QKV dtype, or both may be FP32 for BF16 QKV.
-    Outputs and ordinary norm weights retain the QKV dtype.
+    Outputs retain the QKV dtype. Ordinary norm weights match QKV by default.
+    Packed BF16 QKV with D=128 and FP32 phases also accepts two FP32 weights [128]
+    when norm_type=3, norm_out_fp32=True and norm_bf16_gain=False.
     For weighted BF16 RMSNorm (norm_type=3), norm_bf16_gain=True rounds to BF16 both
     before and after multiplying by the weight, taking precedence over norm_out_fp32.
     Omitting k_cache_mode returns (q, k, v). Explicit 0, 1 and 2 append None, raw K

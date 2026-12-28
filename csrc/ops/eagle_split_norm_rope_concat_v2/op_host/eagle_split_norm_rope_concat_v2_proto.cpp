@@ -138,12 +138,9 @@ static ge::graphStatus InferEagleSplitNormRopeConcatV2Type(gert::InferDataTypeCo
     if (!eagle_snrc_v2::ValidIndexTypes(tokens, groups, dtype, ctx->GetRequiredInputDataType(4))) {
         return ge::GRAPH_FAILED;
     }
-    for (size_t i = 2; i < 4; ++i) {
-        const auto inputType = ctx->GetOptionalInputDataType(i);
-        if (tokens != ge::DT_UNDEFINED ? inputType != ge::DT_FLOAT
-                                       : (inputType != ge::DT_UNDEFINED && inputType != dtype)) {
-            return ge::GRAPH_FAILED;
-        }
+    if (!eagle_snrc_v2::ValidWeightTypes(dtype, ctx->GetRequiredInputDataType(4), ctx->GetOptionalInputDataType(2),
+            ctx->GetOptionalInputDataType(3), tokens != ge::DT_UNDEFINED)) {
+        return ge::GRAPH_FAILED;
     }
     for (size_t i = 0; i < 3; ++i) {
         ctx->SetOutputDataType(i, dtype);

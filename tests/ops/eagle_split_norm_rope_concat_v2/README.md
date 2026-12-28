@@ -129,7 +129,7 @@ q, k, v = eagle_split_norm_rope_concat_v2(
 | 参数 | 约束与默认值 |
 | --- | --- |
 | `qkv` | FP16 或 BF16，连续 ND，输入形状见下方布局表。各分量头数为 1 到 128 |
-| `q_weight`、`k_weight` | 普通调用使用与 QKV 同类型的 `[D]`，`norm_type=3` 时必填，`2` 时可传 `None`。索引重排使用两份同形状的 FP32 `[128]` 或 `[3,128]` |
+| `q_weight`、`k_weight` | 普通调用默认与 QKV 同类型，形状为 `[D]`。`norm_type=3` 时必填，`2` 时可传 `None`。按头拆分的 BF16 QKV 在 D=128、FP32 相位表、`norm_type=3`、`norm_out_fp32=True`、`norm_bf16_gain=False` 时也可传两份 FP32 `[128]`。索引重排使用两份同形状的 FP32 `[128]` 或 `[3,128]` |
 | `rope_cos`、`rope_sin` | 同形状、同类型。支持 `[S,W]`、`[Bc,S,W]` 或 `[Bc,S,1,W]`，Bc 为 1 或 B，W 为 R 或 R/2。与 QKV 同类型，BF16 QKV 也可使用 FP32 表 |
 | `split_sizes` | 必填。`[Hq,Hk,Hv]` 指定按头拼接的布局，`None` 指定交错布局 |
 | `norm_type` | 必填。2 为 RMSNorm，3 为带权重的 RMSNorm，均沿完整 D 归一化 |
@@ -186,11 +186,13 @@ perf="$dir/run_${op}_msprof_op.sh"
 profile="$dir/profile_${op}_prod.py"
 
 # CPU 计划与推导检查
+c++ -std=c++17 -I"csrc/ops/$op/op_host" "$dir/host_ut/test_fp32_gamma_plan.cpp" -o /tmp/test_fp32_gamma_plan
+/tmp/test_fp32_gamma_plan
 python -m pytest -q tests/UT/test_eagle_split_v2_pro.py
 python -m pytest -q tests/UT/layers/test_custom_ops_cpu.py -k indexed_v2_meta
 
 # 小规模精度、边界、真实注册接口和图捕获
-python -m pytest --test-mode=NPU -q "$dir/test_$op.py"
+python -m pytest --test-mode=NPU -q "$dir"
 python -m pytest --test-mode=NPU -q "$dir/test_$op.py" -k indexed
 python tests/scripts/run_suites.py --npu_only "$dir"
 
@@ -241,7 +243,7 @@ bash "$perf" --qkv-shape 3096 8 3 128 --k-cache-mode 2 --dry-run
 
 ## 精度和固定输入压测
 
-- [pytest 主文件](test_eagle_split_norm_rope_concat_v2.py) 在 950 上收集 262 项，含 10 项 Indexed。随机精度中基础路径 58 项、FMA 24 项、Indexed 6 项，每类正态和均匀各半。
+- 在 950 上按目录收集 276 项，包括[主文件](test_eagle_split_norm_rope_concat_v2.py)的 262 项和[普通路径 FP32 gamma](test_plain_fp32_gamma.py) 的 14 项。主文件含 10 项 Indexed，随机精度中基础路径 58 项、FMA 24 项、Indexed 6 项，每类正态和均匀各半。
   另有 4 项用 5 个头同时覆盖多头和尾头的 RMSNorm 舍入边界，分别验证单段、分组及两种乘加模式。
   交叉覆盖 FP16/BF16、全宽与半宽表、两种旋转方式、不等宽段、合法尾块、独立头数、空序列、索引位宽及缓存切换。
   接口负例覆盖原生算子、FakeTensor 和 Meta。CPU 另有两项 Indexed 推导测试。独立参数组合按分支和后端展开，等价表达与重复调用放在同一项核对。
@@ -324,7 +326,7 @@ python3 "$profile" --suite v2 --qkv-shape 1 5672 168 128 --heads 56 56 56 \
 性能额外保存逐轮路径、`task_duration_summary.txt`、`final_summary.csv` 和 `final_summary.json`。
 
 ```bash
-python -m pytest --test-mode=NPU -q "$dir/test_$op.py" --resume /path/to/small_batch
+python -m pytest --test-mode=NPU -q "$dir" --resume /path/to/small_batch
 bash "$accuracy" --resume /path/to/accuracy_batch --device-id 1 2
 bash "$perf" --resume /path/to/perf_batch
 ```

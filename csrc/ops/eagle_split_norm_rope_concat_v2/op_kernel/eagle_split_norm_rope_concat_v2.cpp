@@ -17,24 +17,27 @@
 using namespace AscendC;
 using eagle_snrc_v2::NormMode;
 
-template <typename T, NormMode normMode, uint32_t headDim, bool groupedHalf, bool ropeFused>
+template <typename T, NormMode normMode, uint32_t headDim, bool groupedHalf, bool ropeFused, typename Weight>
 __aicore__ inline void RunEagle(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos, GM_ADDR sin, GM_ADDR query,
     GM_ADDR key, GM_ADDR value, GM_ADDR kCache, const EagleSplitNormRopeConcatV2CommonTilingData &data,
     const uint32_t *sections = nullptr, uint32_t sectionCount = 0) {
-    eagle_snrc_v2::EagleSplitNormRopeConcatV2Ascend950<T, normMode, headDim, groupedHalf, ropeFused> op;
+    eagle_snrc_v2::EagleSplitNormRopeConcatV2Ascend950<T, normMode, headDim, groupedHalf, ropeFused, Weight> op;
     op.Init(qkv, qw, kw, cos, sin, query, key, value, kCache, data, sections, sectionCount);
     op.Process();
 }
 
-#define RUN_STANDARD(dtype, mode, headDim, fused) \
+#define RUN_STANDARD_WEIGHT(dtype, mode, headDim, fused, weight) \
     GET_TILING_DATA(data, tiling); \
-    RunEagle<dtype, mode, headDim, false, fused>( \
+    RunEagle<dtype, mode, headDim, false, fused, weight>( \
         qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, k_cache, data.common)
 
-#define RUN_GROUPED_HALF(dtype, mode, fused) \
+#define RUN_GROUPED_HALF_WEIGHT(dtype, mode, fused, weight) \
     GET_TILING_DATA_WITH_STRUCT(EagleSplitNormRopeConcatV2GroupedTilingData, data, tiling); \
-    RunEagle<dtype, mode, 128, true, fused>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, \
-        value, k_cache, data.common, data.sections, data.sectionCount)
+    RunEagle<dtype, mode, 128, true, fused, weight>(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, \
+        query, key, value, k_cache, data.common, data.sections, data.sectionCount)
+
+#define RUN_STANDARD(dtype, mode, headDim, fused) RUN_STANDARD_WEIGHT(dtype, mode, headDim, fused, dtype)
+#define RUN_GROUPED_HALF(dtype, mode, fused) RUN_GROUPED_HALF_WEIGHT(dtype, mode, fused, dtype)
 
 #endif
 
@@ -44,14 +47,27 @@ extern "C" __global__ __aicore__ void eagle_split_norm_rope_concat_v2(GM_ADDR qk
     GM_ADDR token_indices, GM_ADDR weight_indices, GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR k_cache,
     GM_ADDR workspace, GM_ADDR tiling) {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-    // Indexed rows use BF16 QKV and FP32 phase tables.
+    // Optional gamma descriptors can share a binary. The host key selects the actual weight type.
 #if (ORIG_DTYPE_QKV == DT_BF16) && (ORIG_DTYPE_ROPE_COS == DT_FLOAT)
     if (TILING_KEY_IS(20012)) {
         GET_TILING_DATA_WITH_STRUCT(EagleSplitNormRopeConcatV2IndexedTilingData, data, tiling);
-        eagle_snrc_v2::EagleSplitNormRopeConcatV2Ascend950<bfloat16_t, NormMode::Fp32, 128, false, false, float> op;
+        eagle_snrc_v2::EagleSplitNormRopeConcatV2Ascend950<bfloat16_t, NormMode::Fp32, 128, false, false, float, true>
+            op;
         op.Init(qkv, norm_query_weight, norm_key_weight, rope_cos, rope_sin, query, key, value, k_cache, data.common,
             nullptr, 0, token_indices, weight_indices, data.weightGroups, data.tokenBytes, data.groupBytes);
         op.Process();
+        return;
+    } else if (TILING_KEY_IS(30012)) {
+        RUN_STANDARD_WEIGHT(bfloat16_t, NormMode::Fp32, 128, false, float);
+        return;
+    } else if (TILING_KEY_IS(31012)) {
+        RUN_GROUPED_HALF_WEIGHT(bfloat16_t, NormMode::Fp32, false, float);
+        return;
+    } else if (TILING_KEY_IS(40012)) {
+        RUN_STANDARD_WEIGHT(bfloat16_t, NormMode::Fp32, 128, true, float);
+        return;
+    } else if (TILING_KEY_IS(41012)) {
+        RUN_GROUPED_HALF_WEIGHT(bfloat16_t, NormMode::Fp32, true, float);
         return;
     }
 #endif
@@ -126,3 +142,5 @@ extern "C" __global__ __aicore__ void eagle_split_norm_rope_concat_v2(GM_ADDR qk
 
 #undef RUN_GROUPED_HALF
 #undef RUN_STANDARD
+#undef RUN_GROUPED_HALF_WEIGHT
+#undef RUN_STANDARD_WEIGHT

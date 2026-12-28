@@ -39,7 +39,9 @@ def make_inputs(case, triton=False):
             params = "low=-5 high=5"
         target = (
             torch.float32
-            if (case.fp32_phase and name in ("cos", "sin")) or (case.index_groups and name != "qkv")
+            if (case.fp32_phase and name in ("cos", "sin"))
+            or (case.fp32_gamma and name in ("qw", "kw"))
+            or (case.index_groups and name != "qkv")
             else dtype
         )
         print(

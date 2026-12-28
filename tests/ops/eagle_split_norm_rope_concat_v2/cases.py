@@ -57,6 +57,7 @@ class Case:
     token_bits: int = 64
     weight_bits: int = 32
     index_counts: tuple = ()
+    fp32_gamma: bool = False
 
     @property
     def weight_shape(self):
@@ -143,7 +144,7 @@ class Case:
         key = keys[family][self.dtype][int(self.fp32)]
         if self.norm_bf16_gain:
             key = {"regular": 32, "short": 132, "grouped_half": 1032}[family]
-        return key + (10000 if self.rope_fused else 0)
+        return key + (10000 if self.rope_fused else 0) + (30000 if self.fp32_gamma else 0)
 
     def selectors(self):
         return {
@@ -183,16 +184,23 @@ class Case:
             f"{self.shape}/{self.heads} {self.dtype} {s['rope_mode']}[{s['rotary_dim']}] "
             f"R{self.r} cache={self.cache} cache_dtype={s['cache_dtype']} {s['output_layout']} "
             f"norm={self.norm} fp32={int(self.fp32)} "
+            f"{'gamma=fp32 ' if self.fp32_gamma else ''}"
             f"rope_fused={int(self.rope_fused)} gain={int(self.norm_bf16_gain)} {self.distribution} seed={self.seed}"
         )
 
     def spec(self):
+        params = asdict(self)
+        if self.fp32_gamma:
+            params["expected_key"] = self.expected_key
+        else:
+            # Preserve existing batch plans for resume.
+            del params["fp32_gamma"]
         return {
-            **asdict(self),
+            **params,
             "operator": OP,
             "qkv": self.shape,
             "weight_shape": self.weight_shape,
-            "weight_dtype": "fp32" if self.index_groups else self.dtype,
+            "weight_dtype": "fp32" if self.index_groups or self.fp32_gamma else self.dtype,
             "cos_sin": self.cache,
             "outputs": self.outputs,
             "attrs": self.attrs(),

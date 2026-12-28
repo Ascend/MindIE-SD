@@ -108,7 +108,7 @@ inline bool Plan950Cache(
 }
 
 inline bool Build950Plan(int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_t width, uint64_t queriedUb,
-    TilePlan950 &plan, uint32_t dim, uint32_t phaseBytes, uint32_t maxSpan) {
+    TilePlan950 &plan, uint32_t dim, uint32_t phaseBytes, uint32_t maxSpan, bool fp32Weights) {
     if (qHeads < 1 || qHeads > MAX_HEADS_950 || kHeads < 1 || kHeads > MAX_HEADS_950 || vHeads < 1 ||
         vHeads > MAX_HEADS_950 || width == 0 || width > dim || maxSpan == 0 ||
         (phaseBytes != sizeof(uint16_t) && phaseBytes != sizeof(float)) ||
@@ -117,7 +117,8 @@ inline bool Build950Plan(int64_t qHeads, int64_t kHeads, int64_t vHeads, uint32_
     }
     plan.available = Get950UbLimit(queriedUb);
     const uint64_t rowBytes = dim * sizeof(uint16_t);
-    const uint64_t fixed = 2 * rowBytes + 3 * dim * sizeof(uint32_t);
+    const uint64_t weightBytes = dim * (fp32Weights ? sizeof(float) : sizeof(uint16_t));
+    const uint64_t fixed = 2 * weightBytes + 3 * dim * sizeof(uint32_t);
     if (dim == 64) {
         constexpr uint32_t tokens = 2;
         const uint64_t base = fixed + tokens * rowBytes * ((2 + OUTPUT_SLOTS_950) * std::max(qHeads, kHeads) + vHeads);

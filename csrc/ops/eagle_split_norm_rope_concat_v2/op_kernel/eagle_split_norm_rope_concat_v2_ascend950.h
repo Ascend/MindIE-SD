@@ -25,7 +25,7 @@ using namespace AscendC;
 // Q/K advance independently inside each shared coefficient window; V has its
 // own tile and may advance beyond that window without consuming coefficients.
 template <typename T, NormMode normMode, uint32_t DIM, bool groupedHalf = false, bool ropeFused = false,
-    typename Weight = T>
+    typename Weight = T, bool INDEXED = false>
 class EagleSplitNormRopeConcatV2Ascend950 {
   public:
     __aicore__ inline void Init(GM_ADDR qkv, GM_ADDR qw, GM_ADDR kw, GM_ADDR cos, GM_ADDR sin, GM_ADDR query,
@@ -99,7 +99,6 @@ class EagleSplitNormRopeConcatV2Ascend950 {
   private:
     __aicore__ inline uint32_t CacheStride() { return DIM == 64 ? DIM : data_.ropeWidth; }
     static constexpr uint32_t ROW_BYTES = DIM * sizeof(T);
-    static constexpr bool INDEXED = IsSameType<Weight, float>::value;
     static constexpr bool PRO_CACHE = DIM == 128 && normMode == NormMode::Bf16Gain && sizeof(RopeT) == sizeof(float);
     struct Task {
         int64_t token;
@@ -284,10 +283,9 @@ class EagleSplitNormRopeConcatV2Ascend950 {
 
     template <Span span, Pairing pairing, bool affine, bool saveNorm, bool multiHead>
     __aicore__ inline void Compute128Vf(const HeadRows &r) {
-        asc_vf_call<
-            reg950::ComputeBlock128<T, span, pairing, affine, normMode, ropeFused, saveNorm, Weight, multiHead>>(r.out,
-            r.in, r.weight, r.cosine, r.sine, r.map, r.map + DIM, r.sign, r.count, data_.rotaryDim, data_.ropeWidth,
-            data_.eps, r.stride, r.cache);
+        asc_vf_call<reg950::ComputeBlock128<T, span, pairing, affine, normMode, ropeFused, saveNorm, Weight, multiHead,
+            INDEXED>>(r.out, r.in, r.weight, r.cosine, r.sine, r.map, r.map + DIM, r.sign, r.count, data_.rotaryDim,
+            data_.ropeWidth, data_.eps, r.stride, r.cache);
     }
 
     template <Span span, Pairing pairing, bool affine, bool saveNorm = false>

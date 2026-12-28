@@ -146,14 +146,14 @@ __simd_callee__ inline void BroadcastRstd(V::RegTensor<float> &scale, V::RegTens
 }
 
 template <typename T, RotarySpan span, Pairing pairing, bool affine, NormMode normMode, bool ropeFused, bool saveNorm,
-    typename Weight, bool multiHead>
+    typename Weight, bool multiHead, bool indexed>
 __simd_vf__ inline void ComputeBlock128(__ubuf__ T *output, __ubuf__ T *input, __ubuf__ Weight *weight,
     __ubuf__ RopeT *cosine, __ubuf__ RopeT *sine, __ubuf__ uint32_t *partnerIndices, __ubuf__ uint32_t *cacheIndices,
     __ubuf__ float *signs, uint16_t rows, uint32_t rotaryDim, uint32_t ropeWidth, float eps, uint32_t outputHeadStride,
     __ubuf__ T *cache) {
     V::MaskReg all = V::CreateMask<float, V::MaskPattern::ALL>();
     static_assert(INDEXED_HEADS_950 <= LANES && INDEXED_HEADS_950 % HEAD_GROUP == 0);
-    const uint16_t heads = IsSameType<Weight, float>::value ? INDEXED_HEADS_950 : rows;
+    const uint16_t heads = indexed ? INDEXED_HEADS_950 : rows;
     V::RegTensor<float> scales;
     if constexpr (multiHead) {
         ComputeMultiHeadRstd<normMode>(scales, input, output, heads, eps, all);

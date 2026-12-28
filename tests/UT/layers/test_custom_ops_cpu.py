@@ -57,7 +57,6 @@ def test_indexed_v2_meta(groups):
     assert cache is None and len(results) == 3
     assert all(y.shape == (5, 24, 128) and y.dtype == x.dtype for y in results)
     invalid = [
-        dict(token_indices=None),
         dict(token_indices=tokens.float()),
         dict(token_indices=tokens[:4]),
         dict(weight_indices=tokens.float()),
@@ -71,8 +70,12 @@ def test_indexed_v2_meta(groups):
         dict(head_counts=[23, 24, 25]),
         dict(norm_key_weight=gain.bfloat16()),
     ]
-    if groups == 3:
-        invalid.extend([dict(weight_indices=None), dict(norm_key_weight=gain[0])])
+    if groups == 1:
+        # Omitting the indices selects the packed FP32-weight path.
+        *packed, cache = infer(token_indices=None)
+        assert cache is None and [y.shape for y in packed] == [y.shape for y in results]
+    else:
+        invalid.extend([dict(token_indices=None), dict(weight_indices=None), dict(norm_key_weight=gain[0])])
     for changes in invalid:
         with pytest.raises(RuntimeError):
             infer(validate_indices=False, **changes)

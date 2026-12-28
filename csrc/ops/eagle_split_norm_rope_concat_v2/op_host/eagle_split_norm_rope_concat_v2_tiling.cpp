@@ -130,6 +130,20 @@ static ge::graphStatus TilingEagleSplitNormRopeConcatV2(gert::TilingContext *ctx
     if (!eagle_snrc_v2::ValidPhaseTypes(dtype, phaseType, ctx->GetRequiredInputDesc(5)->GetDataType())) {
         return ge::GRAPH_FAILED;
     }
+    const auto *queryDesc = ctx->GetOptionalInputDesc(2);
+    const auto *keyDesc = ctx->GetOptionalInputDesc(3);
+    const auto queryType = queryDesc ? queryDesc->GetDataType() : ge::DT_UNDEFINED;
+    const auto keyType = keyDesc ? keyDesc->GetDataType() : ge::DT_UNDEFINED;
+    if (!eagle_snrc_v2::ValidWeightTypes(dtype, phaseType, queryType, keyType, indexed)) {
+        return ge::GRAPH_FAILED;
+    }
+    const bool fp32Weights = queryType == ge::DT_FLOAT;
+    if (fp32Weights && !indexed &&
+        (info.layout != eagle_snrc_v2::InputLayout::Packed || info.dim != 128 || *norm != 3 || !normOutFp32 ||
+            !*normOutFp32 || bf16Gain || cacheMode != 0)) {
+        OP_LOGE(ctx->GetNodeName(), "FP32 weights require packed D=128 and FP32 weighted RMSNorm.");
+        return ge::GRAPH_FAILED;
+    }
     uint32_t weightGroups = 1;
     for (size_t i = 2; i < 4; ++i) {
         const auto *desc = ctx->GetOptionalInputDesc(i);
@@ -140,9 +154,6 @@ static ge::graphStatus TilingEagleSplitNormRopeConcatV2(gert::TilingContext *ctx
                 return ge::GRAPH_FAILED;
             }
             continue;
-        }
-        if (desc->GetDataType() != (indexed ? ge::DT_FLOAT : dtype)) {
-            return ge::GRAPH_FAILED;
         }
         const auto &shape = shapePtr->GetStorageShape();
         if (i == 2 && groupShape != nullptr && shape.GetDimNum() == 2) {
@@ -168,7 +179,7 @@ static ge::graphStatus TilingEagleSplitNormRopeConcatV2(gert::TilingContext *ctx
     const uint32_t maxSpan = std::min(info.seq, (tasks + blockDim - 1) / blockDim);
     const bool planned = indexed ? eagle_snrc_v2::Build950IndexedPlan(ubBytes, maxSpan, weightGroups, plan)
                                  : eagle_snrc_v2::Build950Plan(info.heads[0], info.heads[1], info.heads[2],
-                                       info.ropeWidth, ubBytes, plan, info.dim, phaseBytes, maxSpan);
+                                       info.ropeWidth, ubBytes, plan, info.dim, phaseBytes, maxSpan, fp32Weights);
     if (!planned) {
         OP_LOGE(ctx->GetNodeName(), "Cannot fit QKV tiles and RoPE cache in UB: cores=%u, query=%llu, available=%llu.",
             cores, static_cast<unsigned long long>(ubBytes), static_cast<unsigned long long>(plan.available));
@@ -197,7 +208,9 @@ static ge::graphStatus TilingEagleSplitNormRopeConcatV2(gert::TilingContext *ctx
     const uint64_t precisionKey = bf16Gain ? 32 : (normOutFp32 != nullptr && *normOutFp32 ? dtypeKey : dtypeKey + 10);
     const uint64_t tilingKey =
         precisionKey + (shortHead ? 100 : 0) + (groupedHalf ? 1000 : 0) + (ropeFused ? 10000 : 0);
-    ctx->SetTilingKey(indexed ? 20012 : tilingKey);
+    // Optional weight types can share a binary. Select FP32 gamma independently of the phase dtype.
+    const uint64_t packedKey = tilingKey + (fp32Weights ? 30000 : 0);
+    ctx->SetTilingKey(indexed ? 20012 : packedKey);
     auto *workspace = ctx->GetWorkspaceSizes(1);
     if (workspace == nullptr) {
         return ge::GRAPH_FAILED;

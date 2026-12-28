@@ -150,6 +150,14 @@ V2Result eagle_split_norm_rope_concat_v2_impl_npu(const at::Tensor &qkv,
                 rope_cos.size(1) == 48,
             "token_indices requires one 96-channel Half rotation with FP32 cos/sin [T,48]");
     }
+    const auto phaseType = rope_cos.scalar_type();
+    const bool packedFp32Weights = !indexed && !interleaved && norm_query_weight.has_value() &&
+        norm_query_weight->defined() && norm_query_weight->scalar_type() == at::kFloat;
+    if (packedFp32Weights) {
+        TORCH_CHECK(qkv.scalar_type() == at::kBFloat16 && dim == 128 && phaseType == at::kFloat && norm_type == 3 &&
+                norm_out_fp32 && !norm_bf16_gain,
+            "FP32 norm weights require packed BF16 QKV with D=128, FP32 phases and FP32 weighted RMSNorm");
+    }
     const auto checkWeight = [&](const c10::optional<at::Tensor> &weight, const char *name) {
         const bool present = weight.has_value() && weight->defined();
         TORCH_CHECK(norm_type != 3 || present, name, " is required for norm_type=3");
@@ -161,13 +169,13 @@ V2Result eagle_split_norm_rope_concat_v2_impl_npu(const at::Tensor &qkv,
                     name, " must be FP32 [128] or [3,128]");
                 return;
             }
-            TORCH_CHECK(weight->scalar_type() == qkv.scalar_type(), name, " must have the same dtype as qkv");
+            TORCH_CHECK(weight->scalar_type() == (packedFp32Weights ? at::kFloat : qkv.scalar_type()), name,
+                packedFp32Weights ? " must be FP32 like norm_query_weight" : " must have the same dtype as qkv");
             TORCH_CHECK(weight->dim() == 1 && weight->size(0) == dim, name, " must have shape [D]");
         }
     };
     checkWeight(norm_query_weight, "norm_query_weight");
     checkWeight(norm_key_weight, "norm_key_weight");
-    const auto phaseType = rope_cos.scalar_type();
     TORCH_CHECK(phaseType == qkv.scalar_type() || (qkv.scalar_type() == at::kBFloat16 && phaseType == at::kFloat),
         "RoPE phases must match qkv dtype or be FP32 with BF16 qkv");
     TORCH_CHECK(rope_sin.scalar_type() == phaseType, "rope_cos and rope_sin must have identical dtypes");
