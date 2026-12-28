@@ -61,8 +61,7 @@ share_memory(module, device=None, dtype=None)
 `dtype` differs from the current one, the dtype conversion is applied (previous versions silently
 ignored `dtype`). When dtypes already match (or `dtype` is omitted), the original behavior is kept:
 the module is returned without entering the sharing path. Parameters sharing one underlying storage (e.g. tied weights) keep sharing it after
-migration; each unique storage is shared/rebuilt once. **The dedup unit is the "same source
-view"** — a migration is reused only when the storage address, offset, shape, dtype, stride and
+migration. **The dedup unit is the "same source view"** (not "unique storage") — a migration is reused only when the storage address, offset, shape, dtype, stride and
 the conjugate/negative flags are **all identical**; any view differing in any of them (transposes,
 equal-shaped slices at different offsets of the same storage, conjugate views) migrates
 independently.

@@ -59,10 +59,10 @@ share_memory(module, device=None, dtype=None)
 
 **dtype 行为**：当模型已在目标 NPU 设备上时，若指定的 `dtype` 与模型当前 dtype 不一致，
 将执行 dtype 转换（历史版本会静默忽略 `dtype`）；若一致（或未指定），保持原行为直接返回、
-不进入共享路径。共享同一底层 storage 的参数（如 tie weights）在迁移后仍保持共享，仅按唯一
-storage 共享/重建一次。**去重单位是"相同源视图"**——只有 `storage` 地址、偏移、形状、
-dtype、stride 以及共轭/取负标志**全部相同**才复用同一次迁移；任一项不同的视图（如转置、
-同一 storage 上不同偏移的等形切片、共轭视图）各自独立迁移。
+不进入共享路径。共享同一底层 storage 的参数（如 tie weights）在迁移后仍保持共享。
+**去重单位是"相同源视图"**（不是"唯一 storage"）——只有 `storage` 地址、偏移、形状、
+dtype、stride 以及共轭/取负标志**全部相同**才复用同一次迁移（每个唯一源视图共享/重建一次）；
+任一项不同的视图（如转置、同一 storage 上不同偏移的等形切片、共轭视图）各自独立迁移。
 
 非法参数（模块类型、dtype 类型）抛出 `ParametersInvalid`；同一 storage 的不同视图（形状/dtype/stride 不同）
 各自独立迁移，不视为冲突；

@@ -259,15 +259,25 @@ class TestPortConflictDetection(unittest.TestCase):
             self.assertEqual(rep_binds[0][2], "OK", "REP 的 bind 必须成功（回滚路径的前提）")
             self.assertTrue(pub_binds, "构造过程必须尝试 bind PUB socket（冲突发生在这里）")
             self.assertEqual(pub_binds[0][2], "FAILED", "PUB 的 bind 必须失败（冲突点）")
+            # R13-3：必须核对**实际绑定的地址**就是预期端口 —— 若 REP 误绑别的端口且没关闭，
+            # 对"预期端口"的重绑仍会成功，回滚就没被真正验证。
+            self.assertTrue(
+                rep_binds[0][1].endswith(f":{port + 1}"),
+                f"REP 必须绑在预期端口 {port + 1}，实际是 {rep_binds[0][1]!r}",
+            )
+            self.assertTrue(
+                pub_binds[0][1].endswith(f":{port}"),
+                f"PUB 的冲突地址必须是预期端口 {port}，实际是 {pub_binds[0][1]!r}",
+            )
             # 顺序：REP 的 bind 成功发生在 PUB 的 bind 之前
             self.assertLess(
                 bound_ports.index(rep_binds[0]), bound_ports.index(pub_binds[0]), "必须先 bind REP 再 bind PUB"
             )
 
-            # 回滚验证：rep 端口（base+101 = port+1）应已释放——若 rep 泄漏仍占用，重绑定将失败
+            # 回滚验证：对**实际 bind 成功的那个地址**重绑定（R13-3）——若 rep 泄漏仍占用，会失败
             probe = real_ctx.socket(zmq.REP)
             try:
-                probe.bind(f"tcp://127.0.0.1:{port + 1}")
+                probe.bind(rep_binds[0][1])
             finally:
                 probe.close(linger=0)
         finally:
@@ -1379,7 +1389,10 @@ class TestTiedStorageDedup(unittest.TestCase):
         """
         storages = []
         shape_ctx = {"need": 0}
-        _orig_empty_here = self._orig_empty if self._orig_empty is not None else torch.empty
+        # R11-1/R11-2：原函数必须存到 self._orig_empty（tearDown 读的是它）——
+        # 之前只在局部变量里保存，self._orig_empty 仍为 None → tearDown 跳过恢复 → 泄漏。
+        if self._orig_empty is None:
+            self._orig_empty = torch.empty
 
         def _empty(shape, *a, **k):
             need = 1
@@ -1497,6 +1510,34 @@ class TestTiedStorageDedup(unittest.TestCase):
         # 3 次广播（签名轮 + 2 个唯一 storage）
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
 
+    def test_master_materializes_conjugate_and_prefix_slice(self):
+        """R13-2 / R12-1（仍存在）护栏：共轭视图要物化；前缀切片（offset 0 但存储更大）要克隆。"""
+        share_calls = []
+        torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        mgr.instance_world_size = 2
+        msm.manager = mgr
+
+        m = nn.Module()
+        base_c = torch.tensor([1 + 2j, 3 + 4j])
+        m.cj = nn.Parameter(base_c.conj())  # 共轭视图：is_conj=True
+        base_p = torch.randn(4, 4)
+        m.slice = nn.Parameter(base_p[:2])  # 前缀切片：offset 0，但 storage 比张量大
+
+        self.assertTrue(bool(m.cj.is_conj()), "构造后应为共轭视图（前件）")
+        self.assertEqual(m.slice.storage_offset(), 0, "前缀切片 offset 是 0（前件）")
+
+        share_memory(m, device="npu:0")
+
+        self.assertEqual(len(share_calls), 2, "两个视图各自迁移")
+        self.assertFalse(bool(getattr(m.cj, "is_conj", lambda: False)()), "共轭视图应被物化（R13-2）")
+        self.assertEqual(
+            m.slice.untyped_storage().size(),
+            m.slice.numel() * m.slice.element_size(),
+            "前缀切片应克隆成恰好大小的存储（R12-1 仍存在）",
+        )
+
     def test_master_slice_shared_as_zero_offset(self):
         """R12-1 护栏：切片参数（storage_offset != 0）共享前必须克隆成零偏移独立存储——
         否则从端按整块 storage 重建会形状不符。
@@ -1613,11 +1654,14 @@ class TestTiedStorageDedup(unittest.TestCase):
         """
         orig_empty_like = torch.empty_like
         orig_set_ = torch.Tensor.set_
+        orig_empty = torch.empty  # R11-1/R11-2：也要查 torch.empty 有没有被还原
 
-        # 依次跑两个会做替换的用例（用它们自己的 setUp/tearDown 生命周期）
+        # 依次跑会做替换的用例（含 R11 指出的两个转置用例）
         for name in (
             "test_slave_maps_tied_params_onto_same_storage",
             "test_slave_tied_with_dtype_cast",
+            "test_master_contiguous_for_transposed_view",
+            "test_slave_rebuild_is_contiguous_for_transposed",
         ):
             case = self.__class__(name)
             case.setUp()
@@ -1628,6 +1672,7 @@ class TestTiedStorageDedup(unittest.TestCase):
 
         self.assertIs(torch.empty_like, orig_empty_like, "torch.empty_like 被替换后未还原（泄漏）")
         self.assertIs(torch.Tensor.set_, orig_set_, "torch.Tensor.set_ 被替换后未还原（泄漏）")
+        self.assertIs(torch.empty, orig_empty, "torch.empty 被替换后未还原（R11-1/R11-2 泄漏）")
 
     def test_slave_tied_with_dtype_cast(self):
         """评审③回归：slave 侧同时启用 tie 保持 + dtype 转换时不得误判为冲突。
@@ -1648,10 +1693,18 @@ class TestTiedStorageDedup(unittest.TestCase):
             shape_ctx["need"] = int(p.numel()) * 2  # fp16 = 2 字节
             return _orig_empty_like_here(p, dtype=dtype)
 
+        # R7-4（仍存在）：重建桩必须**按句柄**返回预建存储（而不是每次新造）——
+        # 否则"重复使用同一个句柄"的错误实现也能通过。
+        by_handle = {}
+
         def _new_shared(*handle_args):
-            need = shape_ctx["need"] or 64
-            st = torch.UntypedStorage(need)
-            storages.append(st)
+            h = handle_args[0] if handle_args else None
+            st = by_handle.get(h)
+            if st is None:
+                need = shape_ctx["need"] or 64
+                st = torch.UntypedStorage(need)
+                by_handle[h] = st
+                storages.append(st)
             return st
 
         if self._orig_empty is None:

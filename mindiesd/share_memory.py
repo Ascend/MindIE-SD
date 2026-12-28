@@ -675,11 +675,20 @@ def share_memory(
             )
             if not migrated.is_contiguous():  # 兜底：极端实现可能忽略 memory_format
                 migrated = migrated.contiguous()
-            # R12-1：**切片**（storage_offset != 0）即使连续，也仍指向原整块 storage —
-            # `_share_npu_()` 共享的是整块，从端按整块重建 → 形状/offset 对不上。
-            # 共享前克隆一份**零偏移、仅本张量大小**的独立存储。
-            if migrated.storage_offset() != 0:
+            # R12-1（仍存在）：不只是 storage_offset != 0 —— **前缀切片**（offset 0 但共享
+            # 整块更大的 storage，如 base[:2]）同样会被按整块共享/重建 → 形状不符。
+            # 判据：storage 大小是否恰好等于本张量所需字节数。
+            need_bytes = migrated.numel() * migrated.element_size()
+            storage_bytes = migrated.untyped_storage().size()
+            if migrated.storage_offset() != 0 or storage_bytes != need_bytes:
                 migrated = migrated.clone()
+            # R13-2：**共轭/取负视图**是"逻辑视图"（is_conj/is_neg 改变读出的值）——
+            # 只共享 storage 的话，从端重建后那面标志没了 → 逻辑值不同。
+            # 共享前把逻辑值**物化**到真实存储里。
+            if bool(getattr(migrated, "is_conj", lambda: False)()) or bool(
+                getattr(migrated, "is_neg", lambda: False)()
+            ):
+                migrated = migrated.resolve_conj().resolve_neg()
             param.data = migrated
             local_storage = param.untyped_storage()._share_npu_()
             # R1-1：广播 (handle, 参数名摘要) —— 让从端校验两端同构；
