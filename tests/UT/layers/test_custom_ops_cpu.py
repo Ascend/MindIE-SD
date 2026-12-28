@@ -133,6 +133,66 @@ def test_sparse_attention_optional_native_arguments(layout, shape, kind, optiona
     assert output.dtype == expected_dtype
 
 
+def _eqbsa_sink_inputs():
+    q = torch.empty((1, 8, 129, 128), dtype=torch.int8)
+    kv = torch.empty((1, 1, 129, 128), dtype=torch.int8)
+    return dict(
+        query=q,
+        key=kv,
+        value=kv,
+        block_sparse_mask=torch.ones((1, 8, 2, 2), dtype=torch.int8),
+        query_scale=torch.ones((1, 8, 3)),
+        key_scale=torch.ones((1, 1, 3)),
+        value_scale=torch.ones((1, 1, 128)),
+        learnable_sink=torch.zeros(8),
+    )
+
+
+def test_eqbsa_sink_dispatch_is_opt_in():
+    args = _eqbsa_sink_inputs()
+    with patch.object(
+        torch.ops.mindiesd,
+        "eagle_quant_block_sparse_attention",
+        side_effect=ops.eagle_quant_block_sparse_attention_fake,
+        create=True,
+    ) as native:
+        out, _ = ops.eagle_quant_block_sparse_attention(**args)
+        assert native.call_args.kwargs["learnable_sink"] is args["learnable_sink"]
+        assert out.shape == args["query"].shape and out.dtype == torch.bfloat16
+
+        args["learnable_sink"] = None
+        _, lse = ops.eagle_quant_block_sparse_attention(**args, softmax_lse_flag=1)
+        assert "learnable_sink" not in native.call_args.kwargs
+        assert lse.shape == (1, 8, 129, 1) and lse.dtype == torch.float32
+
+
+@pytest.mark.parametrize(
+    "field,replacement",
+    [
+        ("learnable_sink", torch.zeros(1)),  # KV head count instead of query head count
+        ("learnable_sink", torch.zeros(1, 8)),
+        ("learnable_sink", torch.zeros(8, dtype=torch.bfloat16)),
+        ("learnable_sink", torch.zeros(8, device="meta")),
+        ("q_input_layout", "TND"),
+        ("kv_input_layout", "TND"),
+        ("query", torch.empty((1, 8, 129, 64), dtype=torch.int8)),
+        ("query", torch.empty((1, 8, 129, 128), dtype=torch.bfloat16)),
+        ("key", torch.empty((1, 1, 129, 128), dtype=torch.float8_e4m3fn)),
+        ("value", torch.empty((1, 1, 129, 128), dtype=torch.bfloat16)),
+        ("inner_precise", 5),
+        ("inner_precise", 6),
+        ("inner_precise", 7),
+        ("output_dtype", torch.float16),
+        ("softmax_lse_flag", 1),
+    ],
+)
+def test_eqbsa_sink_fake_rejects_invalid_input(field, replacement):
+    args = _eqbsa_sink_inputs()
+    args[field] = replacement
+    with pytest.raises(RuntimeError, match="inner_precise" if field == "inner_precise" else "learnable_sink"):
+        ops.eagle_quant_block_sparse_attention_fake(**args)
+
+
 def _eqbsa_mx_inputs(layout, dim=64, value_dtype=torch.int8):
     q_shape = (2, 4, 3, dim) if layout == "BNSD" else (6, 4, dim)
     kv_shape = (2, 2, 65, dim) if layout == "BNSD" else (66, 2, dim)

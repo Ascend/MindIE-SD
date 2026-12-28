@@ -265,6 +265,14 @@ out = sparse_attention(
 )
 ```
 
+#### EQBSA 算子的可学习 Sink
+
+在 Ascend 950 上，可向底层算子 `torch.ops.mindiesd.eagle_quant_block_sparse_attention` 传入可选的 `learnable_sink`。这个参数为每个 Query 头提供一个额外的 softmax logit，其对应的 Value 为零。它与 `sparse_attention` 中保留已有 token 的 `keep_sink` 相互独立。
+
+- 使用 QMode1、BNSD、D128、INT8 Q/K、FP8 E4M3 V、BF16 输出，设置 `inner_precise=4` 和 `softmax_lse_flag=0`。插件和算子需配套构建。
+- `learnable_sink` 是与 Query 同设备的 FP32 张量，形状为 `[Hq]`。在 GQA 中，共享同一 KV 头的各 Query 头可使用不同的 logit。传入全零张量仍会改变归一化分母。省略或传入 `None` 保留原有计算。
+- 算子在最后一个 KV 块更新分母。对同一掩码下的原始输出和自然对数 LSE，融合结果等价于 `out * sigmoid(lse - learnable_sink[None, :, None, None])`。只读取第一个返回值，无需再次缩放。关闭 LSE 时，第二个返回值不含有效数据。
+
 ### sol_attn
 
 在使用 CANN 9 或更高版本的 Ascend 910B 和 950 上，Sol-Attn 接收同一张 NPU 上的连续 BF16 张量 `q`、`k`、`v`，三者均为 BSND 布局，形状为 `[B, T, H, 128]`。算子对选中的 64 token KV 块执行精确注意力，对其余块使用块摘要。

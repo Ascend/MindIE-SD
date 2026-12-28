@@ -168,7 +168,7 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
         EpilogueOnlineSoftmax epilogueOnlineSoftmax(resource, scaleValue_, blockShapeY_);
         EpilogueRescaleO epilogueRescaleO(resource, embed_, qHeads_);
         constexpr bool SAVE_LSE_GM =
-            qFormat == Format::BNSD && DispatchPolicyRescaleO::LSE_MODE == Epilogue::LseMode::OUT_ONLY;
+            qFormat == Format::BNSD && DispatchPolicyRescaleO::LSE_MODE != Epilogue::LseMode::NONE;
         __ubuf__ half *lseGmUb = nullptr;
         if constexpr (SAVE_LSE_GM) {
             lseGmUb = epilogueRescaleO.GetBnsdLseGmUb();
@@ -265,6 +265,11 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode1, EpilogueMask2Idx, Blo
             }
             uint32_t taskIdxCurBatch = taskIdx - preTotalTaskNum;
             uint32_t qHeadIdx = taskIdxCurBatch / curQSTileNum;
+#ifdef __DAV_VEC__
+            if constexpr (DispatchPolicyRescaleO::LSE_MODE == Epilogue::LseMode::SINK) {
+                epilogueRescaleO.sink = reinterpret_cast<__gm__ float *>(params.learnableSink)[qHeadIdx];
+            }
+#endif
             uint32_t kvHeadIdx = qHeadIdx / groupSize;
             uint32_t qSTileIdx = taskIdxCurBatch - qHeadIdx * curQSTileNum;
             // corresponding xBlock index of cur task

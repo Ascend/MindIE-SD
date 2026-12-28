@@ -54,16 +54,17 @@ const std::array<const aclTensor *, 2> EagleQuantBlockSparseAttention(const aclT
     const aclIntArray *actualSeqLengthsKvOptional, const aclTensor *blockTableOptional,
     const aclTensor *queryScaleOptional, const aclTensor *keyScaleOptional, const aclTensor *valueScaleOptional,
     const aclTensor *queryLevel0ScaleOptional, const aclTensor *keyLevel0ScaleOptional,
-    const aclTensor *valueLevel0ScaleOptional, const char *qInputLayout, const char *kvInputLayout,
-    int64_t numKeyValueHeads, int64_t maskType, double scaleValue, int64_t innerPrecise, int64_t blockSize,
-    int64_t preTokens, int64_t nextTokens, int64_t softmaxLseFlag, aclOpExecutor *executor, DataType outDType) {
+    const aclTensor *valueLevel0ScaleOptional, const aclTensor *learnableSink, const char *qInputLayout,
+    const char *kvInputLayout, int64_t numKeyValueHeads, int64_t maskType, double scaleValue, int64_t innerPrecise,
+    int64_t blockSize, int64_t preTokens, int64_t nextTokens, int64_t softmaxLseFlag, aclOpExecutor *executor,
+    DataType outDType) {
     const char *safeKvInputLayout = (kvInputLayout != nullptr) ? kvInputLayout : qInputLayout;
 
     L0_DFX(EagleQuantBlockSparseAttention, query, key, value, blockSparseMaskOptional, attenMaskOptional,
         blockShapeOptional, actualSeqLengthsOptional, actualSeqLengthsKvOptional, blockTableOptional,
         queryScaleOptional, keyScaleOptional, valueScaleOptional, queryLevel0ScaleOptional, keyLevel0ScaleOptional,
-        valueLevel0ScaleOptional, qInputLayout, safeKvInputLayout, numKeyValueHeads, maskType, scaleValue, innerPrecise,
-        blockSize, preTokens, nextTokens, softmaxLseFlag);
+        valueLevel0ScaleOptional, learnableSink, qInputLayout, safeKvInputLayout, numKeyValueHeads, maskType,
+        scaleValue, innerPrecise, blockSize, preTokens, nextTokens, softmaxLseFlag);
 
     const aclTensor *blockShapeOptionalTensor = nullptr;
     if (blockShapeOptional) {
@@ -85,7 +86,8 @@ const std::array<const aclTensor *, 2> EagleQuantBlockSparseAttention(const aclT
     auto ret = INFER_SHAPE(EagleQuantBlockSparseAttention,
         OP_INPUT(query, key, value, blockSparseMaskOptional, attenMaskOptional, blockShapeOptionalTensor,
             actualSeqTensor, actualSeqKvTensor, blockTableOptional, queryScaleOptional, keyScaleOptional,
-            valueScaleOptional, queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional),
+            valueScaleOptional, queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional,
+            learnableSink),
         OP_OUTPUT(attentionOutTensor, softmaxLseTensor),
         OP_ATTR(qInputLayout, safeKvInputLayout, static_cast<int64_t>(numKeyValueHeads), static_cast<int64_t>(maskType),
             static_cast<float>(scaleValue), static_cast<int64_t>(innerPrecise), static_cast<int64_t>(blockSize),
@@ -99,7 +101,8 @@ const std::array<const aclTensor *, 2> EagleQuantBlockSparseAttention(const aclT
     ADD_TO_LAUNCHER_LIST_AICORE(EagleQuantBlockSparseAttention,
         OP_INPUT(query, key, value, blockSparseMaskOptional, attenMaskOptional, blockShapeOptionalTensor,
             actualSeqTensor, actualSeqKvTensor, blockTableOptional, queryScaleOptional, keyScaleOptional,
-            valueScaleOptional, queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional),
+            valueScaleOptional, queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional,
+            learnableSink),
         OP_OUTPUT(attentionOutTensor, softmaxLseTensor),
         OP_ATTR(qInputLayout, safeKvInputLayout, static_cast<int64_t>(numKeyValueHeads), static_cast<int64_t>(maskType),
             static_cast<float>(scaleValue), static_cast<int64_t>(innerPrecise), static_cast<int64_t>(blockSize),

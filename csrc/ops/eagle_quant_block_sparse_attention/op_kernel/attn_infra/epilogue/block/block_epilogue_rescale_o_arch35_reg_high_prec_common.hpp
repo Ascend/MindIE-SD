@@ -41,6 +41,9 @@ template <class ElementS> struct RescaleOLseBuffers<LseMode::OUT_ONLY, ElementS>
     AscendC::LocalTensor<ElementS> lseGmUbTensor16;
 };
 
+template <class ElementS>
+struct RescaleOLseBuffers<LseMode::SINK, ElementS> : RescaleOLseBuffers<LseMode::OUT_ONLY, ElementS> {};
+
 template <class ElementO_, class ElementOTmp_, class ElementS_, class TileCopy_, class OTmpSrcPos_, LseMode LSE_MODE_,
     LseFormat LSE_FORMAT_, bool Q_IS_TND_, class Scaling>
 class BlockEpilogue<EpilogueAtlasA5BsaRescaleO<Scaling, LSE_MODE_, LSE_FORMAT_, Q_IS_TND_>, ElementO_, ElementOTmp_,
@@ -80,7 +83,7 @@ class BlockEpilogue<EpilogueAtlasA5BsaRescaleO<Scaling, LSE_MODE_, LSE_FORMAT_, 
         if constexpr (DispatchPolicy::Q_IS_TND) {
             strideO = qHeads * embed_;
         }
-        if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
+        if constexpr (DispatchPolicy::LSE_MODE != LseMode::NONE) {
             constexpr uint32_t LSE_UB_TENSOR_OFFSET = VALUE_SCALE_UB_TENSOR_OFFSET + 2 * 128 * sizeof(float);
             constexpr uint32_t LSE_UB_ROW_STRIDE = DispatchPolicy::LSE_FORMAT == LseFormat::BNS1 ? 1 : 8;
             static_assert(LSE_UB_TENSOR_OFFSET + RESCALE_ROW_MAX_ELEM_NUM * LSE_UB_ROW_STRIDE * sizeof(float) <=
@@ -108,8 +111,10 @@ class BlockEpilogue<EpilogueAtlasA5BsaRescaleO<Scaling, LSE_MODE_, LSE_FORMAT_, 
 
     __aicore__ inline ~BlockEpilogue() {}
 
+    float sink = 0.0f;
+
     __aicore__ inline __ubuf__ SMDtype *GetBnsdLseGmUb() {
-        static_assert(DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY && DispatchPolicy::LSE_FORMAT == LseFormat::BNS1);
+        static_assert(DispatchPolicy::LSE_MODE != LseMode::NONE && DispatchPolicy::LSE_FORMAT == LseFormat::BNS1);
         return (__ubuf__ SMDtype *)this->lseGmUbTensor16.GetPhyAddr();
     }
 
@@ -232,6 +237,12 @@ class BlockEpilogue<EpilogueAtlasA5BsaRescaleO<Scaling, LSE_MODE_, LSE_FORMAT_, 
         // Also retires the previous LSE DMA before reusing its single UB buffer.
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
 
+        if constexpr (DispatchPolicy::LSE_MODE == LseMode::SINK) {
+            if (isLastKvSTile) {
+                Scaling::AddSink(GetBnsdLseGmUb(), glUb, sink, rowNumCurSubCore);
+                AscendC::PipeBarrier<PIPE_V>();
+            }
+        }
         auto denominatorUb = Scaling::Denominator(glUbTensor32, scaleTensor, isLastKvSTile, rowNumCurSubCore);
         if (isFirstKvSTile) {
             if (!isLastKvSTile) {
@@ -616,7 +627,7 @@ class BlockEpilogue<EpilogueAtlasA5BsaRescaleO<Scaling, LSE_MODE_, LSE_FORMAT_, 
     template <class TensorO>
     __aicore__ inline void operator()(const TensorO &gOTensor, GemmCoord actualOriShape, uint32_t curTileMod,
         uint32_t gatheredKvSTileIdx, bool isFirstKvSTile, bool isLastKvSTile, Arch::CrossCoreFlag mm2ToReFlag) {
-        static_assert(DispatchPolicy::LSE_MODE == LseMode::NONE);
+        static_assert(DispatchPolicy::LSE_MODE != LseMode::OUT_ONLY);
         (*this)(gOTensor, nullptr, actualOriShape, curTileMod, gatheredKvSTileIdx, isFirstKvSTile, isLastKvSTile,
             mm2ToReFlag);
     }

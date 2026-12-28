@@ -304,6 +304,24 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
     int64_t maskType, double scaleValue, int64_t innerPrecise, int64_t blockSize, int64_t preTokens, int64_t nextTokens,
     int64_t softmaxLseFlag, aclTensor *attentionOut, aclTensor *softmaxLseOptional, uint64_t *workspaceSize,
     aclOpExecutor **executor) {
+    return aclnnEagleQuantBlockSparseAttentionV2GetWorkspaceSize(query, key, value, blockSparseMask, attenMaskOptional,
+        blockShape, actualSeqLengthsOptional, actualSeqLengthsKvOptional, blockTableOptional, queryScaleOptional,
+        keyScaleOptional, valueScaleOptional, queryLevel0ScaleOptional, keyLevel0ScaleOptional,
+        valueLevel0ScaleOptional, nullptr, qInputLayout, kvInputLayout, numKeyValueHeads, maskType, scaleValue,
+        innerPrecise, blockSize, preTokens, nextTokens, softmaxLseFlag, attentionOut, softmaxLseOptional, workspaceSize,
+        executor);
+}
+
+__attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAttentionV2GetWorkspaceSize(
+    const aclTensor *query, const aclTensor *key, const aclTensor *value, const aclTensor *blockSparseMask,
+    const aclTensor *attenMaskOptional, const aclIntArray *blockShape, const aclIntArray *actualSeqLengthsOptional,
+    const aclIntArray *actualSeqLengthsKvOptional, const aclTensor *blockTableOptional,
+    const aclTensor *queryScaleOptional, const aclTensor *keyScaleOptional, const aclTensor *valueScaleOptional,
+    const aclTensor *queryLevel0ScaleOptional, const aclTensor *keyLevel0ScaleOptional,
+    const aclTensor *valueLevel0ScaleOptional, const aclTensor *learnableSink, char *qInputLayout, char *kvInputLayout,
+    int64_t numKeyValueHeads, int64_t maskType, double scaleValue, int64_t innerPrecise, int64_t blockSize,
+    int64_t preTokens, int64_t nextTokens, int64_t softmaxLseFlag, aclTensor *attentionOut,
+    aclTensor *softmaxLseOptional, uint64_t *workspaceSize, aclOpExecutor **executor) {
     aclnnStatus ret = ValidateParams(query, key, value, queryScaleOptional, keyScaleOptional, valueScaleOptional,
         queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional, attentionOut, qInputLayout,
         kvInputLayout, numKeyValueHeads, blockShape);
@@ -343,11 +361,12 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
         }
     }
     //去掉了idx ,idxnums
-    L2_DFX_PHASE_1(aclnnEagleQuantBlockSparseAttention,
+    L2_DFX_PHASE_1(aclnnEagleQuantBlockSparseAttentionV2,
         DFX_IN(query, key, value, blockSparseMask, attenMaskOptional, blockShape, actualSeqLengthsOptional,
             actualSeqLengthsKvOptional, blockTableOptional, queryScaleOptional, keyScaleOptional, valueScaleOptional,
-            queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional, qInputLayout, kvInputLayout,
-            numKeyValueHeads, maskType, scaleValue, innerPrecise, blockSize, preTokens, nextTokens, softmaxLseFlag),
+            queryLevel0ScaleOptional, keyLevel0ScaleOptional, valueLevel0ScaleOptional, learnableSink, qInputLayout,
+            kvInputLayout, numKeyValueHeads, maskType, scaleValue, innerPrecise, blockSize, preTokens, nextTokens,
+            softmaxLseFlag),
         DFX_OUT(attentionOut, softmaxLseOptional));
 
     auto uniqueExecutor = CREATE_EXECUTOR();
@@ -361,14 +380,18 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
         return ret;
     }
 
+    if (learnableSink != nullptr) {
+        learnableSink = l0op::Contiguous(learnableSink, executorImpl);
+        CHECK_RET(learnableSink != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    }
     string qInputLayoutStr = ConvertLayoutString(qInputLayout);
     string kvInputLayoutStr = ConvertLayoutString(kvInputLayout);
     //新增blockSparseMaskOptional参数
     auto outputs = l0op::EagleQuantBlockSparseAttention(query, key, value, blockSparseMask, attenMaskOptional,
         blockShape, actualSeqLengthsOptional, actualSeqLengthsKvOptional, blockTableOptional, queryScaleOptional,
         keyScaleOptional, valueScaleOptional, queryLevel0ScaleOptional, keyLevel0ScaleOptional,
-        valueLevel0ScaleOptional, qInputLayoutStr.c_str(), kvInputLayoutStr.c_str(), numKeyValueHeads, maskType,
-        scaleValue, innerPrecise, blockSize, preTokens, nextTokens, softmaxLseFlag, executorImpl,
+        valueLevel0ScaleOptional, learnableSink, qInputLayoutStr.c_str(), kvInputLayoutStr.c_str(), numKeyValueHeads,
+        maskType, scaleValue, innerPrecise, blockSize, preTokens, nextTokens, softmaxLseFlag, executorImpl,
         attentionOut->GetDataType());
     if (outputs[0] == nullptr || outputs[1] == nullptr) {
         OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "EagleQuantBlockSparseAttention returned nullptr outputs.");
@@ -385,6 +408,11 @@ __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAtt
     *workspaceSize = executorImpl->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);
     return ACLNN_SUCCESS;
+}
+
+__attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAttentionV2(
+    void *workspace, uint64_t workspaceSize, aclOpExecutor *executor, aclrtStream stream) {
+    return aclnnEagleQuantBlockSparseAttention(workspace, workspaceSize, executor, stream);
 }
 
 __attribute__((visibility("default"))) aclnnStatus aclnnEagleQuantBlockSparseAttention(

@@ -1251,6 +1251,7 @@ def eagle_quant_block_sparse_attention(
     key_dtype_scale: Optional[torch.Tensor] = None,
     value_dtype_scale: Optional[torch.Tensor] = None,
     block_eff_rows: Optional[torch.Tensor] = None,
+    learnable_sink: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if block_shape is None:
         block_shape = [128, 128]
@@ -1287,6 +1288,8 @@ def eagle_quant_block_sparse_attention(
         kwargs["output_dtype"] = output_dtype
     if block_eff_rows is not None:
         kwargs["block_eff_rows"] = block_eff_rows
+    if learnable_sink is not None:
+        kwargs["learnable_sink"] = learnable_sink
     return getattr(torch.ops.mindiesd, "eagle_quant_block_sparse_attention")(**kwargs)
 
 
@@ -1316,6 +1319,7 @@ def eagle_quant_block_sparse_attention_fake(
     key_dtype_scale: Optional[torch.Tensor] = None,
     value_dtype_scale: Optional[torch.Tensor] = None,
     block_eff_rows: Optional[torch.Tensor] = None,
+    learnable_sink: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if softmax_lse_flag not in (0, 1):
         raise RuntimeError("eagle_quant_block_sparse_attention: softmax_lse_flag must be 0 or 1")
@@ -1385,6 +1389,23 @@ def eagle_quant_block_sparse_attention_fake(
         out_dtype = torch.bfloat16
     else:
         out_dtype = query.dtype
+    if learnable_sink is not None:
+        if (
+            q_input_layout != "BNSD"
+            or kv_input_layout != "BNSD"
+            or any(t.ndim != 4 or t.shape[-1] != 128 for t in (query, key, value))
+        ):
+            raise RuntimeError("learnable_sink requires BNSD Q/K/V with head dimension 128.")
+        if query.dtype != torch.int8 or key.dtype != torch.int8 or value.dtype not in (torch.int8, torch.float8_e4m3fn):
+            raise RuntimeError("learnable_sink requires INT8 Q/K and FP8 E4M3 V (or V bytes in int8).")
+        if out_dtype != torch.bfloat16 or inner_precise != 4 or softmax_lse_flag != 0:
+            raise RuntimeError("learnable_sink requires BF16 output, inner_precise=4 and LSE off.")
+        if (
+            learnable_sink.device != query.device
+            or learnable_sink.dtype != torch.float32
+            or learnable_sink.shape != (query.shape[1],)
+        ):
+            raise RuntimeError("learnable_sink must be float32 [query_heads] on the query device.")
     attention_out = torch.empty(out_shape, device=query.device, dtype=out_dtype)
     # softmax_lse shape: TND -> [T, N, 1], BNSD -> [B, N, S, 1]
     if q_input_layout == "TND":

@@ -28,7 +28,7 @@
 
 namespace NpuArch::Epilogue {
 
-enum class LseMode { NONE = 0, OUT_ONLY = 1 };
+enum class LseMode { NONE = 0, OUT_ONLY = 1, SINK = 2 };
 enum class LseFormat { TN1 = 0, BNS1 = 1, BSN1 = 2 };
 // For AtlasA2, FA Infer online Softmax
 template <LseMode LSE_MODE_, typename SM_DTYPE_> struct EpilogueAtlasA2OnlineSoftmax {

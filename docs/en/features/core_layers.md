@@ -265,6 +265,14 @@ out = sparse_attention(
 )
 ```
 
+#### Learnable Sink in the EQBSA operator
+
+On Ascend 950, the low-level `torch.ops.mindiesd.eagle_quant_block_sparse_attention` operator accepts an optional `learnable_sink`. Each query head receives an extra softmax logit whose value vector is zero. This is independent of `keep_sink`, which preserves existing tokens in `sparse_attention`.
+
+- Use QMode1, BNSD, D128, INT8 Q/K, FP8 E4M3 V and BF16 output with `inner_precise=4` and `softmax_lse_flag=0`. Build the plugin and operator together.
+- Pass an FP32 tensor of shape `[Hq]` on the query device. In GQA, query heads sharing one KV head can use different logits. A tensor of zeros still changes the denominator. Omit the argument or pass `None` to preserve the original computation.
+- The operator updates the denominator on the last KV block. Given the original output and natural-log LSE for the same mask, the fused result is equivalent to `out * sigmoid(lse - learnable_sink[None, :, None, None])`. Use the first return value directly without further scaling. The second return value contains no valid data when LSE is disabled.
+
 ### sol_attn
 
 On Ascend 910B and 950 with CANN 9 or later, Sol-Attn takes contiguous BF16 `q`, `k`, and `v` on the same NPU, each with BSND shape `[B, T, H, 128]`. It computes exact attention for selected 64-token KV blocks and uses block summaries for the other blocks.

@@ -64,6 +64,7 @@ struct BsaKernelParamsArch35 {
     GM_ADDR softmaxLse;
     GM_ADDR workSpace;
     GM_ADDR lse;
+    GM_ADDR learnableSink = nullptr;
     GM_ADDR tiling;
 
     // Methods

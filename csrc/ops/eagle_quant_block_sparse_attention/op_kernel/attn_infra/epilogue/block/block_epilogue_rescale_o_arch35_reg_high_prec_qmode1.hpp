@@ -30,6 +30,27 @@ namespace NpuArch::Epilogue {
 struct QMode1OutputScale {
     static constexpr bool DEQUANTIZE_V = true;
 
+    // One zero-value logit per query head. QMode1 stores two lanes per row in the running sum.
+    static __simd_vf__ inline void AddSink(__ubuf__ half *maxima, __ubuf__ float *sum, float sink, uint32_t rows) {
+        using namespace AscendC::Reg;
+        RegTensor<half> max16;
+        RegTensor<float> max32, weight, even, odd, lo, hi;
+        MaskReg active = UpdateMask<float>(rows);
+        MaskReg all = CreateMask<float, MaskPattern::ALL>();
+        static constexpr CastTrait castTrait = {
+            RegLayout::ZERO, SatMode::UNKNOWN, MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
+        LoadAlign<half, LoadDist::DIST_UNPACK_B16>(max16, maxima);
+        Cast<float, half, castTrait>(max32, max16, active);
+        LoadAlign<float, LoadDist::DIST_DINTLV_B32>(even, odd, sum);
+        Duplicate(weight, sink);
+        Sub(weight, weight, max32, active);
+        Exp(weight, weight, active);
+        Add(even, even, weight, active);
+        Interleave(lo, hi, even, even);
+        StoreAlign<float>(sum, lo, all);
+        StoreAlign<float>(sum + 64, hi, all);
+    }
+
     __aicore__ static inline __ubuf__ float *Denominator(
         AscendC::LocalTensor<float> &sum, AscendC::LocalTensor<float> &, bool, uint32_t) {
         return (__ubuf__ float *)sum.GetPhyAddr();

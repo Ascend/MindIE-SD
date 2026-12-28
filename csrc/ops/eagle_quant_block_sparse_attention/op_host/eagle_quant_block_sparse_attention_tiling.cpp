@@ -68,6 +68,7 @@ constexpr int VALUE_SCALE_INDEX = 11;
 constexpr int QUERY_LEVEL0_SCALE_INDEX = 12;
 constexpr int KEY_LEVEL0_SCALE_INDEX = 13;
 constexpr int VALUE_LEVEL0_SCALE_INDEX = 14;
+constexpr int LEARNABLE_SINK_INDEX = 15;
 constexpr int SOFTMAX_LSE_INDEX = 10;
 constexpr int MAX_BLOCK_NUM_INDEX = 2;
 
@@ -925,6 +926,16 @@ ge::graphStatus BSATiling::FillTilingData(gert::TilingContext *bsaContext) {
             OP_LOGE(bsaContext->GetNodeName(), "Unsupported qmode1 tiling key: %lu.", tilingKey);
             return ge::GRAPH_FAILED;
         }
+    }
+    if (const auto *sink = bsaContext->GetOptionalInputDesc(LEARNABLE_SINK_INDEX)) {
+        const auto *shape = bsaContext->GetOptionalInputShape(LEARNABLE_SINK_INDEX);
+        if (tilingKey != 9050010050455553ULL || embeddingSize_ != D_SIZE_128 || sink->GetDataType() != ge::DT_FLOAT ||
+            shape == nullptr || shape->GetStorageShape().GetDimNum() != 1 ||
+            shape->GetStorageShape().GetDim(0) != numHeads_) {
+            OP_LOGE(bsaContext->GetNodeName(), "Sink requires BNSD INT8/FP8 -> BF16, D128, float32 [H], LSE off.");
+            return ge::GRAPH_FAILED;
+        }
+        tilingKey += 200000000ULL; // row statistics mode 2: fuse sink instead of exporting LSE
     }
     tilingData_->set_tilingKey(tilingKey);
     bsaContext->SetTilingKey(tilingKey);

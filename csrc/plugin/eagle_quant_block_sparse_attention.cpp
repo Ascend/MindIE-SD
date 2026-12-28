@@ -22,6 +22,7 @@ using namespace at;
 namespace {
 // V2 kernel supports BF16/FP16/INT8/FP8/MXFP4.
 constexpr std::string_view EAGLE_QUANT_BLOCK_SPARSE_ATTENTION_NAME = "aclnnEagleQuantBlockSparseAttention";
+constexpr std::string_view EQBSA_SINK_NAME = "aclnnEagleQuantBlockSparseAttentionV2";
 
 constexpr int64_t MASK_TYPE = 0; // no attention mask
 constexpr int64_t PRE_TOKENS = 2147483647; // full context window
@@ -96,7 +97,7 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
     const c10::optional<int64_t> &key_dtype, const c10::optional<int64_t> &value_dtype,
     const c10::optional<at::ScalarType> &output_dtype, const c10::optional<at::Tensor> &query_dtype_scale,
     const c10::optional<at::Tensor> &key_dtype_scale, const c10::optional<at::Tensor> &value_dtype_scale,
-    const c10::optional<at::Tensor> &block_eff_rows) {
+    const c10::optional<at::Tensor> &block_eff_rows, const c10::optional<at::Tensor> &learnable_sink) {
     TORCH_CHECK(q_input_layout == "TND" || q_input_layout == "BNSD",
         "eagle_quant_block_sparse_attention: q_input_layout only supports 'TND' and 'BNSD', got ", q_input_layout);
     TORCH_CHECK(kv_input_layout == "TND" || kv_input_layout == "BNSD",
@@ -132,6 +133,19 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
         CheckDequantScaleDtype("value_scale", value_scale);
     }
 
+    if (learnable_sink.has_value()) {
+        const auto &sink = *learnable_sink;
+        TORCH_CHECK(q_input_layout == "BNSD" && query.dim() == 4 && key.dim() == 4 && value.dim() == 4 &&
+                query.size(-1) == 128 && key.size(-1) == 128 && value.size(-1) == 128 &&
+                query.scalar_type() == at::kChar && key.scalar_type() == at::kChar &&
+                (value.scalar_type() == at::kChar || value.scalar_type() == at::ScalarType::Float8_e4m3fn) &&
+                GetAttentionOutDtype(query, query_scale, output_dtype) == at::kBFloat16 && inner_precise == 4 &&
+                softmax_lse_flag == 0,
+            "learnable_sink requires BNSD D128, INT8 Q/K, FP8 E4M3 V, BF16 output, inner_precise=4 and LSE off.");
+        TORCH_CHECK(sink.device() == query.device() && sink.scalar_type() == at::kFloat && sink.dim() == 1 &&
+                sink.size(0) == query.size(1),
+            "learnable_sink must be float32 [query_heads] on the query device.");
+    }
     const char *qLayoutPtr = q_input_layout.c_str();
     const char *kvLayoutPtr = kv_input_layout.c_str();
 
@@ -194,7 +208,16 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
     auto kLevel0ScaleWrapper = MakeTensorWrapper(kLevel0ScaleTensor, noOverrideDtype);
     auto vLevel0ScaleWrapper = MakeTensorWrapper(vLevel0ScaleTensor, noOverrideDtype);
 
-    // V2 API: query/key/value_scale inserted after blockTableOptional.
+    // Only opt-in callers require the new ACLNN symbol and its additional argument.
+    if (learnable_sink.has_value()) {
+        EXEC_NPU_CMD<EQBSA_SINK_NAME>(queryWrapper, keyWrapper, valueWrapper, block_sparse_mask, block_eff_rows,
+            block_shape, optSeqLen, optSeqLenKv, nulltensor, queryScaleWrapper, keyScaleWrapper, valueScaleWrapper,
+            qLevel0ScaleWrapper, kLevel0ScaleWrapper, vLevel0ScaleWrapper, learnable_sink, qLayoutPtr, kvLayoutPtr,
+            num_key_value_heads, MASK_TYPE, scale_value, inner_precise, blockSize, PRE_TOKENS, NEXT_TOKENS,
+            softmax_lse_flag, attentionOut, softmaxLseOpt);
+        return std::make_tuple(attentionOut, softmaxLse);
+    }
+
     // BF16/FP16 path: pass nulltensor (nullptr) for all three scales.
     // Quantized paths pass their scale tensors; MXFP4 dtype scales are wrapped as FLOAT8_E8M0.
     EXEC_NPU_CMD<EAGLE_QUANT_BLOCK_SPARSE_ATTENTION_NAME>(queryWrapper, keyWrapper, valueWrapper, block_sparse_mask,
