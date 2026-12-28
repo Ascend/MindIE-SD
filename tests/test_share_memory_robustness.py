@@ -1256,8 +1256,10 @@ class TestTiedStorageDedup(unittest.TestCase):
 
         share_memory(m, device="npu:0")
 
-        self.assertEqual(m.p1.storage_offset(), 0)
-        self.assertNotEqual(m.p1.storage_offset(), m.p2.storage_offset(), "两参数应位于不同偏移")
+        # R12-1：切片共享前会被**克隆成零偏移的独立存储**（否则从端按整块重建会形状不符）。
+        # 因此两个参数的 offset 迁移后都是 0 —— 但仍各自独立迁移（下面断言 2 次 share）。
+        self.assertEqual(m.p1.storage_offset(), 0, "R12-1：迁移后应为零偏移")
+        self.assertEqual(m.p2.storage_offset(), 0, "R12-1：切片同样零偏移")
         self.assertEqual(len(share_calls), 2, "不同 offset 的视图应各自迁移（2 次 share），不得合并成 1 次")
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "广播次数 = 签名轮 + 2（不同 offset 视图）")
         # R3-4 的关键：迁移后的权重内容必须与各自的源一致（不同视图不得互相覆盖 / 错配）
@@ -1319,7 +1321,8 @@ class TestTiedStorageDedup(unittest.TestCase):
         share_memory(m, device="npu:0")
         payload = mgr.broadcast_handle.call_args.args[0]
         self.assertIsInstance(payload, tuple)
-        self.assertEqual(payload[1], "a", "广播负载应携带参数名用于从端同构校验")
+        # R12-2：携带的是**参数名摘要**（定长），不是全名（长名字会撑爆 1 MiB 帧上限）
+        self.assertEqual(payload[1], msm._name_digest("a"), "广播负载应携带参数名摘要（R12-2）")
         # 清理遍历对象（同 pytest 模块级 torch.npu 桩已由 setUp 安装）
         del self
 
@@ -1360,7 +1363,9 @@ class TestTiedStorageDedup(unittest.TestCase):
         reps = _storage_rep_names(module)
         seq = [("__sig__", sig, None)]
         for i, rep in enumerate(reps):
-            seq.append(handle_factory(i, rep))
+            # R12-2：广播里用的是**名字摘要**（不是全名）—— 桩必须喂同样的形态，
+            # 否则从端比对必然失败（got_name != _name_digest(param_name)）
+            seq.append(handle_factory(i, msm._name_digest(rep)))
         mgr.broadcast_handle.side_effect = list(seq)
         mgr.broadcast_sequence = list(seq)  # R7-4：留一份原始序列供断言读取
         msm.manager = mgr
@@ -1471,10 +1476,13 @@ class TestTiedStorageDedup(unittest.TestCase):
         for h in handles:
             if len(h) == 2 and isinstance(h[0], tuple):
                 by_rep[h[1]] = h[0]
-        self.assertIn("p1", by_rep, "p1 应拿到自己的句柄")
-        self.assertIn("p3", by_rep, "p3 应拿到自己的句柄")
-        self.assertEqual(m.p1.data_ptr(), by_handle[by_rep["p1"][0]].data_ptr(), "p1 应映射到其句柄对应的存储（R7-4）")
-        self.assertEqual(m.p3.data_ptr(), by_handle[by_rep["p3"][0]].data_ptr(), "p3 应映射到其句柄对应的存储（R7-4）")
+        # R12-2：广播里的"名字"是**摘要**（_name_digest），断言用摘要做 key
+        d_p1 = msm._name_digest("p1")
+        d_p3 = msm._name_digest("p3")
+        self.assertIn(d_p1, by_rep, "p1 应拿到自己的句柄")
+        self.assertIn(d_p3, by_rep, "p3 应拿到自己的句柄")
+        self.assertEqual(m.p1.data_ptr(), by_handle[by_rep[d_p1][0]].data_ptr(), "p1 应映射到其句柄对应的存储（R7-4）")
+        self.assertEqual(m.p3.data_ptr(), by_handle[by_rep[d_p3][0]].data_ptr(), "p3 应映射到其句柄对应的存储（R7-4）")
         self.assertNotEqual(m.p1.data_ptr(), m.p3.data_ptr(), "两个参数不应共用一个存储")
 
         bound_ptrs = {st.data_ptr() for st in storages}
@@ -1488,6 +1496,27 @@ class TestTiedStorageDedup(unittest.TestCase):
 
         # 3 次广播（签名轮 + 2 个唯一 storage）
         self.assertEqual(mgr.broadcast_handle.call_count, 3, "slave 收签名轮 + 唯一 storage 数(2)")
+
+    def test_master_slice_shared_as_zero_offset(self):
+        """R12-1 护栏：切片参数（storage_offset != 0）共享前必须克隆成零偏移独立存储——
+        否则从端按整块 storage 重建会形状不符。
+        """
+        share_calls = []
+        torch.UntypedStorage._share_npu_ = lambda self, *a, **k: share_calls.append(1) or ("h",)
+        mgr = MagicMock()
+        mgr.instance_id = 0
+        mgr.instance_world_size = 2
+        msm.manager = mgr
+
+        m = nn.Module()
+        base = torch.randn(4, 4)
+        m.w = nn.Parameter(base[1])  # 切片：storage_offset = 4
+        self.assertNotEqual(m.w.storage_offset(), 0, "构造后应带非零偏移（前件）")
+
+        share_memory(m, device="npu:0")
+
+        self.assertEqual(m.w.storage_offset(), 0, "共享前应克隆成零偏移（R12-1）")
+        self.assertEqual(len(share_calls), 1)
 
     def test_master_to_called_with_contiguous_memory_format(self):
         """R11-3 护栏：主端必须**在 to() 里**就指定 contiguous_format（避免两份张量）。"""

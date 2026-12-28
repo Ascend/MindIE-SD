@@ -100,11 +100,12 @@ The primary instance broadcasts the NPU physical address of weights to secondary
 malicious process within the same scheduling domain — isolate the link layer
 otherwise (ports are predictable: `base_port + device_id + 100/101`).
 
-**Synchronisation cost**: each unique storage costs a few REQ/REP round trips
-(handshake + confirmation) that grow linearly with `instance_world_size`
-(~5 messages/storage at ws=2, ~29 at ws=8). Large models (thousands of storages)
-therefore see measurable extra load time; a batched protocol would be needed for
-extreme cases (this implementation prefers determinism).
+**Synchronisation cost**: each **unique source view** (not "unique storage") costs a few
+REQ/REP round trips (handshake + confirmation) that grow linearly with `instance_world_size`
+(~5 messages/view at ws=2, ~29 at ws=8). Note: views of one storage with different
+offsets/strides are broadcast **separately**, so counting by "unique storage" **underestimates**
+the traffic. Large models (thousands of views) therefore see measurable extra load time;
+a batched protocol would be needed for extreme cases (this implementation prefers determinism).
 
 **Failure semantics**: migration proceeds storage by storage. If a `TimeoutError`
 is raised midway, earlier storages are already migrated and the module is left in

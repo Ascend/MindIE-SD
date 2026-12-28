@@ -540,6 +540,16 @@ def _safe_tuple(value):
         return ()
 
 
+def _name_digest(name: str) -> str:
+    """参数名的定长摘要（R12-2）。
+
+    广播负载含参数名用于两端同构校验；但**长名字会让句柄帧超过 1 MiB 上限**
+    （从端拒收 → 主端一直重发到超时）。改为定长摘要：两端用同样算法，
+    不等价时仍能发现"两端参数名对不上"。
+    """
+    return "n" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+
+
 def _effective_dtype(src_dtype: torch.dtype, target_dtype: Optional[torch.dtype]) -> torch.dtype:
     """该张量迁移后**实际生效**的 dtype（与迁移循环里的 cast_dtype 规则一致）。
 
@@ -665,10 +675,16 @@ def share_memory(
             )
             if not migrated.is_contiguous():  # 兜底：极端实现可能忽略 memory_format
                 migrated = migrated.contiguous()
+            # R12-1：**切片**（storage_offset != 0）即使连续，也仍指向原整块 storage —
+            # `_share_npu_()` 共享的是整块，从端按整块重建 → 形状/offset 对不上。
+            # 共享前克隆一份**零偏移、仅本张量大小**的独立存储。
+            if migrated.storage_offset() != 0:
+                migrated = migrated.clone()
             param.data = migrated
             local_storage = param.untyped_storage()._share_npu_()
-            # R1-1：广播 (handle, param_name)，让从端校验两端 tie 分组同构
-            sm_manager.broadcast_handle((local_storage, param_name))
+            # R1-1：广播 (handle, 参数名摘要) —— 让从端校验两端同构；
+            # R12-2：用**定长摘要**而非全名，避免长名字撑爆 1 MiB 帧上限
+            sm_manager.broadcast_handle((local_storage, _name_digest(param_name)))
         else:
             # slave 侧显式使用 cast_dtype，与 master 写入共享 storage 的实际 dtype 一致
             # R9-1/R9-2 对称性：主端已把非连续视图连续化，从端也必须用**连续**布局重建
@@ -680,11 +696,12 @@ def share_memory(
                 memory_format=torch.contiguous_format,  # R10-2：一次就分配连续布局（不再二次分配）
             )
             recv_storage, got_name = _split_handle(sm_manager.broadcast_handle(None))
-            if got_name is not None and got_name != param_name:
+            if got_name is not None and got_name != _name_digest(param_name):
                 raise ParametersInvalid(
-                    f"share_memory: instance {sm_manager.instance_id} expects parameter '{param_name}' "
-                    f"but master broadcast '{got_name}' — the two processes must build the module "
-                    "identically (same parameter names and same tied weights)"
+                    f"share_memory: instance {sm_manager.instance_id} expects a parameter whose name "
+                    f"digest is '{_name_digest(param_name)}' but master broadcast '{got_name}' — "
+                    "the two processes must build the module identically "
+                    "(same parameter names and same tied weights)"
                 )
             rebuild_storage = torch.UntypedStorage._new_shared_npu(*recv_storage)  # pylint: disable=no-member
             new_tensor.set_(rebuild_storage)
