@@ -64,6 +64,18 @@ def test_internal_only_and_minimal_exports():
         "local_moe_ffn_w4a4",
         "local_moe_ffn_w8a8",
         "moe_gating_top_k",
+        "MHMoEConfig",
+        "MHMoEParallelConfig",
+        "MHMoEWeight",
+        "MHMoEWeights",
+        "SharedExpertWeights",
+        "MHMoEQuantWeight",
+        "HeadParallelTopology",
+        "full_forward",
+        "exchange_forward",
+        "local_mh_config",
+        "resolve_topology",
+        "reverse_exchange",
     ]
 
 
@@ -292,7 +304,7 @@ def test_moe_gating_top_k_fake_tensor_and_custom_ops(monkeypatch):
 
     # Direct forwarding of mindiesd.layers._custom_ops.moe_gating_top_k preserves argument identity and order
     seen: list[tuple] = []
-    fake_ns = SimpleNamespace(moe_gating_top_k=lambda *a: (seen.append(a) or ("p", "i")))
+    fake_ns = SimpleNamespace(moe_gating_top_k=lambda *a: seen.append(a) or ("p", "i"))
     monkeypatch.setattr(torch.ops, "mindiesd", fake_ns, raising=False)
     fwd_x = torch.empty((2, 1, 16), dtype=torch.bfloat16)
     fwd_ghi = torch.empty((4, 16), dtype=torch.bfloat16)

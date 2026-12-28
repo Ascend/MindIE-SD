@@ -116,6 +116,18 @@ def test_internal_only_and_minimal_exports():
         "local_moe_ffn_w4a4",
         "local_moe_ffn_w8a8",
         "moe_gating_top_k",
+        "MHMoEConfig",
+        "MHMoEParallelConfig",
+        "MHMoEWeight",
+        "MHMoEWeights",
+        "SharedExpertWeights",
+        "MHMoEQuantWeight",
+        "HeadParallelTopology",
+        "full_forward",
+        "exchange_forward",
+        "local_mh_config",
+        "resolve_topology",
+        "reverse_exchange",
     ]
 
 

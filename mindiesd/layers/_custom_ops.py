@@ -2370,11 +2370,20 @@ def local_moe_ffn_mixed_w4a4_w8a8(
     )
 
 
-_MIXED_MOE_SPECS: dict[int, tuple[int, int, int, int, int, bool]] = {
-    # d_head: (d_expert, top_k, d_hidden_sh, d_inter_sh, sh_max_tiles, sorted_output_int64)
-    256: (1280, 6, 3072, 1280, 20, False),
-    512: (2048, 8, 6144, 2048, 96, True),
-}
+def _mixed_moe_specs() -> dict[int, tuple[int, int, int, int, int, bool]]:
+    """Return the mixed-kernel profile table derived from the shared config.
+
+    Imported lazily because ``mindiesd.layers.mhmoe.__init__`` imports
+    ``local_moe_ffn``, which imports this module, so a module-level import of
+    the ``mhmoe`` package here would be circular.
+    """
+    from .mhmoe.config import MIXED_W4A4_W8A8_PROFILES
+
+    return {
+        # d_head: (d_expert, top_k, d_hidden_sh, d_inter_sh, sh_max_tiles, sorted_output_int64)
+        256: (*MIXED_W4A4_W8A8_PROFILES[256], 20, False),
+        512: (*MIXED_W4A4_W8A8_PROFILES[512], 96, True),
+    }
 
 
 def validate_local_moe_ffn_mixed_w4a4_w8a8_meta(
@@ -2421,7 +2430,7 @@ def validate_local_moe_ffn_mixed_w4a4_w8a8_meta(
     )
     torch._check(x.dtype == torch.bfloat16, lambda: "local_moe_ffn_mixed_w4a4_w8a8 requires BF16 x")
     d_head = 512 if is_d512 else 256
-    d_expert, top_k, d_hidden_sh, d_inter_sh, sh_max_tiles, sorted_output_i64 = _MIXED_MOE_SPECS[d_head]
+    d_expert, top_k, d_hidden_sh, d_inter_sh, sh_max_tiles, sorted_output_i64 = _mixed_moe_specs()[d_head]
 
     squeeze_output = x.dim() == 2
     s_len = x.size(0)

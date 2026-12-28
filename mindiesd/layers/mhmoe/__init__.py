@@ -10,8 +10,10 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Internal Ascend 950 multi-head MoE (MH-MoE) operators."""
+"""Internal Ascend 950 multi-head MoE (MH-MoE) operators and fused MHMoE layer."""
 
+from .config import MHMoEConfig, MHMoEParallelConfig
+from .layer import full_forward
 from .local_moe_ffn import (
     is_local_moe_ffn_bf16_supported,
     is_local_moe_ffn_mixed_w4a4_w8a8_supported,
@@ -23,6 +25,14 @@ from .local_moe_ffn import (
     local_moe_ffn_w8a8,
 )
 from .moe_gating_top_k import is_moe_gating_top_k_supported, moe_gating_top_k
+from .parallel import (
+    HeadParallelTopology,
+    exchange_forward,
+    local_mh_config,
+    resolve_topology,
+    reverse_exchange,
+)
+from .weights import MHMoEQuantWeight, MHMoEWeight, MHMoEWeights, SharedExpertWeights
 
 __all__ = [
     "is_local_moe_ffn_bf16_supported",
@@ -35,4 +45,16 @@ __all__ = [
     "local_moe_ffn_w4a4",
     "local_moe_ffn_w8a8",
     "moe_gating_top_k",
+    "MHMoEConfig",
+    "MHMoEParallelConfig",
+    "MHMoEWeight",
+    "MHMoEWeights",
+    "SharedExpertWeights",
+    "MHMoEQuantWeight",
+    "HeadParallelTopology",
+    "full_forward",
+    "exchange_forward",
+    "local_mh_config",
+    "resolve_topology",
+    "reverse_exchange",
 ]

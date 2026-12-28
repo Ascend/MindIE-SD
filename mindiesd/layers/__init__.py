@@ -39,6 +39,8 @@ from .split_qkv_norm_rope_concat import (
     validate_split_qkv_norm_rope_concat_inputs,
 )
 from .fused_moe import fused_moe
+from .fused_mhmoe import fused_mhmoe, prepare_mhmoe_weights
+from .mhmoe import MHMoEWeights
 from .eagle_ffn_linear import eagle_ffn_linear
 from .quant.transpose_dynamic_quant import transpose_dynamic_quant
 from .flash_attn import SparseLinearAttention
@@ -63,6 +65,9 @@ __all__ = [
     "frequency_regulator",
     "fir_resample1d",
     "fused_moe",
+    "fused_mhmoe",
+    "prepare_mhmoe_weights",
+    "MHMoEWeights",
     "get_activation_layer",
     "glm_ar_decode",
     "group_norm_silu",
