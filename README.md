@@ -37,6 +37,7 @@
 
 ## 📢 Latest News
 
+- 12/29/2026: MindIE SD 已协同 vLLM-Omni、SGLang、LightX2V 三大推理框架 [0Day 适配 MAGI-2](examples/magi-2/infer.md) 🚀
 - 12/16/2026: MindIE SD [Laser Attention](https://github.com/xLLM-AI/xllm/pull/3007) 和 [RainFusion 稀疏注意力](https://github.com/xLLM-AI/xllm/pull/3146) 正式接入 xLLM 主仓 🤝
 - 11/18/2026: [MindIE SD 量化注意力正式接入 SGLang 主仓](https://github.com/sgl-project/sglang/pull/46029) 🤝
 - 11/11/2026: 完成 [MiniMax-H3-Image 昇腾 Day0 推理适配](examples/minimax-h3-image/infer.md) 🚀

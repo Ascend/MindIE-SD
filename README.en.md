@@ -37,6 +37,7 @@ For supported models and feature stacking, see [Model/Framework Support](docs/en
 
 ## 📢 Latest News
 
+- 12/29/2026: MindIE SD partnered with vLLM-Omni, SGLang, and LightX2V to deliver [day-zero support for MAGI-2](examples/magi-2/infer.md) 🚀
 - 12/16/2026: MindIE SD [Laser Attention](https://github.com/xLLM-AI/xllm/pull/3007) and [RainFusion Sparse Attention](https://github.com/xLLM-AI/xllm/pull/3146) are now integrated into xLLM main 🤝
 - 11/18/2026: [MindIE SD quantized attention is now integrated into SGLang main](https://github.com/sgl-project/sglang/pull/46029) 🤝
 - 11/11/2026: Completed [MiniMax-H3-Image Day0 inference adaptation on Ascend](examples/minimax-h3-image/infer.md) 🚀
