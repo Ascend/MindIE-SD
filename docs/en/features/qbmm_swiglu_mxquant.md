@@ -73,9 +73,9 @@ fused/official semantics; `matmul_bf16=True` is the small-op stitching semantics
 | 200-case generalization sweep | 200/200, min y match ratio 0.999783, min scale match ratio 1.0 |
 | ATK 4 cases | 4/4, 100%, Pass |
 | ATK 500-case generalization | 500/500, Pass |
-| 60-case mxFP8 comparison with official `quant_matmul_activation_quant` | 60/60, cross y/scale match ratio 1.0 |
+| 60-case MXFP8 comparison with official `quant_matmul_activation_quant` | 60/60, cross y/scale match ratio 1.0 |
 
-Performance (Ascend 950DT, msprof kernel):
+Performance (Ascend 950DT, msProf kernel):
 
 | Case | Kernel | vs. small-op stitching baseline |
 | --- | ---: | ---: |

@@ -71,7 +71,7 @@ Tool algorithm names are not `QuantAlgorithm` values. For example, `ceil_x` and 
 
 The weight-only entry currently replaces only `W8A16` / `W4A16`; AWQ/GPTQ enums have no replacement branch, and `W4A4_MXFP4_SVD` raises an unsupported-algorithm error. Tool-side AWQ, GPTQ and SVDQuant are therefore not recommended as executable paths in this repository.
 
-Compare the same model, inputs, seed and sampling steps. Check layer errors and generation quality before measuring end-to-end latency and peak memory. Prefer sensitive-layer or timestep fallback when accuracy is insufficient; fewer bits do not guarantee lower latency.
+In addition, when evaluating a quantization recipe, compare the same model, inputs, seed and sampling steps. Check layer errors and generation quality before measuring end-to-end latency and peak memory. Prefer sensitive-layer or timestep fallback when accuracy is insufficient; fewer bits do not guarantee lower latency.
 
 ### API and Usage
 
@@ -184,7 +184,7 @@ For single-card quantization, `rank` is 0. For multi-card parallelism, each rank
 - `model_quant_type` is required. Its value must be a string that exactly matches a `QuantAlgorithm` enum value, such as `W8A8` or `W4A4_MXFP4`. It is file-level metadata, not a layer config.
 - Known AscendV1 exporter metadata is optional: `version`, `kv_cache_type`, `kv_quant_type`, `fa_quant_type`, and `reduce_quant_type` must be strings; `group_size` must be a non-negative integer, excluding booleans; `metadata` and `optional` must be JSON objects. The string values of fields that MindIE SD does not consume are intentionally not restricted to today's exporter enum values, so newer exporters remain forward compatible. These fields are validated and excluded from layer configs; they do not enable grouped, KV-cache, communication, or rotation features. Objects inside `metadata` and `optional` are exporter extensions and are not interpreted or used to open additional files.
 - All remaining fields are dynamic layer or tensor names. Names must not be entirely whitespace or contain ASCII control characters. Values must be strings containing a `QuantAlgorithm` enum value (case-insensitive) or exactly `FLOAT`.
-- Fields that violate this format are rejected instead of silently ignored. Dynamic names are not a fixed whitelist: an unfamiliar name with a valid algorithm value is a layer entry. All JSON numbers, including those in metadata objects, must be finite.
+- Fields that violate this format are rejected instead of silently ignored. Dynamic names are not a fixed allowlist: an unfamiliar name with a valid algorithm value is a layer entry. All JSON numbers, including those in metadata objects, must be finite.
 - Validation failures raise `ParametersInvalid` with the field name or JSON line and column. The weight file is not opened after a validation failure.
 
 This checks the descriptor structure, types, and values. It does not verify that dynamic names correspond to actual model layers, or validate weight tensor shapes, values, or quantization accuracy. Existing path, symbolic link, file size, and permission checks still apply.

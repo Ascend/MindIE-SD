@@ -22,7 +22,7 @@ Local preview method:
 python -m http.server 8080 --directory docs/_build
 ```
 
-<http://localhost:8080> → auto-redirects to the Chinese version
+<http://localhost:8080> → auto-redirects to the Chinese version.
 
 ## Development Image Build
 

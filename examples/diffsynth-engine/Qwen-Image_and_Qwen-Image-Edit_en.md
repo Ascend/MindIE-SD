@@ -23,7 +23,7 @@ This example has been verified in the following environment:
 | transformers | 4.57.6 |
 | DiffSynth-Engine | PR 272, commit `a837164ab4546ff6134790cd2e6137a0479e9897` |
 
-The versions in the table describe the verified environment of this example and do not change the official dependency floor of DiffSynth-Engine. If you use other versions, make sure that torch, torch_npu, CANN, and MindIE SD match each other.
+The versions in the table describe the verified environment of this example and do not change the official dependency floor of DiffSynth-Engine. If you use other versions, make sure that torch, TorchNPU, CANN, and MindIE SD match each other.
 
 ---
 
@@ -47,9 +47,9 @@ mkdir -p "${MODEL_PATH}"
 
 Complete the basic environment setup as described in the [MindIE SD Installation Guide](../../docs/en/installation.md), including:
 
-- Ascend driver and firmware;
-- CANN Toolkit and operator packages;
-- PyTorch and torch_npu;
+- Ascend driver and firmware.
+- CANN Toolkit and operator packages.
+- PyTorch and torch_npu.
 - MindIE SD.
 
 After entering the inference environment, load the CANN environment variables:
@@ -416,8 +416,8 @@ python qwen_image_mindiesd.py \
 
 The Qwen-Image path includes the following optimizations:
 
-- MindIE SD RoPE fused operator;
-- MindIE SD LayerNorm + Scale + Shift fused operator;
+- MindIE SD RoPE fused operator.
+- MindIE SD LayerNorm + Scale + Shift fused operator.
 - torch_npu RMSNorm fused operator.
 
 `USE_MINDIESD_FUSE` is read by the DiffSynth-Engine NPU adaptation layer and must be set before DiffSynth-Engine is imported.

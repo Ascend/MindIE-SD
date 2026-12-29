@@ -419,7 +419,7 @@ BF16 前缀保护要求 Ascend A5，head dimension 为 64 或 128；FP8 要求 h
 
 启用后首次命中保护选块时会记录类似日志，具体数字随输入变化：
 
-```text
+```output
 SLA prefix KV protected: kv_blocks=100 protected_blocks=2 video_kept=4 kept_blocks=6
 ```
 

@@ -109,8 +109,8 @@ Start the Ref2VA service:
 ### 3.1 950PR&950DT products
 
 Below are the 8-card launch commands adapted for 950PR&950DT products, using 8-card USP, VAE `tile` parallelism, and layerwise offloading for `text_encoder` only via `--diffusion-offload-config` (without DLO).
-The recommended lossless optimization section enables only lossless optimizations (fused operators and a high-performance FlashAttention backend).
-The recommended lossy optimization section builds on the lossless configuration by adding DiT sparse FlashAttention and online MXFP8 quantization. Additional optional lossy optimizations are also provided below.
+The recommended lossless optimization section enables only lossless optimizations (fused operators and a high-performance Flash Attention backend).
+The recommended lossy optimization section builds on the lossless configuration by adding DiT sparse Flash Attention and online MXFP8 quantization. Additional optional lossy optimizations are also provided below.
 
 #### 3.1.1 Recommended Lossless (BF16) Configuration
 
@@ -177,7 +177,7 @@ vllm serve "${MODEL}" \
 ### 3.2 Atlas 800I A2 Inference Server / Atlas 800I A3 Supernode Server
 
 Below are the 8-card launch commands adapted for Atlas 800I A2 / Atlas 800I A3 servers, using 8-card USP, 8-card text encoder TP, distributed layerwise offloading (DLO), and VAE `tile` parallelism.
-The recommended lossless optimization section enables only lossless optimizations (fused operators and a high-performance FlashAttention backend). The recommended lossy optimization section builds on the lossless configuration by adding DiT sparse FlashAttention and online INT8 quantization. Additional optional lossy optimizations are also provided below.
+The recommended lossless optimization section enables only lossless optimizations (fused operators and a high-performance Flash Attention backend). The recommended lossy optimization section builds on the lossless configuration by adding DiT sparse Flash Attention and online INT8 quantization. Additional optional lossy optimizations are also provided below.
 
 #### 3.2.1 Recommended Lossless (BF16) Configuration
 
@@ -404,7 +404,7 @@ SLA does not require four-step inference; denoising steps and the sampling sched
 
 Test environment image: `quay.io/ascend/vllm-omni:nightly-20261122-df1bd5c-a5` (MindIE SD 3.2.0, driver version `25.6.rc3.1`).
 
-Deployment uses single-node 8-card parallelism (USP8, Ring1, VAE `tile` parallel size 8) with Cache-DiT disabled and no LoRA. Test requests use 24 FPS and 50 denoising steps across T2VA, FL2VA, and Ref2VA for 5s, 10s, and 15s durations. Formal measurements are recorded after warmup for each configuration:
+Deployment uses single-node 8-card parallelism (USP8, Ring1, VAE `tile` parallel size 8) with Cache-DiT disabled and no LoRA. Test requests use 24 fps and 50 denoising steps across T2VA, FL2VA, and Ref2VA for 5s, 10s, and 15s durations. Formal measurements are recorded after warmup for each configuration:
 
 - Lossless (BF16): `FLASH_ATTN`.
 - Lossy (W8A8F8+80% Sparse): MXFP8 online weight quantization and `RAINFUSION_ATTN` mixed-precision sparse attention (`precision=mix`, `sparsity=0.8`, `start_step=8`, `end_step=12`).

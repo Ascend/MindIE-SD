@@ -93,7 +93,7 @@ apply(function: callable, *args, **kwargs) -> Any
 
   During inference, the DiT model iterates over T steps. Each step t fully computes all blocks, and each block contains numerous computation operations (as shown in the figure below). However, the latents between adjacent steps are very similar, causing nearly identical intermediate results to be computed repeatedly during inference, resulting in computational redundancy and slow inference speed.
 
-  ![Diagram of redundant full-block computation across DiT inference timesteps, where latent similarity between adjacent steps causes redundancy](../../figures/dit_cache_image_1.png)
+  ![Diagram: adjacent DiT timesteps recompute identical blocks](../../figures/dit_cache_image_1.png)
 
 <br>
 
@@ -107,7 +107,7 @@ apply(function: callable, *args, **kwargs) -> Any
 
   Using a search script, the minimum number of blocks to skip is calculated based on the speedup ratio. Then, starting from the start/end blocks, all possible combinations are traversed to find the configuration with the minimum MSE loss as the optimal solution. The core optimization is: when a cache hit occurs, the computation results of a specific block range in stepN are directly reused in stepM, turning the entire forward propagation computation of the DiTBlock sequence into a simple tensor read operation.
 
-    ![Diagram of DiTCache skipping computation within the block_start to block_end range, reusing stepN range results on a cache hit](../../figures/dit_cache_image_2.png)
+    ![Diagram: DiTCache reuses stepN results for the cached block range](../../figures/dit_cache_image_2.png)
   1. Calculate the minimum number of blocks to cache based on the speedup ratio.
   2. In each step, since block0 needs to be computed, traversal starts from block1, and the three smallest groups of block start and block end are found through calculation.
   3. Traverse all possible combinations obtained in the previous step, calculate the MSE before and after caching, and find the configuration with the minimum MSE loss as the optimal solution.

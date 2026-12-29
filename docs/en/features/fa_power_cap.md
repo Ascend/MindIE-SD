@@ -10,9 +10,9 @@ This guide uses Wan2.2 as an example to explain how to enable `FA_Power_Cap`.
 
 This guide is intended for users who can already run a Wan2.2 model repository. It explains how to manually add the `FA_Power_Cap` `insertcomm` and `blockattn` single-case optimizations to a Wan model repository that has not integrated this feature yet. The only public switch introduced in this flow is one `--comm_type` argument.
 
-`FA_Power_Cap` targets Wan Ulysses sequence parallelism. Within each card, it further splits attention and optimizes the execution order of FA and communication. It keeps `attention_forward` as the FA compute entry point and does not change the output projection path or the overall attention semantics. The optimization only changes where `A2A` communication, RoPE/rotation, quantization, and FA computation are placed in the head-chunk or Q-block loops.
+`FA_Power_Cap` targets Wan Ulysses sequence parallelism. Within each card, it further splits attention and optimizes the execution order of FA and communication. It keeps `attention_forward` as the FA compute entry point and does not change the output projection path or the overall attention semantics. The optimization only changes where `AlltoAll` communication, RoPE/rotation, quantization, and FA computation are placed in the head-chunk or Q-block loops.
 
-As shown in the diagram below, baseline keeps the original QKV projection, RoPE, `A2A QKV`, rotation/quantization, and FA path; `insertcomm` moves `A2A -> rotation/quantization -> FA -> A2A` into a per-attention-head-chunk loop; `blockattn` further splits Q into blocks, repeats rotation, quantization, and FA for each Q block, then concatenates the Q-block and head results. During integration, `attnlayer.py` only needs to dispatch by `comm_type` among baseline, `_run_insertcomm`, and `_run_blockattn`.
+As shown in the diagram below, baseline keeps the original QKV projection, RoPE, `AlltoAll QKV`, rotation/quantization, and FA path; `insertcomm` moves `AlltoAll -> rotation/quantization -> FA -> AlltoAll` into a per-attention-head-chunk loop; `blockattn` further splits Q into blocks, repeats rotation, quantization, and FA for each Q-block, then concatenates the Q-block and head results. During integration, `attnlayer.py` only needs to dispatch by `comm_type` among baseline, `_run_insertcomm`, and `_run_blockattn`.
 
 ## Application Scenario
 
@@ -100,7 +100,7 @@ else:
     ...
 ```
 
-## Step 4: Implement comm_type=1 insertcomm
+## Step 4: Implement comm_type=1 InsertComm
 
 `insertcomm` splits `Q`/`K`/`V` by attention heads before Ulysses `AlltoAll`, so each chunk can enter FA earlier and each collective call is smaller.
 
@@ -133,7 +133,7 @@ output = torch.cat(output_chunks, dim=2)
 
 When integrating this into real Wan code, keep the original ring, padding, RainFusion, FA backend selection, and quantization branches. Do not replace the complete attention implementation with this simplified snippet.
 
-## Step 5: Implement comm_type=2 blockattn
+## Step 5: Implement comm_type=2 BlockAttn
 
 `blockattn` first splits by attention heads, then splits the local query sequence into 2 blocks. `K` and `V` are not split by sequence; each query block attends to the full local `K/V`.
 

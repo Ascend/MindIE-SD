@@ -56,7 +56,7 @@ In the launch commands below, set `MODEL_ROOT` to the MiniMax-H3 root directory 
 
 ### Launch the T2VA service
 
-Compared with the [Recommended lossy (INT8 + 80% sparsity) optimized configuration (Atlas 800I A2 / Atlas 800I A3)](infer_en.md#322-recommended-lossy-int880-sparse-configuration), append the LoRA parameters after `--trust-remote-code`, and replace the following in that configuration
+Compared with the [Recommended lossy (INT8 + 80% sparsity) optimized configuration (Atlas 800I A2 / Atlas 800I A3)](infer_en.md#322-recommended-lossy-int880-sparse-configuration), append the LoRA parameters after `--trust-remote-code`, and replace the following in that configuration.
 
 ```bash
   --diffusion-attention-config '{"default": {"backend": "RAINFUSION_ATTN",
@@ -419,7 +419,7 @@ BF16 prefix protection requires Ascend A5 with a head dimension of 64 or 128; FP
 
 After it is enabled, the first hit of protected block selection logs a line like the following; the exact numbers vary with the input:
 
-```text
+```output
 SLA prefix KV protected: kv_blocks=100 protected_blocks=2 video_kept=4 kept_blocks=6
 ```
 

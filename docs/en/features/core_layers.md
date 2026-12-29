@@ -452,8 +452,8 @@ Q/K/V are 4D tensors with matching B/N/D and matching K/V sequence lengths; D mu
 `encoder_query/key/value` are optional; encoder K/V must appear together.
 Use `norm_query/key_weight/bias` for the main branch and `norm_added_query/key_weight/bias` for the encoder,
 all shaped `[D]`. Affine modes require weights; affine LayerNorm also requires biases.
-`rope_sin/cos` must appear together and are required when RoPE is enabled. Their shape is `[S_rope,D]`;
-only the first S_rope positions of the concatenated sequence are rotated.
+`rope_sin/cos` must appear together and are required when RoPE is enabled. Their shape is `[S_rope,D]`.
+Only the first S_rope positions of the concatenated sequence are rotated.
 
 ```python
 import torch
@@ -472,8 +472,8 @@ query_out, key_out, value_out = outputs[:3]
 The 11 outputs are Q/K/V followed by mean/rstd pairs for main Q, main K, encoder Q and encoder K.
 BSND outputs are views of BNSD storage and may be noncontiguous. The eight statistics retain their original
 layouts and are only valid for the corresponding training/norm modes. Inputs are normalized to contiguous
-BSND inside the API without changing the kernel layout contract. Invalid parameters raise `ParametersInvalid`;
-operator execution errors propagate unchanged.
+BSND inside the API without changing the kernel layout contract. Invalid parameters raise `ParametersInvalid`.
+Operator execution errors propagate unchanged.
 
 For legacy BSND-input/BNSD-output calls, explicitly pass `output_layout="BNSD"`.
 Omitting both layout arguments selects BSND input and output.
@@ -920,7 +920,7 @@ y, mxscale = indexed_gate_rms_norm_scale_shift_dynamic_mx_quant(
 - All inputs must live on the same device.
 - `dst_type` must be one of the values above; MXFP4 output requires an even `hidden` size.
 - Requires an Ascend NPU environment where Triton is available.
-- The operator picks, per input shape, either the single-kernel fused implementation or the Triton modulation kernel followed by `npu_dynamic_mx_quant`; both are byte-exact. Once Triton supports the AscendC quantization instructions, all shapes use the fused implementation.
+- The operator picks, per input shape, either the single-kernel fused implementation or the Triton modulation kernel followed by `npu_dynamic_mx_quant`; both are byte-exact. Once Triton supports the Ascend C quantization instructions, all shapes use the fused implementation.
 
 ### get_activation_layer
 

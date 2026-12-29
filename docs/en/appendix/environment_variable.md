@@ -1,6 +1,6 @@
 # Environment Variables
 
-This document describes the environment variables related to MindIE SD, including log level, log output to stdout or file, log path, log rotation, verbose logging, and the operator and PyTorch plugin cache reuse switch for CI builds. It applies to users who need to configure MindIE SD logging behavior.
+This document describes the environment variables related to MindIE SD, including log level, log output to stdout or file, log path, log rotation, verbose logging, and the operator and PyTorch plugin cache reuse switch for CI builds. This document applies to users who need to configure MindIE SD logging behavior.
 
 **Table 1** Environment variables
 

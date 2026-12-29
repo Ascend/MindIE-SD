@@ -56,7 +56,7 @@ Additional MiniMax-H3 parameters (see the [MiniMax-H3](#minimax-h3) section): `-
 
 ## Configuration Cache
 
-Configuration files (JSON and tokenizer, at the KB level) are downloaded automatically to the HuggingFace Hub cache on the first run, and later runs do not require network access.
+Configuration files (JSON and tokenizer, at the KB level) are downloaded automatically to the Hugging Face Hub cache on the first run, and later runs do not require network access.
 Use `--config_cache /path/to/config` to specify an offline cache directory.
 
 When `huggingface.co` cannot be reached directly (typically a 504 response or a connection timeout during the configuration download), set
@@ -275,10 +275,10 @@ Shared cross-model capabilities are grouped by responsibility, and each `*_infer
 - **950PR&950DT products → MXFP8**.
 <!-- end id1 -->
 <!-- npu="910b" id2 -->
-- **Atlas 800I A2 (910B) → INT8**;
+- **Atlas 800I A2 (910B) → INT8**.
 <!-- end id2 -->
 <!-- npu="A3" id3 -->
-- **Atlas 800I A3 (910C) → INT8**;
+- **Atlas 800I A3 (910C) → INT8**.
 <!-- end id3 -->
 
 Only Matmul (`nn.Linear`) is quantized; other vector operations stay in bf16 and FA is not quantized (verified with the kernel: the graph contains no fp32 compute nodes).

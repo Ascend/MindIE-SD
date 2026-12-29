@@ -1,15 +1,15 @@
 # DiTCache Acceleration Feature
 
-Taking the `Qwen-Image-Edit-2509` model as an example, this section describes how to use the `DiTCache` acceleration feature to optimize the model.
+Taking the `Qwen-Image-Edit-2509` model as an example, this document describes how to download the model weights, install the required dependencies, and enable DiTCache to accelerate inference, so that you can compare the average inference time with and without the cache.
 
 ## Prerequisites
 
 1. Download the weights
 
    - The original weights are available from [HuggingFace](https://huggingface.co/Qwen/Qwen-Image-Edit-2509).
-   - For users in China, the weights are available [here](https://www.modelscope.cn/models/Qwen/Qwen-Image-Edit-2509).
+   - For users in China, the weights are available [ModelScope](https://www.modelscope.cn/models/Qwen/Qwen-Image-Edit-2509).
 
-2. Run the following commands in any directory (for example, /home/{user name}/example/) to download the model code and install the required dependencies
+2. Run the following commands in any directory (for example, /home/{user name}/example/) to download the model code and install the required dependencies.
 
     ```shell
     git clone https://modelers.cn/MindIE/Qwen-Image-Edit-2509.git && cd Qwen-Image-Edit-2509

@@ -6,17 +6,17 @@ This document describes CPU offload for DiT model inference, which temporarily m
 
 In DiT model inference, all block weights must reside in NPU memory. When the model size exceeds a single card's memory capacity, some block weights need to be temporarily offloaded to CPU memory and transferred back to NPU when computing those blocks. This technique is called offloading.
 
-In synchronous offload mode, the GPU stops after computing one layer and waits for the next layer's weights to be transferred from CPU to NPU before continuing. This causes the GPU to be idle most of the time, reducing utilization.
+In synchronous offload mode, the NPU stops after computing one layer and waits for the next layer's weights to be transferred from CPU to NPU before continuing. This causes the NPU to be idle most of the time, reducing utilization.
 
 ## Technical Features
 
 This repository adopts an **Asynchronous Offload** approach to address the efficiency problem of synchronous mode.
 
-The core principle is: through an asynchronous pipeline design, computation and weight loading are parallelized. While the GPU computes layer N, layer N+1 weights are already being transferred in the background. When layer N computation completes, layer N+1 weights are already loaded and ready, with computation time masking transfer time, significantly reducing GPU idle time.
+The core principle is: through an asynchronous pipeline design, computation and weight loading are parallelized. While the NPU computes layer N, layer N+1 weights are already being transferred in the background. When layer N computation completes, layer N+1 weights are already loaded and ready, with computation time masking transfer time, significantly reducing NPU idle time.
 
 The following diagram compares synchronous and asynchronous offload flows:
 
-![Synchronous offload flow: the accelerator waits while each layer's weights are copied from CPU to memory, leaving it idle most of the time](../../figures/offload_process_image_en.png) ![Asynchronous offload flow: next-layer weight copy overlaps with current-layer computation, hiding transfer time behind compute](../../figures/async_offload_image_en.png)
+![Synchronous offload: accelerator waits as layer weights copy from CPU](../../figures/offload_process_image_en.png) ![Asynchronous offload: next-layer weight copy overlaps current compute](../../figures/async_offload_image_en.png)
 
 Implemented through the following mechanisms:
 

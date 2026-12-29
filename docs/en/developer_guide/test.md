@@ -15,7 +15,7 @@ Tests are strictly split by whether they need a device, and live in two director
 
 ## Unified Test Entry Point
 
-Every test run enters through the single script `tests/scripts/run_suites.py`; only the command line differs. The script launches pytest in separate subprocesses per mode (`CPU` / `NPU`) and then merges the coverage results.
+Every test run enters through the single script `tests/scripts/run_suites.py`; only the command line differs. The script launches pytest in separate subprocesses per mode (CPU / NPU) and then merges the coverage results.
 
 ```bash
 python -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn

@@ -84,7 +84,7 @@ docker run -it -u root --name ${CONTAINER_NAME} \
   /bin/bash
 ```
 
-> [!NOTE]Note
+>[!NOTE] Note
 >
 > - Add the `--privileged=true` parameter when starting the container to obtain NPU access.
 > - The Atlas 350 accelerator card has no `/dev/devmm_svm` device; remove this mapping when creating the container. Keep `/dev/davinciN` entries according to the number of actually visible cards.
@@ -102,7 +102,7 @@ VLLM_OMNI_TARGET_DEVICE=npu pip install -e . --no-build-isolation -i https://mir
 
 #### Install MindIE SD [optional]
 
-If mindiesd is not installed in the official image, you can install it with pip as follows:
+If MindIE SD is not installed in the official image, you can install it with pip as follows:
 
 ```bash
 pip install mindiesd

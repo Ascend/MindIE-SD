@@ -15,7 +15,7 @@ MindIE SD 的测试套件支持在有或无昇腾 NPU 硬件的环境下运行�
 
 ## 统一测试入口
 
-所有测试都从 `tests/scripts/run_suites.py` 这一个入口进入，区别只是传入的命令行参数。该脚本按模式（`CPU` / `NPU`）分别拉起独立的子进程执行 pytest，再合并覆盖率结果。
+所有测试都从 `tests/scripts/run_suites.py` 这一个入口进入，区别只是传入的命令行参数。该脚本按模式（CPU / NPU）分别拉起独立的子进程执行 pytest，再合并覆盖率结果。
 
 ```bash
 python -m pip install -r requirements.txt --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple --trusted-host triton-ascend.osinfra.cn

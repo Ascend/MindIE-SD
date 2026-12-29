@@ -37,7 +37,7 @@ python server.py \
 --rainfusion_type v2
 ```
 
-The following request is an example of generating a video from an image. After the service is started, users can send HTTP requests to generate videos. The `save_disk_path` parameter is optional: if it is not set, the request result is returned directly; if it is set, the generated video is saved to the specified directory. Pass the configuration of the corresponding task for sample_guide_scale and sample_shift
+The following request is an example of generating a video from an image. After the service is started, users can send HTTP requests to generate videos. The `save_disk_path` parameter is optional: if it is not set, the request result is returned directly; if it is set, the generated video is saved to the specified directory. Pass the configuration of the corresponding task for sample_guide_scale and sample_shift.
 
 ```shell
 curl -X POST "http://localhost:6000/generate" \

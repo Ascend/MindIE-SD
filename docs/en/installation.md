@@ -107,30 +107,36 @@ The Docker image combines **vLLM-Omni + MindIE SD**. MindIE SD 3.2.0 provides th
 * Local build: clone the repository and switch to the `dev` branch, enter the `docker/omni` directory, then build with the Dockerfile for the corresponding product. The current base images provide `linux/amd64` only.
 
   <!-- npu="910b" id1 -->
+
   ```bash
   # Atlas 800I A2 inference server
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
   docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-910b-ubuntu22.04-py3.12 -f Dockerfile.a2.ubuntu .
   ```
+
   <!-- end id1 -->
 
   <!-- npu="A3" id2 -->
+
   ```bash
   # Atlas 800I A3 SuperPoD Server
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
   docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-a3-ubuntu22.04-py3.12 -f Dockerfile.a3.ubuntu .
   ```
+
   <!-- end id2 -->
 
   <!-- npu="950" id3 -->
+
   ```bash
   # 950PR&950DT products
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
   docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-950-ubuntu22.04-py3.12 -f Dockerfile.a5.ubuntu .
   ```
+
   <!-- end id3 -->
 
 See the [vLLM-Omni image overview](../../docker/omni/OVERVIEW.md) for runtime options and hardware requirements. The full image Tag list is in [Supported Tags](../../docker/supported_tags.md).

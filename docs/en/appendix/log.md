@@ -4,10 +4,10 @@ Log operations are normalized. You can set logging for all MindIE components thr
 
 ## Usage Instructions
 
-    The MindIE component name values are (with the MindIE prefix omitted): [motor, server, llm, llmmodels, sd].
-    The MindIE SD component name is *sd*
+The MindIE component name values are (with the MindIE prefix omitted): [motor, server, llm, llmmodels, sd].
+The MindIE SD component name is *sd*
 
-**Table 1** Log settings  <a id="table1"></a>
+**Table 1** Log settings <a id="table1"></a>
 
 |Environment Variable|Default Configuration|Value Range and Description|
 |--|--|--|
@@ -101,10 +101,10 @@ The log levels are ordered from low to high as follows: DEBUG < INFO < WARNING <
 
 Set the log level of each component through the environment variable "MINDIE\_LOG\_LEVEL". The default log level is "info".
 
-The specific format for setting the log level of a component is: _component name_:  _log level_.
+The specific format for setting the log level of a component is: _component name_: _log level_.
 
 - The log level has the following options: [critical, error, warn, info, debug]. null indicates that the log of the corresponding component is disabled.
-- The component name has the following options: [motor, server, llm, llmmodels, sd]
+- The component name has the following options: [motor, server, llm, llmmodels, sd].
 - If there is no component name before ":", the setting is applied to all components by default for unified configuration.
 - When setting log levels for multiple components at the same time, separate them with ";". A later setting has a higher priority than an earlier one, and the later setting overrides the earlier one.
 
@@ -153,8 +153,8 @@ Use the environment variable "MINDIE\_LOG\_PATH" to set the flush path for the l
 
 The format for setting the log flush path is: *component name*: *path*.
 
-- If the path starts with "/", it indicates that the path is an absolute path, and logs are written to the "debug" subdirectory under that path;
-- If the path does not start with "/", it indicates that the path is a relative path, relative to the default root directory "~/mindie/log", and logs are written to the "debug" subdirectory under the concatenated path;
+- If the path starts with "/", it indicates that the path is an absolute path, and logs are written to the "debug" subdirectory under that path.
+- If the path does not start with "/", it indicates that the path is a relative path, relative to the default root directory "~/mindie/log", and logs are written to the "debug" subdirectory under the concatenated path.
 - If no component name precedes ":", the setting applies to all components by default.
 - When configuring multiple components at the same time, separate them with ";". A later setting takes precedence over an earlier one, and the later setting overrides the earlier one.
 

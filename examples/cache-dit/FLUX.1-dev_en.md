@@ -17,8 +17,8 @@ The experimental environment of this guide is as follows:
 | Python | 3.11 |
 | diffusers | 0.36.0 |
 | torch | 2.9.0 |
-| torch_npu | 2.9.0 |
-| mindiesd | 3.0.0 |
+| TorchNPU | 2.9.0 |
+| MindIE SD | 3.0.0 |
 | cache_dit | 1.2.3 |
 
 ---
@@ -31,7 +31,7 @@ Complete the basic environment setup as described in the [MindIE SD Installation
 
 - Driver and firmware installation
 - CANN installation
-- PyTorch and Torch NPU installation
+- PyTorch and TorchNPU installation
 - MindIE SD installation
 
 ### 1.2 Install Diffusers and Cache-DiT
@@ -74,7 +74,7 @@ Compare the time cost of the two runs to verify the acceleration effect of compi
 
 ### 2.2 Standard Inference Based on diffusers
 
-The following is standard inference code based on the diffusers library, with no optimization enabled
+The following is standard inference code based on the diffusers library, with no optimization enabled.
 
 ```python
 #!/usr/bin/env python3
@@ -109,16 +109,16 @@ with torch.inference_mode():
     output.save("flux_out.png")
 ```
 
-### 2.3 Enabling Compilation Optimization (cache-dit Natively Supports MindIE SD)
+### 2.3 Enabling Compilation Optimization (Cache-DiT Natively Supports MindIE SD)
 
-When cache-dit detects that mindiesd is installed in an Ascend NPU environment, it automatically uses MindIE SD's `MindieSDBackend()` to apply compilation optimization to the transformer (equivalent to `torch.compile(pipe.transformer, backend=MindieSDBackend())`), and operators such as RMSNorm, RoPE, AdaLayerNorm, and fastGELU are automatically replaced with fused operators, **without modifying the inference code**. The first inference takes longer because it includes compilation warm-up; only runs from the second one onward reflect the real inference speed.
+When cache-dit detects that MindIE SD is installed in an Ascend NPU environment, it automatically uses MindIE SD's `MindieSDBackend()` to apply compilation optimization to the transformer (equivalent to `torch.compile(pipe.transformer, backend=MindieSDBackend())`), and operators such as RMSNorm, RoPE, AdaLayerNorm, and fastGELU are automatically replaced with fused operators, **without modifying the inference code**. The first inference takes longer because it includes compilation warm-up; only runs from the second one onward reflect the real inference speed.
 
 ```bash
 python3 -m cache_dit.generate flux --model-path $FLUX_PATH --compile
 ```
 
 > [!NOTE]NOTE
-> Starting from torch_npu 2.9 (MR 30358), the NPU over-adaptation of `Tensor.to` has been removed, and the dtype cast in the compiled graph changes from `torch.ops.npu._npu_dtype_cast` to `torch.ops.aten._to_copy`. MindIE SD 3.0.0 already adapts automatically to the torch version, so no extra configuration is required. If RMSNorm / RoPE fusion does not take effect in a torch 2.9+ environment, confirm that your MindIE SD version includes the adaptation for that version.
+> Starting from TorchNPU 2.9 (MR 30358), the NPU over-adaptation of `Tensor.to` has been removed, and the dtype cast in the compiled graph changes from `torch.ops.npu._npu_dtype_cast` to `torch.ops.aten._to_copy`. MindIE SD 3.0.0 already adapts automatically to the torch version, so no extra configuration is required. If RMSNorm / RoPE fusion does not take effect in a torch 2.9+ environment, confirm that your MindIE SD version includes the adaptation for that version.
 
 ### 2.4 Enabling the Cache-DiT DBCache Feature
 

@@ -107,7 +107,7 @@ Adjust device numbers to the actual host configuration. CPU offload uses host me
 
 #### 2) Install the latest MindIE SD [Optional]
 
-Inside the container, get the latest source code of the MindIE SD `dev` branch, then build and install it. The build uses the PyTorch, torch_npu, and CANN Toolkit bundled in the container. For the remaining dependencies, see the [MindIE SD installation guide](../../docs/en/installation.md).
+Inside the container, get the latest source code of the MindIE SD `dev` branch, then build and install it. The build uses the PyTorch, TorchNPU, and CANN Toolkit bundled in the container. For the remaining dependencies, see the [MindIE SD installation guide](../../docs/en/installation.md).
 
 ```bash
 # Prepare the source directory and build tools

@@ -43,7 +43,7 @@ Currently, MindIE SD supports the vLLM Omni framework, the vLLM-Ascend framework
 
 ## vLLM Omni Features and Model Performance
 
-| Model | Hardware | Parallel-Text Encoder | Parallel-DiT | Parallel-Vae | FA Optimization-Quantization | FA Optimization-Sparse | Linear-layer Quantization | Cache | Fused Ops | Compile |
+| Model | Hardware | Parallel-Text Encoder | Parallel-DiT | Parallel-VAE | FA Optimization-Quantization | FA Optimization-Sparse | Linear-layer Quantization | Cache | Fused Ops | Compile |
 | :--------- | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :-----: |
 | MiniMax H3 | A2/A3 | TP | USP | Tile | No | Yes | int8/int4 | Yes | Yes | No |
 | MiniMax H3 | 950 | TP | USP | Tile | fp8 | Yes | mxfp8/mxfp4 | Yes | Yes | No |
@@ -87,7 +87,7 @@ Currently, MindIE SD supports the vLLM Omni framework, the vLLM-Ascend framework
 
 ## Modelers Community Feature Stacking and Model Performance
 
-| Model | Hardware | Parallel-Text Encoder | Parallel-DiT | Parallel-Vae | FA Optimization-Quantization | FA Optimization-Sparse | Linear-layer Quantization | Cache | Fused Ops | Compile |
+| Model | Hardware | Parallel-Text Encoder | Parallel-DiT | Parallel-VAE | FA Optimization-Quantization | FA Optimization-Sparse | Linear-layer Quantization | Cache | Fused Ops | Compile |
 | :--------- | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :-----: |
 | [FLUX.1-dev](https://modelers.cn/models/MindIE/FLUX.1-dev) | A2/A3 | No | USP | No | No | No | int8 | Yes | Yes | No |
 | [FLUX.1-dev](https://modelers.cn/models/MindIE/FLUX.1-dev) | 950 | No | USP | No | fp8 | No | mxfp8 | Yes | Yes | No |

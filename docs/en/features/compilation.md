@@ -47,7 +47,7 @@ from mindiesd.compilation import CompilationConfig
 CompilationConfig.fusion_patterns.enable_rms_norm = False      # Disable RMSNorm fusion
 CompilationConfig.fusion_patterns.enable_rope = False          # Disable RoPE fusion
 CompilationConfig.fusion_patterns.enable_adalayernorm = False  # Disable adaLN fusion
-CompilationConfig.fusion_patterns.enable_fast_gelu = False     # Disable fastGelu fusion
+CompilationConfig.fusion_patterns.enable_fast_gelu = False     # Disable fastGELU fusion
 CompilationConfig.fusion_patterns.enable_mul_add = False       # Disable Mul+Add fusion
 ```
 
@@ -91,7 +91,7 @@ Pattern fusion toggles are controlled via `fusion_patterns`:
 |"default"| Pattern fusion only (AOT Autograd), no graph capture |
 |"aclgraph_only"| ACLGraph capture only; with `aclgraph_enable_patterns=True`, lightweight operator decomposition and Pattern fusion are applied first |
 |"aclgraph_with_compile"| Full compilation (Pattern fusion + AOT Autograd) first, then capture as ACLGraph |
-|"npugraph_ex"| Uses torch_npu's `npugraph_ex.compile_fx` entry point |
+|"npugraph_ex"| Uses TorchNPU's `npugraph_ex.compile_fx` entry point |
 
 `BackendMode` enum member names (such as `"NPUGRAPH_EX"`) are equivalent to the value strings. Unrecognized values are ignored with a warning and fall back to the boolean-field derivation. When the target backend is unavailable (NPU unavailable, or `npugraph_ex` unavailable), the backend degrades to `default` with a warning.
 
@@ -111,14 +111,14 @@ The `npugraph_ex` entry point performs AOT decomposition and graph execution its
 
 #### Multi-graph workloads: disable cross-graph memory-pool reuse
 
-torch_npu enables `reuse_graph_pool_in_same_fx` by default, which lets multiple ACLGraphs in the same FX share one memory pool. When more than one graph appears in a process -- for example two prompts with different text lengths in a single task, or a graph re-captured because the input shape changed -- a later graph reuses the buffers of an earlier one. Tensors that cross a graph break (typically shape tensors produced before a `Tensor.tolist()` break and consumed in eager code, as well as the model's returned tensors) then have their shape or data overwritten with pointer-magnitude garbage.
+TorchNPU enables `reuse_graph_pool_in_same_fx` by default, which lets multiple ACLGraphs in the same FX share one memory pool. When more than one graph appears in a process -- for example two prompts with different text lengths in a single task, or a graph re-captured because the input shape changed -- a later graph reuses the buffers of an earlier one. Tensors that cross a graph break (typically shape tensors produced before a `Tensor.tolist()` break and consumed in eager code, as well as the model's returned tensors) then have their shape or data overwritten with pointer-magnitude garbage.
 
 MindIE SD **defaults this option to `False` when `npugraph_ex_options` does not set it**, and logs a hint the first time it takes effect. If you set it to `True` explicitly, your value is honored and a one-time warning is logged with the error signatures above and the workaround below.
 
 Typical symptoms (intermittent; the same configuration may pass on one run and fail on the next, so a single run proves nothing):
 
-- `RuntimeError: Dynamo failed to run FX node with fake tensors: call_method view(...)` with symbol values around `1e12`;
-- `RuntimeError: The size of tensor a (5736774568800) must match the size of tensor b (0) ...`;
+- `RuntimeError: Dynamo failed to run FX node with fake tensors: call_method view(...)` with symbol values around `1e12`.
+- `RuntimeError: The size of tensor a (5736774568800) must match the size of tensor b (0) ...`.
 - `RuntimeError: shape '[5833846557024, 34, 25, ...]' is invalid for input of size ...`.
 
 Because the default already disables cross-graph reuse, no extra configuration is normally needed; enable sharing explicitly only when you really want it:
@@ -137,7 +137,7 @@ Note that `clone_output=True` is not a substitute: it solves the output-buffer r
 
 #### Multiple calls to the same graph within one step: enable output cloning
 
-torch_npu defaults `clone_output` to `False`, so a replay returns the static output buffer directly. When the same graph is called twice within one step (classifier-free guidance cond/uncond is the most common case; dual-stream and teacher forcing behave the same way), the second replay overwrites the tensor returned by the first, and the caller receives two identical results:
+TorchNPU defaults `clone_output` to `False`, so a replay returns the static output buffer directly. When the same graph is called twice within one step (classifier-free guidance cond/uncond is the most common case; dual-stream and teacher forcing behave the same way), the second replay overwrites the tensor returned by the first, and the caller receives two identical results:
 
 ```python
 noise_pred_cond   = model(x, context=text)   # writes static output buffer B
@@ -231,7 +231,7 @@ These environment variables control compatibility behavior and numeric semantics
 | Variable | Default | Description |
 |----------|---------|-------------|
 |MINDIE_SD_ATTENTION_DYNAMO_DISABLE| `1` | Disables Dynamo tracing for `attention_forward`. Tracing is disabled to work around an autocast-related trace crash in older environments that breaks whole-graph compilation. Set to `0` to bring attention back into the graph, for re-validating the crash on NPU and for A/B comparison |
-|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | Process-wide Dynamo compatibility patches: triton/TMA device probes on NPU, and the `torch_npu` wrapper around `os.getenv` (which causes graph breaks during trace). Set to `0` to disable them entirely, either to coexist with the official torch_npu patches or to rule out their effect |
+|MINDIE_SD_DYNAMO_COMPAT_PATCHES| `1` | Process-wide Dynamo compatibility patches: triton/TMA device probes on NPU, and the `torch_npu` wrapper around `os.getenv` (which causes graph breaks during trace). Set to `0` to disable them entirely, either to coexist with the official TorchNPU patches or to rule out their effect |
 |MINDIE_SD_ADALN_DTYPE_ALIGN| `1` | Aligns AdaLayerNorm modulation tensors to `x.dtype` before fusion. The fused operator requires identical input dtypes and cannot rely on eager type promotion. Set to `0` to opt out, in which case the caller must ensure matching dtypes |
 
 ### Troubleshooting Tips

@@ -16,7 +16,7 @@ Each strategy can be used independently or combined. For specific support detail
 - **Ring Sequence Parallel (RSP)**: Can be used together with Ulysses to complement the part where USP cannot be divided by head num.
 - **CFG Parallel**: Low communication overhead. Recommended when the model's CFG > 1.
 
-## Tensor Parallel
+## Tensor Parallelism
 
 As model size increases, single-card memory capacity cannot meet the demands of large models. Tensor parallelism distributes the model's tensor computations (such as matrix multiplication, convolution, etc.) across multiple devices for parallel execution, thereby reducing the memory and computation load on individual devices. This section uses a single matrix multiplication as an example to introduce the principles of tensor parallelism.
 
@@ -31,7 +31,7 @@ Suppose the input data is X, the parameter is W, the dimensions of X = (b, s, h)
 
 There are two optimization methods:
 
-- Row-wise splitting: Split along the rows of weight W. Taking N=2 as an example, the matrix is split along the dashed line.
+- Row-wise splitting: Split along the rows of weight W. Taking N = 2 as an example, the matrix is split along the dashed line.
 
     ![Row-wise split of W along the dashed line, N=2, each shard on one NPU](../../figures/tensor_parallel_image_2.png)
 
@@ -39,7 +39,7 @@ There are two optimization methods:
 
     ![Row-wise split result: one matmul becomes two, partial sums added via all-reduce](../../figures/tensor_parallel_image_3.png)
 
-- Column-wise splitting: Split along the columns of weight W. Taking N=2 as an example, the matrix is split along the dashed line.
+- Column-wise splitting: Split along the columns of weight W. Taking N = 2 as an example, the matrix is split along the dashed line.
 
     ![Column-wise split of W along the dashed line, N=2, each shard on one NPU](../../figures/tensor_parallel_image_4.png)
 
@@ -158,12 +158,12 @@ The core uses AlltoAll collective communication. Before attention computation, e
 
 Suitable for scenarios with many attention heads and ample AlltoAll bandwidth. Compared to RSP, Ulysses is more efficient in short-sequence multi-head scenarios, especially when both sequence length and hidden_size are large.
 
-For BF16/FP16 `rf_v2` / `rf_v3` pure Ulysses execution, disabling both
+In addition, for BF16/FP16 `rf_v2` / `rf_v3` pure Ulysses execution, disabling both
 `overlap_comm` and `optimize_attention_pipeline` retains the token/block and
 reorder mapping caches. They contain immutable geometry matched by layout,
 shape and device, with at most four entries; execution chains are rebuilt on
 each call. This does not enable communication overlap, RF reorder hoisting,
-packet prepacking, separate Q/K pooling or shared reverse-A2A buffers.
+packet prepacking, separate Q/K pooling or shared reverse-AlltoAll buffers.
 CP combinations and `mix` / `mxfp8` cache policies are unchanged.
 
 - Example without Ulysses Sequence Parallel:

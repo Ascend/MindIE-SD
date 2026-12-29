@@ -1,6 +1,6 @@
 # Architecture Design
 
-This document describes the architecture of MindIE SD, covering the key features of the Ascend-native multimodal acceleration suite and the architecture and directory structure of modules such as cache, parallelism, quantization, layer, and kernel. It is intended for users who need to accelerate diffusers models on Ascend based on MindIE SD.
+This document describes the architecture of MindIE SD, covering the key features of the Ascend-native multimodal acceleration suite and the architecture and directory structure of modules such as cache, parallelism, quantization, layer, and kernel. This document is intended for users who need to accelerate diffusers models on Ascend based on MindIE SD.
 
 ## Architecture Goals
 
@@ -33,7 +33,7 @@ MindIE SD's relevant interfaces follow the diffusers interface definitions. Some
 **Basic Features:**
 
 - layer module: Provides basic external acceleration interfaces (including attn, moe, quant, and other feature layers). It is the foundation for advanced features and can be used independently.
-- kernel module: Provides high-performance Ascend kernels for multimodal generation, supporting operator integration via programming languages such as AscendC and Triton.
+- kernel module: Provides high-performance Ascend kernels for multimodal generation, supporting operator integration via programming languages such as Ascend C and Triton.
 - compilation module: Based on FX graph capabilities, enables fusion passes after compilation is turned on to achieve automatic Ascend affinity acceleration. For details, see [Compilation Features](./features/compilation.md).
 
 **Advanced Features:**

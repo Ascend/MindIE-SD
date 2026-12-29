@@ -1,6 +1,6 @@
 # FIR Resample1D
 
-MindIE SD provides a model-independent, restricted 1D FIR resampling API. It
+MindIE SD provides a model-independent, restricted 1D FIR resampling API. The API
 includes a PyTorch reference path and uses an optimized kernel on Ascend NPUs
 with Triton-Ascend support.
 
@@ -12,12 +12,12 @@ output = fir_resample1d(x, fir_filter, up=2, down=1, padding="replicate")
 
 Version 1 intentionally has a strict support envelope:
 
-- `x`: contiguous FP32 `[B, C, T]`;
-- `fir_filter`: contiguous FP32 `[12]`, shared by all batches and channels;
-- only `up=2` and `down=1`;
-- only `padding="replicate"`;
-- output shape `[B, C, 2*T]`, with `2*T` no greater than `2^31 - 12`;
-- filter coefficients are not normalized or rescaled;
+- `x`: contiguous FP32 `[B, C, T]`.
+- `fir_filter`: contiguous FP32 `[12]`, shared by all batches and channels.
+- only `up=2` and `down=1`.
+- only `padding="replicate"`.
+- output shape `[B, C, 2*T]`, with `2*T` no greater than `2^31 - 12`.
+- filter coefficients are not normalized or rescaled.
 - inference only.
 
 Let `u` be a virtual high-rate signal with input samples at even positions and
