@@ -32,15 +32,22 @@ Run example:
 docker run -itd \
   --name mindiesd-910b-test \
   --ipc=host \
-  --net=host \
-  -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
-  -v /usr/local/sbin:/usr/local/sbin:ro \
+  --device /dev/davinci0 \
+  --device /dev/davinci1 \
+  --device /dev/davinci2 \
+  --device /dev/davinci3 \
+  --device /dev/davinci_manager \
+  --device /dev/devmm_svm \
+  --device /dev/hisi_hdc \
+  -v /usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64:ro \
+  -v /usr/local/Ascend/driver/version.info:/usr/local/Ascend/driver/version.info:ro \
+  -v /usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro \
   mindiesd:910b-aarch64-head
 ```
 
 >[!NOTE] Note
 >
-> Add the `--privileged=true` flag to the `docker run` command above for NPU access.
+> The `--device` entries above list the NPUs the container needs; adjust them to the cards that actually exist on the host, and note that the mounts are read-only except the paths that must be writable. Add `--privileged=true` only when the host has no `ascend-docker-runtime` and the container cannot see the NPUs. Add `--net=host` only for cross-node distributed runs.
 
 Run test:
 
