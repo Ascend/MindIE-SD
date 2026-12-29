@@ -34,5 +34,8 @@ def mock_torch_npu():
         torch_npu.__spec__ = spec_from_loader("torch_npu", loader=None)
         torch_npu.npu.device_count = MagicMock(return_value=0)
         torch_npu.npu.is_available = MagicMock(return_value=False)
+        # 无 NPU 环境下 current_device() 必须返回 int（share_memory 的端口推导依赖它）；
+        # dev 分支的同名 mock 已有这一行，experimental 树缺失（对齐后 5 个用例恢复）
+        torch_npu.npu.current_device = MagicMock(return_value=0)
         sys.modules["torch_npu"] = torch_npu
         torch.npu = torch_npu.npu

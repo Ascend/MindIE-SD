@@ -1,4 +1,4 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2024-2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2024-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
@@ -27,3 +27,10 @@ _custom_op_path2 = os.path.join(PROJECT_ROOT, "mindiesd/ops/vendors/customize")
 _old_custom_op_path = os.environ.get("ASCEND_CUSTOM_OPP_PATH", "")
 if "aie_ascendc" not in _old_custom_op_path:
     os.environ["ASCEND_CUSTOM_OPP_PATH"] = f"{_custom_op_path1}:{_custom_op_path2}:{_old_custom_op_path}"
+
+# CPU 模式（MINDIE_TEST_MODE=CPU）下用桩替换 torch_npu，使测试可在无 NPU 机器运行
+# （与 dev 分支 conftest 的同名机制对齐；experimental 树原先缺少这一钩子）
+if os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU":
+    from utils.utils.torch_npu_mock import mock_torch_npu
+
+    mock_torch_npu()

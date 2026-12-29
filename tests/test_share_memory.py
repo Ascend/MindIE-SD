@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # coding=utf-8
-# Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
 # You may obtain a copy of Mulan PSL v2 at:
@@ -33,7 +33,7 @@ from mindiesd.share_memory import (
 
 # broadcast_handle now exchanges raw bytes via safe_dumps/safe_loads instead of
 # ZMQ's send_pyobj/recv_pyobj, so the socket mocks must return serialized bytes.
-from mindiesd.utils.safe_pickle import safe_dumps
+from mindiesd.utils.safe_pickle import safe_dumps, safe_loads
 
 mock_zmq_ctx = MagicMock(spec=zmq.Context)
 msm.ZMQ_CONTEXT = mock_zmq_ctx
@@ -60,12 +60,25 @@ class TestShareMemoryManager(unittest.TestCase):
         self.mock_socket = MagicMock()
         self.mock_socket.setsockopt.return_value = None
         # recv() now returns SafeUnpickler-serialized bytes (the NPU share handle).
-        self.mock_socket.recv.return_value = safe_dumps(123456)
+        # 握手协议需要按轮次返回 READY / RECV_OK：固定返回整数值会让新握手无限等待（无超时的 mock）
+        self.mock_socket.recv.side_effect = [
+            b"READY:1:1",
+            b"RECV_OK:1:1",
+            safe_dumps((2, 123456)),
+            b"READY:2:1",
+            b"RECV_OK:2:1",
+        ]
         mock_zmq_ctx.socket.return_value = self.mock_socket
 
         self.mock_socket.reset_mock()
-        # reset_mock clears return_value too, so re-arm it after reset.
-        self.mock_socket.recv.return_value = safe_dumps(123456)
+        # reset_mock clears side_effect too, so re-arm it after reset.
+        self.mock_socket.recv.side_effect = [
+            b"READY:1:1",
+            b"RECV_OK:1:1",
+            safe_dumps((2, 123456)),
+            b"READY:2:1",
+            b"RECV_OK:2:1",
+        ]
 
         self.device_id = 0
         self.world_size = 3
@@ -97,21 +110,35 @@ class TestShareMemoryManager(unittest.TestCase):
         self.assertEqual(manager.base_port, 6666)
 
     def test_broadcast_handle_master(self):
+        # 确认协议：握手收 READY → 发送 (seq, handle) 帧 → 收 RECV_OK
+        self.mock_socket.recv.side_effect = [b"READY:1:1", b"RECV_OK:1:1"]
         manager = ShareMemoryManager(instance_world_size=2, instance_id=0)
 
         ret_handle = manager.broadcast_handle(99999)
 
         self.assertEqual(ret_handle, 99999)
-        # Master must serialize the handle through safe_dumps before sending.
-        self.mock_socket.send.assert_called_with(safe_dumps(99999))
+        # Master 广播的帧是 (seq, handle)，经 safe_dumps 序列化
+        sent = [c.args[0] for c in self.mock_socket.send.call_args_list if c.args and isinstance(c.args[0], bytes)]
+        payloads = [p for p in sent if b"RECV_OK" not in p and p != b"ACK"]
+        self.assertTrue(payloads, "应发送过一次负载帧")
+        # R9-5（仍存在）：必须同时校验 **seq** 与 handle —— 此前只比第 2 项，
+        # 若把首轮误编码成第二轮序号（seq 不递增）也照样通过。
+        seq, handle = safe_loads(payloads[0])
+        self.assertEqual(seq, 1, "首轮的帧序号应为 1")
+        self.assertEqual(handle, 99999, "帧内 handle 应与传入一致")
 
     def test_broadcast_handle_slave(self):
+        # 确认协议：slave 收 (seq=1, handle) 帧，回 READY:{seq}:{sid} 与 RECV_OK:{seq}:{sid}
+        self.mock_socket.recv.side_effect = [b"ACK", safe_dumps((1, 123456)), b"ACK"]
         manager = ShareMemoryManager(instance_world_size=2, instance_id=1)
 
         ret_handle = manager.broadcast_handle(None)
 
         self.assertEqual(ret_handle, 123456)
         self.mock_socket.setsockopt.assert_has_calls([call(zmq.SUBSCRIBE, b""), call(zmq.RCVTIMEO, 5000)])
+        sent = [c.args[0] for c in self.mock_socket.send.call_args_list if c.args]
+        self.assertIn(b"READY:1:1", sent)
+        self.assertIn(b"RECV_OK:1:1", sent)
 
 
 @unittest.skipIf(
@@ -151,24 +178,28 @@ class TestGetShareMemoryManager(unittest.TestCase):
 )
 class TestMemoryShareTo(unittest.TestCase):
     def setUp(self):
-        global global_manager
-        self.original_manager = global_manager
+        # R2-3：本类此前沿用旧协议的固定响应（recv 恒返回 safe_dumps(123456)），
+        # 新握手只接受合法 READY → 会无限等待；且直接给 global_manager 赋值、未做单例隔离。
+        # 现在：按轮次准备响应（签名轮 + 每个参数的 READY/RECV_OK），并用 saved manager 恢复。
         self.device = f'npu:{DEVICE_ID}'
         self.dtype = torch.float16
 
-        mock_socket = MagicMock()
-        mock_socket.setsockopt.return_value = None
-        # recv() now returns SafeUnpickler-serialized bytes (the NPU share handle).
-        mock_socket.recv.return_value = safe_dumps(123456)
-        mock_zmq_ctx.socket.return_value = mock_socket
-        global_manager = ShareMemoryManager(
-            instance_world_size=2,
-            instance_id=0,
-        )
+        self._saved_manager = msm.manager
+        msm.manager = None
+        self.mock_socket = MagicMock()
+        self.mock_socket.setsockopt.return_value = None
+        # 三轮：签名轮 + weight + bias（每轮 READY:{seq}:1 + RECV_OK:{seq}:1）
+        self._replies = []
+        for seq in (1, 2, 3):
+            self._replies.append(b"READY:%d:1" % seq)
+            self._replies.append(b"RECV_OK:%d:1" % seq)
+        self.mock_socket.recv.side_effect = list(self._replies) * 5
+        mock_zmq_ctx.socket.return_value = self.mock_socket
+        # 只通过 msm.manager 设置本类的管理器（不污染全局 global_manager）
+        msm.manager = ShareMemoryManager(instance_world_size=2, instance_id=0)
 
     def tearDown(self):
-        global global_manager
-        global_manager = self.original_manager
+        msm.manager = self._saved_manager
 
     def test_share_memory_basic(self):
         module = nn.Linear(10, 10).cpu()
@@ -208,6 +239,22 @@ class TestCheckDeviceDtype(unittest.TestCase):
     os.environ.get("MINDIE_TEST_MODE", "ALL") == "CPU", "Skip NPU-dependent tests when MINDIE_TEST_MODE is CPU."
 )
 class TestAllInOnePipeline(unittest.TestCase):
+    def setUp(self):
+        """R2-3：全流程测试需要独立 socket 桩，按轮次提供 READY / RECV_OK。
+
+        新握手只接受合法 READY，旧的固定 MagicMock 返回值会让确认前无限等待
+        （recv() 既不返回合法 READY 也不抛 zmq.Again）。
+        """
+        self.sock = MagicMock()
+        self.sock.setsockopt.return_value = None
+        # 轮次 1: 参数清单签名；轮次 2/3: Linear 的 weight/bias 各一轮
+        replies = []
+        for seq in (1, 2, 3):
+            replies.append(b"READY:%d:1" % seq)
+            replies.append(b"RECV_OK:%d:1" % seq)
+        self.sock.recv.side_effect = replies * 10
+        mock_zmq_ctx.socket.return_value = self.sock
+
     def test_full_pipeline(self):
         manager = init_share_memory(
             instance_world_size=2,

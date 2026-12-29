@@ -36,10 +36,12 @@ init_share_memory(instance_world_size, instance_id, master_addr="127.0.0.1", bas
 
 | Parameter | Type | Required | Default | Description |
 | ------ | ------ | ------ | -------- | ------ |
-| `instance_world_size` | `int` | Yes | - | Total number of instances |
-| `instance_id` | `int` | Yes | - | Current instance ID (0 is the primary instance) |
-| `master_addr` | `str` | No | `"127.0.0.1"` | ZMQ communication master address |
-| `base_port` | `int` | No | `5555` | ZMQ base port |
+| `instance_world_size` | `int` | Yes | - | Total number of instances (`>= 1`) |
+| `instance_id` | `int` | Yes | - | Current instance ID (0 is the primary instance; must be in `[0, instance_world_size)`) |
+| `master_addr` | `str` | No | `"127.0.0.1"` | ZMQ communication master address (surrounding whitespace is stripped) |
+| `base_port` | `int` | No | `5555` | ZMQ base port (must be in `(0, 65535]` with derived ports in range) |
+
+Invalid arguments, or a port already in use on the primary instance, raise `ParametersInvalid`.
 
 ### share_memory
 
@@ -53,7 +55,20 @@ share_memory(module, device=None, dtype=None)
 | ------ | ------ | ------ | -------- | ------ |
 | `module` | `torch.nn.Module` | Yes | - | Model instance to be moved |
 | `device` | `str` / `torch.device` | No | `None` | Target device, e.g. `"npu:0"` |
-| `dtype` | `torch.dtype` | No | `None` | Target data type |
+| `dtype` | `torch.dtype` | No | `None` | Target data type (floating point or complex only) |
+
+**dtype behavior**: when the module already resides on the target NPU device and the requested
+`dtype` differs from the current one, the dtype conversion is applied (previous versions silently
+ignored `dtype`). When dtypes already match (or `dtype` is omitted), the original behavior is kept:
+the module is returned without entering the sharing path. Parameters sharing one underlying storage (e.g. tied weights) keep sharing it after
+migration. **The dedup unit is the "same source view"** (not "unique storage") — a migration is reused only when the storage address, offset, shape, dtype, stride and
+the conjugate/negative flags are **all identical**; any view differing in any of them (transposes,
+equal-shaped slices at different offsets of the same storage, conjugate views) migrates
+independently.
+
+Invalid arguments (module type, dtype type) raise `ParametersInvalid`; views of one storage that
+differ in offset, shape, dtype or stride (or the conjugate flags) migrate independently and are
+not treated as a conflict; a timeout while waiting for the shared handle raises `TimeoutError`.
 
 ### Usage Example
 
@@ -78,3 +93,33 @@ model = share_memory(model, device="npu:0")  # Build tensors via shared handles
 ```
 
 The primary instance broadcasts the NPU physical address of weights to secondary instances via ZMQ. Secondary instances construct tensors using the same physical address, enabling multiple processes to share the same memory region.
+
+**Security boundary**: the instance id on the REQ channel is only range-checked
+(`1..instance_world_size-1`); it is not authentication. The protocol assumes no
+malicious process within the same scheduling domain — isolate the link layer
+otherwise (ports are predictable: `base_port + device_id + 100/101`).
+
+**Synchronisation cost**: each **unique source view** (not "unique storage") costs a few
+REQ/REP round trips (handshake + confirmation) that grow linearly with `instance_world_size`
+(~5 messages/view at ws=2, ~29 at ws=8). Note: views of one storage with different
+offsets/strides are broadcast **separately**, so counting by "unique storage" **underestimates**
+the traffic. Large models (thousands of views) therefore see measurable extra load time;
+a batched protocol would be needed for extreme cases (this implementation prefers determinism).
+
+**Failure semantics**: migration proceeds storage by storage. If a `TimeoutError`
+is raised midway, earlier storages are already migrated and the module is left in
+a partially migrated state (objects were modified in place) — discard the module
+instance instead of continuing to use it. Retrying the same `share_memory` call is
+unsafe (the protocol advances a sequence per call); re-initialise the manager first.
+
+**Recovering after a failure**: all instances must stop **together** (the session is a
+synchronous protocol — restarting one side alone desynchronises it). The master must
+**close its old manager first** (or every instance must switch to a fresh port range);
+otherwise the master still holds the listening port and the new manager's bind fails
+again. Then re-run `init_share_memory` with the same parameters on every instance and
+call `share_memory` again on a **new** module.
+
+**Non-contiguous parameters**: the dedup check distinguishes strides (transposed views migrate
+independently); **the master calls `contiguous()` before sharing and the slave also rebuilds in
+contiguous layout**, so both ends always agree (no more "non-contiguous master / contiguous slave"
+element misalignment).
