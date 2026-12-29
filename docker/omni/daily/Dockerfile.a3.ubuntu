@@ -76,6 +76,8 @@ RUN pip uninstall -y mindiesd && \
     rm -f /tmp/mindiesd-*.whl
 
 # Fetch and apply all Git-tracked patches in the current Modelers revision.
+# Override at build time with --build-arg OMNI_PATCH_BRANCH=<branch>.
+ARG OMNI_PATCH_BRANCH=main
 SHELL ["/bin/bash", "-c"]
 # Same override as the build stage, again scoped to this RUN: the patch clone
 # below also reaches a TLS endpoint through git-remote-https (issue #513).
@@ -84,7 +86,7 @@ RUN set -eu; \
     patch_dir="$(mktemp -d)"; \
     trap 'rm -rf -- "$patch_dir"' EXIT; \
     GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -c credential.helper= clone \
-        --branch main --depth=1 --no-tags https://modelers.cn/MindIE/sd_patch.git "$patch_dir"; \
+        --branch "${OMNI_PATCH_BRANCH}" --depth=1 --no-tags https://modelers.cn/MindIE/sd_patch.git "$patch_dir"; \
     printf 'Omni patch revision: %s\n' "$(git -C "$patch_dir" rev-parse HEAD)"; \
     git -C "$patch_dir" ls-files -z -- '*.patch' > "$patch_dir/.git/omni-patches"; \
     if [ ! -s "$patch_dir/.git/omni-patches" ]; then \
