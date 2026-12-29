@@ -209,7 +209,7 @@
 
 ### Security Notice
 
-When using MindIE, users must review the cybersecurity hardening measures of
+When using MindIE, users must review the network security hardening measures of
 the entire system according to their business needs and configure the system in
 accordance with their organization's security policies. This includes, but is
 not limited to, software versions, password-complexity requirements, security
