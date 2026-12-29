@@ -52,6 +52,10 @@ template <typename INPUT_T, bool IF_BF16, typename WORKSPACE_T> class VectorForw
             set_vector_mask((uint64_t)-1, (uint64_t)-1);
             return;
         }
+        if (len == MASK_HALF_BASE) {
+            set_vector_mask((uint64_t)-1, 0x0);
+            return;
+        }
         int32_t lowMask = len - 64 > 0 ? len - 64 : 0;
         int32_t highMask = len - 64 >= 0 ? 64 : len;
         if (len < MASK_HALF_BASE) {
