@@ -452,6 +452,7 @@ class TestMapper:
             "mindiesd/layers/flash_attn/vsa_tile_attention.py": [
                 "layers/flash_attn/test_vsa_attention.py",
                 "experiments/test_vsa_shared_backend.py",
+                "vsa_layout/test_vsa_layout.py",
             ],
             "mindiesd/layers/flash_attn/vsa*.py": [
                 "layers/flash_attn/test_vsa_attention.py",

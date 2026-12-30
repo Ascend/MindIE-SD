@@ -22,7 +22,8 @@ post = importlib.import_module("mindiesd.layers.flash_attn._vsa_post_triton")
 
 
 @pytest.mark.parametrize("tile_shape", [(4, 4, 4), (4, 4, 8)])
-def test_sparse_gate_and_padding(tile_shape):
+@pytest.mark.parametrize("fused_layout", [False, True, pytest.param(None, id="omitted")])
+def test_sparse_gate_and_padding(tile_shape, fused_layout):
     # Two full tiles and one partial tile, with a dense two-token prefix.
     width = tile_shape[2]
     length = 2 + 2 * width + 1
@@ -39,20 +40,66 @@ def test_sparse_gate_and_padding(tile_shape):
         assert mask[0, 0, 1:].tolist() == [[True, False, False, True]] * 3
         return torch.zeros_like(query)
 
-    with patch.object(vsa, "quantized_vsa_tile_attention", fine):
-        out = vsa.vsa_attention(
-            q,
-            x,
-            x,
-            prefix_segments=(2,),
-            video_regions=((2, (1, 1, length - 2)),),
-            tile_shape=tile_shape,
-            sparsity=0.8,
-            gate_compress=gate,
-            scale=1.0,
-        )
+    index_copy_dims = []
+    original_index_copy = torch.Tensor.index_copy_
+
+    def recording_index_copy(self, dim, index, source):
+        index_copy_dims.append(dim)
+        return original_index_copy(self, dim, index, source)
+
+    kwargs = dict(
+        prefix_segments=(2,),
+        video_regions=((2, (1, 1, length - 2)),),
+        tile_shape=tile_shape,
+        sparsity=0.8,
+        gate_compress=gate,
+        scale=1.0,
+    )
+    if fused_layout is not None:
+        kwargs["fused_layout"] = fused_layout
+
+    with (
+        patch.object(vsa, "quantized_vsa_tile_attention", fine),
+        patch.object(torch.Tensor, "index_copy_", recording_index_copy),
+    ):
+        out = vsa.vsa_attention(q, x, x, **kwargs)
+
+    # index_copy_ must run once per packed tensor (query, key, value, gate) only
+    # when fused_layout is enabled; disabling or omitting it keeps the
+    # advanced-index assignment path.
+    if fused_layout:
+        assert index_copy_dims == [1] * 4
+    else:
+        assert not index_copy_dims
     means = torch.stack([part.mean() for part in x.split([2, width, width, 1], dim=1)])
     torch.testing.assert_close(out, torch.full_like(out, 0.5 * (means.softmax(0) @ means)))
+
+
+@pytest.mark.parametrize(
+    "layout_kwargs, expected_fused_layout",
+    [
+        pytest.param({"fused_layout": True}, True, id="enabled"),
+        pytest.param({"fused_layout": False}, False, id="disabled"),
+        pytest.param({}, False, id="omitted"),
+    ],
+)
+def test_fasth3_ref2va_attention_forwards_fused_layout(layout_kwargs, expected_fused_layout):
+    x = torch.ones(1, 1, 1, 1)
+    with patch.object(vsa, "vsa_attention", return_value=x) as attention:
+        out = vsa.fasth3_ref2va_attention(
+            x,
+            x,
+            x,
+            prefix_segments=(),
+            video_regions=((0, (1, 1, 1)),),
+            mode="vsa",
+            scale=1.0,
+            **layout_kwargs,
+        )
+
+    attention.assert_called_once()
+    assert attention.call_args.kwargs["fused_layout"] is expected_fused_layout
+    assert out is x
 
 
 def test_unsupported_geometry():

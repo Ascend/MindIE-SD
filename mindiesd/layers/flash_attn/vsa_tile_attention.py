@@ -118,6 +118,7 @@ def vsa_region_attention(
     precision: str = "mix",
     bsa_backend: str = "cann",
     fuse_post: bool = False,
+    fused_layout: bool = False,
 ) -> torch.Tensor:
     """Run packed VSA on BF16 BSND tensors.
 
@@ -127,6 +128,10 @@ def vsa_region_attention(
     budget applies to one region; None enables all block connections. For VSA
     the optional gate multiplies the coarse branch before adding it to the
     fine branch.
+
+    Set fused_layout=True to pack valid rows with index_copy_ into zero-filled
+    tiles. This requires valid_slots to be a 1-D LongTensor of distinct indices
+    with one slot per permuted row. The option defaults to False.
     """
     if block_size not in (64, 128):
         raise ValueError("VSA block_size must be 64 or 128")
@@ -147,7 +152,11 @@ def vsa_region_attention(
 
     def pack(tensor: torch.Tensor) -> torch.Tensor:
         packed = tensor.new_zeros(shape)
-        packed[:, valid_slots] = tensor[:, permutation]
+        source = tensor[:, permutation]
+        if fused_layout:
+            packed.index_copy_(1, valid_slots, source)
+        else:
+            packed[:, valid_slots] = source
         return packed
 
     q, k, v = (pack(tensor) for tensor in (query, key, value))
@@ -267,6 +276,7 @@ def vsa_attention(
     precision: str = "mix",
     bsa_backend: str = "cann",
     fuse_post: bool = False,
+    fused_layout: bool = False,
 ) -> torch.Tensor:
     """Apply VSA to packed BSND tensors with a projected compression gate.
 
@@ -283,7 +293,8 @@ def vsa_attention(
     All paths require a kernel with softmax LSE output for padding correction.
     Set fuse_post=True to try experimental post fusion for eager Ascend 950
     BF16 inputs with one batch, one head, D=128, 128-token tiles and mix precision.
-    Fusion is disabled by default.
+    Fusion is disabled by default. Set fused_layout=True to use index_copy_
+    for tile packing while preserving zero padding and the original token order.
     """
     if tile_shape not in ((4, 4, 4), (4, 4, 8)):
         raise ValueError("Unsupported VSA tile_shape, expected (4, 4, 4) or (4, 4, 8)")
@@ -338,6 +349,7 @@ def vsa_attention(
         scale=scale,
         gate_compress=gate_compress if mode == "vsa" else None,
         fuse_post=fuse_post,
+        fused_layout=fused_layout,
     )
 
 
@@ -356,6 +368,7 @@ def fasth3_ref2va_attention(
     precision: str = "mix",
     bsa_backend: str = "cann",
     fuse_post: bool = False,
+    fused_layout: bool = False,
 ) -> torch.Tensor:
     """Apply attention with the 128-token FastH3 Ref2VA tile shape."""
     return vsa_attention(
@@ -373,4 +386,5 @@ def fasth3_ref2va_attention(
         precision=precision,
         bsa_backend=bsa_backend,
         fuse_post=fuse_post,
+        fused_layout=fused_layout,
     )

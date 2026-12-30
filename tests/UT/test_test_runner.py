@@ -41,6 +41,7 @@ def test_incremental_selection_after_suite_migration():
     assert set(mapper._map_to_tests("mindiesd/layers/flash_attn/vsa_tile_attention.py")) == {
         "tests/UT/layers/flash_attn/test_vsa_attention.py",
         "tests/UT/experiments/test_vsa_shared_backend.py",
+        "tests/ops/vsa_layout/test_vsa_layout.py",
     }
     la_tests = {"tests/ops/plugin/test_la.py", preprocess}
     assert la_tests.issubset(mapper._map_to_tests("csrc/plugin/la.cpp"))
