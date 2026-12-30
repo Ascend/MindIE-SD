@@ -46,6 +46,7 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode2, EpilogueMask2Idx, Blo
     using ElementV = typename BlockMmadPV::ElementB;
     using ElementOTmp = typename BlockMmadPV::ElementC;
     using ElementO = typename EpilogueRescaleO::ElementO;
+    using DispatchPolicyRescaleO = typename EpilogueRescaleO::DispatchPolicy;
     using ElementSparseMask = typename EpilogueMask2Idx::ElementSparseMask;
     using ElementSparseIdx = typename EpilogueMask2Idx::ElementSparseIdx;
     using ElementSparseCount = typename EpilogueMask2Idx::ElementSparseCount;
@@ -96,6 +97,11 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode2, EpilogueMask2Idx, Blo
         gBlockSparseMask.SetGlobalBuffer((__gm__ uint8_t *)params.blockSparseMask);
         AscendC::GlobalTensor<ElementO> gO;
         gO.SetGlobalBuffer((__gm__ ElementO *)params.o);
+        AscendC::GlobalTensor<float> gLse;
+        if constexpr (DispatchPolicyRescaleO::LSE_MODE == Epilogue::LseMode::OUT_ONLY) {
+            static_assert(qFormat == Format::BNSD && kvFormat == Format::BNSD);
+            gLse.SetGlobalBuffer((__gm__ float *)params.softmaxLse);
+        }
         AscendC::GlobalTensor<ElementSparseIdx> gSparseIdx;
         if (bsaTilingData->sparsePatternMode == SPARSE_PATTERN_MODE_TABLE) {
             gSparseIdx.SetGlobalBuffer((__gm__ ElementSparseIdx *)params.blockSparseMask);
@@ -275,7 +281,17 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode2, EpilogueMask2Idx, Blo
             uint32_t gmOffsetSparseCount =
                 curBatch * qHeads_ * xBlockNumAligned_ + qHeadIdx * xBlockNumAligned_ + xBlockIdx;
             uint32_t yBlockNumRsvd = gSparseCount.GetValue(gmOffsetSparseCount);
+            int64_t gmOffsetLse = (static_cast<int64_t>(curBatch) * qHeads_ + qHeadIdx) * qSeqlenAligned_ + qSOffset;
+            AscendC::GlobalTensor<float> gLseTile;
+            if constexpr (DispatchPolicyRescaleO::LSE_MODE == Epilogue::LseMode::OUT_ONLY) {
+                gLseTile = gLse[gmOffsetLse];
+            }
             if (yBlockNumRsvd == 0) {
+#ifdef __DAV_VEC__
+                if constexpr (qFormat == Format::BNSD && kvFormat == Format::BNSD) {
+                    epilogueRescaleO.WriteEmptyOutput(gO[gmOffsetO], gLseTile, qSTileSizeAct, embed_);
+                }
+#endif
                 continue;
             }
             // uint32_t gmOffsetSparseIdx = gmOffsetSparseCount * (isSparseIndexGiven ? yBlockNumAligned_ : RoundUp(yBlockNumAligned_, 32)); // new mask2idx 每行 32对齐
@@ -515,13 +531,13 @@ class BsaRegularKernelArch35<BsaRegularKernelArch35QMode2, EpilogueMask2Idx, Blo
                         isUpdateLastO = (*vec0UpdateMsg | *vec1UpdateMsg) > 0U;
                     }
                     if (isUpdateLastO) { //  rescale only if need
-                        epilogueRescaleO(gO[gmOffsetO], (GemmCoord){rowNum, embed_, kvSTileSizeAct}, curTileMod,
-                            ubOTmpBufId, rescaleCount == 0, false, mm2ToReFlag);
+                        epilogueRescaleO(gO[gmOffsetO], gLseTile, (GemmCoord){rowNum, embed_, kvSTileSizeAct},
+                            curTileMod, ubOTmpBufId, rescaleCount == 0, false, mm2ToReFlag);
                         rescaleCount++;
                     } else if (gatheredKvSTileIdxDe == kvSLoopNum) { // div & output only
                         AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID7);
-                        epilogueRescaleO(gO[gmOffsetO], (GemmCoord){rowNum, embed_, kvSTileSizeAct}, curTileMod,
-                            ubOTmpBufId, rescaleCount == 0, true, mm2ToReFlag);
+                        epilogueRescaleO(gO[gmOffsetO], gLseTile, (GemmCoord){rowNum, embed_, kvSTileSizeAct},
+                            curTileMod, ubOTmpBufId, rescaleCount == 0, true, mm2ToReFlag);
                         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID7);
                     }
 #endif

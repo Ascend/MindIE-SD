@@ -156,13 +156,14 @@ class Batch:
                     "outputs": {
                         "O": {"precision": "fp8_e4m3", "atol": 2**-3, "rtol": 2**-3, "fallback": 1.0},
                         "LSE": {"precision": "fp16", "atol": 2**-10, "rtol": 2**-10, "fallback": 0.1},
+                        "MXFP4_O_and_LSE": {"precision": "fp4_e2m1", "atol": 0.5, "rtol": 0.5, "fallback": 1.0},
                         "analytic_LSE": {"precision": "fp32", "atol": 2**-13, "rtol": 2**-13, "fallback": 0.01},
                     },
                     "max_abs": "max(fallback,32*ULP(golden_at_max_error,actual_output_dtype))",
                     "small_mixed": "hard",
                     "production_mixed": "soft",
                     "stress": "bitwise",
-                    "input": "Q/K INT8 per64; V FP8 E4M3 bits; FP32 scales; mask INT8",
+                    "input": "INT8 Q/K + FP8 V, MXFP8 or MXFP4 Q/K/V; see per-scene encoding",
                     "output": "O BF16/FP16; enabled LSE FP32; disabled LSE values undefined",
                 },
             }
@@ -173,7 +174,7 @@ class Batch:
             for active in self.path.glob("active_*.json"):
                 group = read(active)["pgid"]
                 try:
-                    os.killpg(group, 0)
+                    os.killpg(group, 0)  # pylint: disable=no-member  # POSIX only
                 except ProcessLookupError:
                     continue
                 raise RuntimeError(f"previous capture process group {group} is still alive")

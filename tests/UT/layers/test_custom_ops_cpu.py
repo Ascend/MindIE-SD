@@ -1,5 +1,6 @@
 """CPU shape inference and native dispatch contracts for custom operators."""
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -266,6 +267,93 @@ def test_eqbsa_effective_rows_must_cover_both_axes():
 def test_eqbsa_mx_fake_rejects_invalid_input(field, replacement, error):
     args = _eqbsa_mx_inputs("TND")
     args[field] = replacement
+    with pytest.raises(RuntimeError, match=error):
+        ops.eagle_quant_block_sparse_attention_fake(**args)
+
+
+def _eqbsa_mxfp4_fake_inputs(dtype, head_dim=64, layout="BNSD", block_shape=(128, 128)):
+    """Build CPU tensors for the EQBSA MXFP4 FakeTensor contract."""
+    shape = (1, 1, 2, head_dim) if layout == "BNSD" else (2, 1, head_dim)
+    return dict(
+        query=torch.empty(shape, dtype=torch.uint8),
+        key=torch.empty(shape, dtype=torch.uint8),
+        value=torch.empty(shape, dtype=torch.uint8),
+        block_shape=list(block_shape),
+        q_input_layout=layout,
+        kv_input_layout=layout,
+        query_dtype=dtype,
+        key_dtype=dtype,
+        value_dtype=dtype,
+        output_dtype=torch.bfloat16,
+    )
+
+
+@pytest.fixture(name="mxfp4_dtype")
+def fixture_mxfp4_dtype():
+    """Expose the MXFP4 branch even on CPU images without a real FP4 dtype."""
+    dtype = getattr(ops.torch_npu, "float4_e2m1fn_x2", None) or object()
+    # Some CPU CI images expose torch_npu as an extension module whose attributes
+    # cannot be assigned.  Replace the module binding instead of mutating it.
+    with patch.object(ops, "torch_npu", SimpleNamespace(float4_e2m1fn_x2=dtype)):
+        yield dtype
+
+
+def test_eqbsa_mxfp4_fake_restrictions_are_operator_local():
+    """Non-MXFP4 EQBSA inputs keep their existing shape contract."""
+    query = torch.empty((1, 1, 2, 64), dtype=torch.float16)
+    output, lse = ops.eagle_quant_block_sparse_attention_fake(
+        query,
+        query,
+        query,
+        block_shape=[64, 128],
+        q_input_layout="BNSD",
+        kv_input_layout="BNSD",
+    )
+    assert output.shape == query.shape
+    assert output.dtype == query.dtype
+    assert lse.shape == (1, 1, 2, 1)
+    assert lse.dtype == torch.float32
+
+
+def test_eqbsa_mxfp4_fake_accepts_bnsd_128(mxfp4_dtype):
+    args = _eqbsa_mxfp4_fake_inputs(mxfp4_dtype)
+    output, lse = ops.eagle_quant_block_sparse_attention_fake(**args)
+    assert output.shape == (1, 1, 2, 128)
+    assert output.dtype == torch.bfloat16
+    assert lse.shape == (1, 1, 2, 1)
+    assert lse.dtype == torch.float32
+
+
+def test_eqbsa_mxfp4_wrapper_forwards_native_contract(mxfp4_dtype):
+    args = _eqbsa_mxfp4_fake_inputs(mxfp4_dtype)
+    sentinel = (torch.empty((1, 1, 2, 128), dtype=torch.bfloat16), torch.empty((1, 1, 2, 1)))
+    with patch.object(
+        torch.ops.mindiesd, "eagle_quant_block_sparse_attention", return_value=sentinel, create=True
+    ) as native:
+        assert ops.eagle_quant_block_sparse_attention(**args) is sentinel
+    actual = native.call_args.kwargs
+    assert actual["query"] is args["query"]
+    assert actual["key"] is args["key"]
+    assert actual["value"] is args["value"]
+    assert actual["block_shape"] == [128, 128]
+    assert actual["q_input_layout"] == actual["kv_input_layout"] == "BNSD"
+    assert actual["query_dtype"] is mxfp4_dtype
+    assert actual["key_dtype"] is mxfp4_dtype
+    assert actual["value_dtype"] is mxfp4_dtype
+    assert actual["output_dtype"] == torch.bfloat16
+
+
+@pytest.mark.parametrize(
+    "kwargs,error",
+    [
+        ({"head_dim": 32}, "headDim 128"),
+        ({"block_shape": (64, 128)}, "block_shape"),
+        ({"block_shape": (128, 512)}, "block_shape"),
+        ({"layout": "TND"}, "BNSD"),
+    ],
+)
+def test_eqbsa_mxfp4_fake_rejects_unsupported_contract(mxfp4_dtype, kwargs, error):
+    args = _eqbsa_mxfp4_fake_inputs(mxfp4_dtype, **kwargs)
     with pytest.raises(RuntimeError, match=error):
         ops.eagle_quant_block_sparse_attention_fake(**args)
 

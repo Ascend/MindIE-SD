@@ -22,10 +22,18 @@
 
 namespace NpuArch::Epilogue::Block {
 
-template <class ElementO_, class ElementOTmp_, class ElementS_, class TileCopy_, class OTmpSrcPos_>
-class BlockEpilogue<EpilogueAtlasA5BsaQMode2RescaleO, ElementO_, ElementOTmp_, ElementS_, TileCopy_, OTmpSrcPos_> {
+template <LseMode Mode, class ElementS> struct QMode2RescaleOLseBuffers {};
+
+template <class ElementS> struct QMode2RescaleOLseBuffers<LseMode::OUT_ONLY, ElementS> {
+    AscendC::LocalTensor<float> lseUbTensor32;
+    AscendC::LocalTensor<ElementS> lseGmUbTensor16;
+};
+
+template <class ElementO_, class ElementOTmp_, class ElementS_, class TileCopy_, class OTmpSrcPos_, LseMode LSE_MODE_>
+class BlockEpilogue<EpilogueAtlasA5BsaQMode2RescaleO<LSE_MODE_>, ElementO_, ElementOTmp_, ElementS_, TileCopy_,
+    OTmpSrcPos_> : private QMode2RescaleOLseBuffers<LSE_MODE_, ElementS_> {
   public:
-    using DispatchPolicy = EpilogueAtlasA5BsaQMode2RescaleO;
+    using DispatchPolicy = EpilogueAtlasA5BsaQMode2RescaleO<LSE_MODE_>;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using ElementO = ElementO_;
     using ElementOTmp = ElementOTmp_;
@@ -88,6 +96,15 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode2RescaleO, ElementO_, ElementOTmp_, E
         glUbTensor32 = resource.ubBuf.template GetBufferByByte<float>(GL_UB_TENSOR_OFFSET);
         dmUbTensor16 = resource.ubBuf.template GetBufferByByte<half>(DM_UB_TENSOR_OFFSET);
         vLv0ScaleTensor = resource.ubBuf.template GetBufferByByte<float>(VSCALE_UB_TENSOR_OFFSET);
+        if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
+            // Keep all three softmax scratch slots live; both epilogues share this UB layout.
+            constexpr uint32_t SOFTMAX_TMP_SLOT_BYTES = 32;
+            constexpr uint32_t LSE_UB_TENSOR_OFFSET =
+                (TMP_UB_TENSOR_OFFSET + S_UB_SLOT_STAGES * SOFTMAX_TMP_SLOT_BYTES + 255U) / 256U * 256U;
+            static_assert(LSE_UB_TENSOR_OFFSET + RESCALE_ROW_MAX_ELEM_NUM * sizeof(float) <= ArchTag::UB_SIZE);
+            this->lseUbTensor32 = resource.ubBuf.template GetBufferByByte<float>(LSE_UB_TENSOR_OFFSET);
+            this->lseGmUbTensor16 = resource.ubBuf.template GetBufferByByte<SMDtype>(GM_UB_TENSOR_OFFSET);
+        }
     }
 
     __aicore__ inline ~BlockEpilogue() {}
@@ -104,9 +121,10 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode2RescaleO, ElementO_, ElementOTmp_, E
         }
     }
 
-    template <class TensorDst>
-    __aicore__ inline void SubCoreCompute(const TensorDst &gOTensor, uint32_t curTileMod, uint32_t ubOTmpBufId,
-        bool isFirstRescaleO, bool isLastDiv, uint32_t colNumOri, Arch::CrossCoreFlag mm2ToReFlag) {
+    template <class TensorDst, class TensorLse>
+    __aicore__ inline void SubCoreCompute(const TensorDst &gOTensor, const TensorLse &gLseTensor, uint32_t curTileMod,
+        uint32_t ubOTmpBufId, bool isFirstRescaleO, bool isLastDiv, uint32_t colNumOri,
+        Arch::CrossCoreFlag mm2ToReFlag) {
         __ubuf__ ElementOTmp *goUb = (__ubuf__ ElementOTmp *)goUbTensor32.GetPhyAddr();
         __ubuf__ ElementO *go16Ub = (__ubuf__ ElementO *)goUbTensor16.GetPhyAddr();
         __ubuf__ ElementOTmp *loUb = (__ubuf__ ElementOTmp *)loUbTensor[ubOTmpBufId].GetPhyAddr();
@@ -127,9 +145,20 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode2RescaleO, ElementO_, ElementOTmp_, E
         // release lo buf
         SetCrossCoreSync<4, PIPE_V>(mm2ToReFlag);
         if (isLastDiv) {
+            if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
+                // The final L0C sum has already been merged by UpdateSumAndScale.
+                ComputeLSE((__ubuf__ SMDtype *)this->lseGmUbTensor16.GetPhyAddr(), glUb,
+                    (__ubuf__ float *)this->lseUbTensor32.GetPhyAddr(), rowNumSub);
+            }
             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
             DataCopy(gOTensor[rowOffsetSub * colNumOri], goUbTensor16, rowNumSub * colNumOri);
+            if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
+                AscendC::DataCopyExtParams copyParams{};
+                copyParams.blockCount = 1;
+                copyParams.blockLen = rowNumSub * sizeof(float);
+                AscendC::DataCopyPad(gLseTensor[rowOffsetSub], this->lseUbTensor32, copyParams);
+            }
         }
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
     }
@@ -289,9 +318,60 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode2RescaleO, ElementO_, ElementOTmp_, E
         }
     }
 
-    template <class TensorDst>
-    __aicore__ inline void operator()(const TensorDst &gOTensor, GemmCoord actualOriShape, uint32_t curTileMod,
-        uint32_t ubOTmpBufId, bool isFirstRescaleO, bool isLastDiv, Arch::CrossCoreFlag mm2ToReFlag) {
+    static __simd_vf__ inline void ComputeLSE(
+        __ubuf__ SMDtype *mUb, __ubuf__ float *sumUb, __ubuf__ float *lseUb, uint32_t rows) {
+        using namespace AscendC::Reg;
+        RegTensor<SMDtype> m16;
+        RegTensor<float> m32, sum, logSum, lse;
+        MaskReg rowMask = UpdateMask<float>(rows);
+        static constexpr CastTrait castTrait = {
+            RegLayout::ZERO, SatMode::UNKNOWN, MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
+        static constexpr LnSpecificMode lnMode = {MaskMergeMode::ZEROING, AscendC::LnAlgo::PRECISION_1ULP_FTZ_FALSE};
+        constexpr float LN2 = 0.6931471805599453f;
+        // Use the same half(1.96) correction for EXP and APPROX.
+        constexpr float LN_C = 1.9599609375f;
+        LoadAlign<SMDtype, LoadDist::DIST_UNPACK_B16>(m16, mUb);
+        Cast<float, SMDtype, castTrait>(m32, m16, rowMask);
+        LoadAlign<float>(sum, sumUb);
+        Ln<float, &lnMode>(logSum, sum, rowMask);
+        Muls(m32, m32, LN2, rowMask);
+        Add(lse, logSum, m32, rowMask);
+        Adds(lse, lse, -LN_C, rowMask);
+        StoreAlign<float>(lseUb, lse, rowMask);
+    }
+
+    // Empty sparse rows bypass PV/final drain, so define both outputs here.
+    template <class TensorDst, class TensorLse>
+    __aicore__ inline void WriteEmptyOutput(
+        const TensorDst &gOTensor, const TensorLse &gLseTensor, uint32_t rows, uint32_t cols) {
+        uint32_t count = subBlockIdx == 0 ? tla::min(rows, RESCALE_ROW_MAX_ELEM_NUM)
+                                          : (rows > RESCALE_ROW_MAX_ELEM_NUM ? rows - RESCALE_ROW_MAX_ELEM_NUM : 0U);
+        if (count == 0) {
+            return;
+        }
+        uint32_t offset = subBlockIdx == 0 ? 0U : RESCALE_ROW_MAX_ELEM_NUM;
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        auto outputBits = goUbTensor16.template ReinterpretCast<uint16_t>();
+        AscendC::Duplicate(outputBits, uint16_t{0}, count * cols);
+        if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
+            AscendC::Duplicate(this->lseUbTensor32, -__builtin_inff(), count);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::DataCopy(gOTensor[offset * cols], goUbTensor16, count * cols);
+        if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
+            AscendC::DataCopyExtParams copyParams{};
+            copyParams.blockCount = 1;
+            copyParams.blockLen = count * sizeof(float);
+            AscendC::DataCopyPad(gLseTensor[offset], this->lseUbTensor32, copyParams);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+    }
+
+    template <class TensorDst, class TensorLse>
+    __aicore__ inline void operator()(const TensorDst &gOTensor, const TensorLse &gLseTensor, GemmCoord actualOriShape,
+        uint32_t curTileMod, uint32_t ubOTmpBufId, bool isFirstRescaleO, bool isLastDiv,
+        Arch::CrossCoreFlag mm2ToReFlag) {
         uint32_t rowNumOri = actualOriShape[0];
         uint32_t colNumOri = actualOriShape[1];
         constexpr uint32_t FP4_BLOCK_SIZE = 64;
@@ -303,7 +383,8 @@ class BlockEpilogue<EpilogueAtlasA5BsaQMode2RescaleO, ElementO_, ElementOTmp_, E
         rowOffsetSub = subBlockIdx == 0 ? 0 : rowNumOri - rowNumSub;
 
         if (rowNumSub > 0) {
-            SubCoreCompute(gOTensor, curTileMod, ubOTmpBufId, isFirstRescaleO, isLastDiv, colNumOri, mm2ToReFlag);
+            SubCoreCompute(
+                gOTensor, gLseTensor, curTileMod, ubOTmpBufId, isFirstRescaleO, isLastDiv, colNumOri, mm2ToReFlag);
         } else {
             Arch::CrossCoreWaitFlag<4, PIPE_V>(mm2ToReFlag);
             Arch::CrossCoreSetFlag<4, PIPE_V>(mm2ToReFlag);

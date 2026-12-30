@@ -1405,6 +1405,16 @@ def eagle_quant_block_sparse_attention_fake(
     elif inner_precise in (6, 7):
         raise RuntimeError("inner_precise=6 requires INT8 Q/K; 7 is unsupported.")
     is_mxfp4 = query_dtype is not None and query_dtype == getattr(torch_npu, "float4_e2m1fn_x2", None)
+    if is_mxfp4:
+        if q_input_layout != "BNSD" or kv_input_layout != "BNSD":
+            raise RuntimeError("MXFP4 only supports BNSD for Q and KV")
+        if any(tensor.ndim != 4 for tensor in (query, key, value)):
+            raise RuntimeError("MXFP4 BNSD requires rank-4 Q/K/V")
+        # Each byte stores two E2M1 elements.
+        if any(tensor.shape[-1] * 2 != 128 for tensor in (query, key, value)):
+            raise RuntimeError("MXFP4 requires Q/K/V headDim 128")
+        if block_shape is not None and tuple(block_shape) != (128, 128):
+            raise RuntimeError("MXFP4 requires block_shape [128, 128]")
     out_shape = (*query.shape[:-1], query.shape[-1] * 2) if is_mxfp4 else query.shape
     if output_dtype is not None:
         out_dtype = output_dtype

@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
-"""Direct qmode1 inputs, staged CPU reference, NPU reference and per-output gates.
+"""Direct EQBSA inputs, staged CPU reference, NPU reference and per-output gates.
 
 Imports are deliberately device-free; the scheduler and --help need only Python.
 """
@@ -30,6 +30,7 @@ TOLERANCES = {
     "fp16": (2**-10, 2**-10, 0.1),
     "bf16": (2**-7, 2**-7, 0.1),
     "fp32": (2**-13, 2**-13, 0.01),
+    "fp4_e2m1": (0.5, 0.5, 1.0),
     "fp8_e4m3": (2**-3, 2**-3, 1.0),
 }
 
@@ -45,11 +46,28 @@ def lengths(s, which):
 
 
 def validate(s):
+    if s.get("precision") == "mxfp4":
+        if s["layout"] != "BNSD" or s["head_dim"] != 128 or s.get("q_block_size", 128) != 128:
+            raise ValueError("MXFP4 requires BNSD, D=128 and 128x128 blocks")
+        if s.get("inner_precise", 4) not in (4, 5) or s.get("prefix", "none") != "none":
+            raise ValueError("MXFP4 requires APPROX or EXP without prefixes")
     if s.get("q_block_size", BLOCK_SHAPE[0]) <= 0:
         raise ValueError("sparse query block size must be positive")
     if not 0 <= s["seed"] < 2**63:
         raise ValueError("seed must be a nonnegative signed 64-bit integer")
-    if min(s[k] for k in ("batch_size", "num_query_heads", "num_kv_heads", "query_seq_len", "kv_seq_len")) <= 0:
+    if (
+        min(
+            s[k]
+            for k in (
+                "batch_size",
+                "num_query_heads",
+                "num_kv_heads",
+                "query_seq_len",
+                "kv_seq_len",
+            )
+        )
+        <= 0
+    ):
         raise ValueError("batch, heads and sequence lengths must be positive")
     if s["num_query_heads"] % s["num_kv_heads"] or s["head_dim"] not in (64, 128):
         raise ValueError("query heads must be divisible by KV heads; D must be 64 or 128")
@@ -92,7 +110,11 @@ def preview(s):
             "dtype": "int8",
         },
         "attention_out": {"shape": qshape, "dtype": s["output_dtype"]},
-        "softmax_lse": {"shape": qshape[:-1] + [1], "dtype": "float32", "defined": bool(s["softmax_lse_flag"])},
+        "softmax_lse": {
+            "shape": qshape[:-1] + [1],
+            "dtype": "float32",
+            "defined": bool(s["softmax_lse_flag"]),
+        },
     }
     if s.get("prefix", "none") != "none":
         detail["block_eff_rows"] = {
@@ -109,6 +131,16 @@ def preview(s):
             "shape": [sum(groups), nk, d, 2] if tnd else [b, nk, groups[0], d, 2],
             "dtype": "uint8",
         }
+    if s.get("precision") == "mxfp4":
+        for key, shape in (("query", qshape), ("key", kshape), ("value", kshape)):
+            detail[key] = {"shape": shape[:-1] + [d // 2], "dtype": "uint8 (packed E2M1)"}
+        for key in ("query", "key"):
+            del detail[key + "_scale"]
+            detail[key + "_dtype_scale"] = {
+                "shape": detail[key]["shape"][:-1] + [d // 32],
+                "dtype": "uint8",
+            }
+        detail["value_dtype_scale"] = {"shape": [b, nk, (k[0] + 63) // 64, d, 2], "dtype": "uint8"}
     return detail
 
 
@@ -118,10 +150,13 @@ def name(s):
     suffix = "" if prefix == "none" else "_" + prefix
     if prefix == "mixed":
         suffix += "_" + s.get("eff_rows", "preset")
-    if "inner_precise" in s:
+    tag = "mxfp8_" if s.get("precision") == "mxfp8" else ""
+    if s.get("precision") == "mxfp4":
+        tag = "mxfp4_approx_" if s.get("inner_precise", 4) == 4 else "mxfp4_exp_"
+    elif "inner_precise" in s:
         suffix += f"_p{s['inner_precise']}"
     return (
-        f"{'mxfp8_' if s.get('precision') == 'mxfp8' else ''}{s['layout']}_B{s['batch_size']}_N{s['num_query_heads']}-{s['num_kv_heads']}_"
+        f"{tag}{s['layout']}_B{s['batch_size']}_N{s['num_query_heads']}-{s['num_kv_heads']}_"
         f"Q{s['query_seq_len']}_KV{s['kv_seq_len']}_D{s['head_dim']}_{s['output_dtype']}_"
         f"lse{s['softmax_lse_flag']}_{s['distribution']}_{s['special']}{block}{suffix}"
     )
@@ -170,7 +205,7 @@ def make_source_inputs(s):
     gen = torch.Generator(device="cpu").manual_seed(s["seed"])
     parameters, src = {}, {}
     for key in ("query", "key", "value"):
-        shape = spec[key]["shape"]
+        shape = [*spec[key]["shape"][:-1], s["head_dim"]]
         if s["special"] == "constant_value":
             value = int(key == "value")
             params = {"distribution": "constant", "value": value}
@@ -292,11 +327,20 @@ def make_prod_eff_rows(mask, prefix, eff_rows, seed, block_shape=BLOCK_SHAPE):
 
 
 def make_inputs(s):
-    """Encode Q/K per 64 actual tokens and V per channel on the CPU."""
+    """Encode the selected precision on the CPU before copying to the DUT."""
     import torch
 
     src, mask, parameters = make_source_inputs(s)
     spec = preview(s)
+    if s.get("precision") == "mxfp4":
+        from tests.ops.eagle_quant_block_sparse_attention.mxfp4_attention_common import (
+            packed_inputs,
+            prepare_quantized_qkv,
+        )
+
+        packed = prepare_quantized_qkv(*(src[key].float() for key in ("query", "key", "value")))
+        parameters["encoding"] = "CPU E2M1/group32/E8M0; Q/K along D; V per channel then along KV"
+        return {key: x.contiguous() for key, x in packed_inputs(packed, mask).items()}, parameters
     data = {"block_sparse_mask": mask}
     if s.get("prefix", "none") != "none":
         data["block_eff_rows"] = make_prod_eff_rows(
@@ -393,7 +437,13 @@ def metadata(data, s, parameters):
 def dut(data, s):
     import torch
 
-    return torch.ops.mindiesd.eagle_quant_block_sparse_attention(**data, **attributes(s), output_dtype=output_dtype(s))
+    attrs = attributes(s)
+    if s.get("precision") == "mxfp4":
+        import torch_npu
+
+        for key in ("query", "key", "value"):
+            attrs[key + "_dtype"] = torch_npu.float4_e2m1fn_x2
+    return torch.ops.mindiesd.eagle_quant_block_sparse_attention(**data, **attrs, output_dtype=output_dtype(s))
 
 
 def contract(outputs, s, finite=True):
@@ -579,6 +629,13 @@ def golden(data, s, staged=False):
         raise ValueError("staged golden must run on CPU")
     if not staged and data["query"].device.type != "npu":
         raise ValueError("large golden must run on the same NPU as DUT")
+    if s.get("precision") == "mxfp4":
+        from tests.ops.eagle_quant_block_sparse_attention.mxfp4_attention_common import (
+            production_reference,
+        )
+
+        out, lse = production_reference(data, s.get("inner_precise", 4), _fixpipe_deq_scale(s["head_dim"] ** -0.5))
+        return out.to(output_dtype(s)), lse
     batch_out, batch_lse = [], []
     rows = data.get("block_eff_rows")
     q_block = s.get("q_block_size", BLOCK_SHAPE[0])
@@ -602,7 +659,11 @@ def golden(data, s, staged=False):
             kh = h // (s["num_query_heads"] // s["num_kv_heads"])
             row = 0
             while row < q.shape[1]:
-                end = min((row // QUANT_BLOCK + 1) * QUANT_BLOCK, (row // q_block + 1) * q_block, q.shape[1])
+                end = min(
+                    (row // QUANT_BLOCK + 1) * QUANT_BLOCK,
+                    (row // q_block + 1) * q_block,
+                    q.shape[1],
+                )
                 mask = data["block_sparse_mask"][b, h, row // q_block]
                 x = row // q_block
                 if rows is not None and staged:
@@ -687,7 +748,11 @@ def bit_difference(actual, expected):
             value, position = values.max(dim=0)
             if maxima[key][1] is None or value.item() > maxima[key][0]:
                 maxima[key] = (value.item(), start + indices[position].item())
-    result = {"changed_elements": count, "changed_ratio": count / max(1, a.numel()), "first_changed_flat_index": first}
+    result = {
+        "changed_elements": count,
+        "changed_ratio": count / max(1, a.numel()),
+        "first_changed_flat_index": first,
+    }
     for key, (value, index) in maxima.items():
         result[key] = value
         result[key + "_at"] = (
@@ -782,8 +847,16 @@ def compare(actual, reference, s, large=False):
     contract(actual, s)
     contract(reference, s)
     actual_named, reference_named = defined_outputs(actual, s), defined_outputs(reference, s)
+    fp4 = s.get("precision") == "mxfp4"
     metrics = {
-        key: compare_output(value, reference_named[key], key, "fp8_e4m3" if key == "O" else "fp16", large)
+        key: compare_output(
+            value,
+            reference_named[key],
+            key,
+            "fp4_e2m1" if fp4 else ("fp8_e4m3" if key == "O" else "fp16"),
+            large,
+            basis="E2M1 P requantization in both PV and row sums" if fp4 else None,
+        )
         for key, value in actual_named.items()
     }
     if s.get("prefix", "none") != "none":

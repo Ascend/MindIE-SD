@@ -106,6 +106,8 @@ def run_once(args):
         args.kv_seq_len,
         args.sparsity,
     )
+    if args.empty_last_block:
+        sparse_mask[:, -1, -1, :] = False
 
     (
         query_fp4,
@@ -142,7 +144,7 @@ def run_once(args):
         .contiguous()
     )
 
-    actual, _ = torch.ops.mindiesd.eagle_quant_block_sparse_attention(
+    actual, actual_lse = torch.ops.mindiesd.eagle_quant_block_sparse_attention(
         query=query_fp4.npu(),
         key=key_fp4.npu(),
         value=value_fp4.npu(),
@@ -155,7 +157,7 @@ def run_once(args):
         inner_precise=args.inner_precise,
         actual_seq_lengths=[args.q_seq_len] * args.batch,
         actual_seq_lengths_kv=[args.kv_seq_len] * args.batch,
-        softmax_lse_flag=0,
+        softmax_lse_flag=args.softmax_lse_flag,
         value_scale=value_level0_scale.squeeze(-2).npu(),
         query_dtype_scale=query_scale.npu(),
         key_dtype_scale=key_scale.npu(),
@@ -167,7 +169,7 @@ def run_once(args):
     )
     torch.npu.synchronize()
 
-    golden = simulate_mxfp4_flash_attention(
+    golden, golden_lse = simulate_mxfp4_flash_attention(
         query_fp4,
         query_scale,
         key_fp4,
@@ -177,7 +179,9 @@ def run_once(args):
         value_level0_scale,
         block_sparse_mask=sparse_mask,
         always_update=False,
+        inner_precise=args.inner_precise,
         useQMM=False,
+        return_lse=True,
     )
 
     passed, metrics = compare_tensors(
@@ -193,6 +197,24 @@ def run_once(args):
     )
     for name, value_metric in metrics.items():
         print(f"{name:>10}: {value_metric:.6e}")
+    if args.softmax_lse_flag:
+        if actual_lse.dtype != torch.float32 or actual_lse.shape != golden_lse.shape:
+            raise RuntimeError("LSE must be FP32 with shape [B, N, Sq, 1].")
+        empty = (~sparse_mask.any(dim=-1)).repeat_interleave(SPARSE_BLOCK_SIZE, dim=-1)
+        empty = empty[..., : args.q_seq_len].unsqueeze(-1)
+        actual_lse = actual_lse.cpu()
+        if not torch.equal(torch.isneginf(actual_lse), empty) or not torch.equal(torch.isneginf(golden_lse), empty):
+            raise RuntimeError("Expected -Inf LSE exactly at fully masked rows.")
+        if (~empty).any():
+            lse_passed, lse_metrics = compare_tensors(
+                actual_lse[~empty], golden_lse[~empty], args.lse_atol, args.lse_rtol, 0.0
+            )
+            print(f"LSE_RESULT={'PASS' if lse_passed else 'FAIL'}: {lse_metrics}")
+            passed &= lse_passed
+    if args.empty_last_block:
+        last_block = (args.q_seq_len - 1) // SPARSE_BLOCK_SIZE
+        if torch.count_nonzero(actual[:, -1, last_block * SPARSE_BLOCK_SIZE :]).item():
+            raise RuntimeError("Expected zero attention output at fully masked rows.")
     print(f"RESULT={'PASS' if passed else 'FAIL'}")
     return passed
 
@@ -200,6 +222,12 @@ def run_once(args):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inner-precise", type=int, choices=(4, 5), default=4, help="qmode2 softmax: 4=APPROX, 5=EXP")
+    parser.add_argument("--softmax-lse-flag", type=int, choices=(0, 1), default=1)
+    parser.add_argument(
+        "--empty-last-block", action="store_true", help="Fully mask the last query block of the last head"
+    )
+    parser.add_argument("--lse-atol", type=float, default=5e-3)
+    parser.add_argument("--lse-rtol", type=float, default=1e-4)
     parser.add_argument("--device-id", type=int, default=DEVICE_ID)
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--query-heads", type=int, default=2)

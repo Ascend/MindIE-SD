@@ -16,7 +16,6 @@ import math
 
 import torch
 import torch.nn.functional as F
-import torch_npu
 
 # ==========================================
 # 1. 基础量化工具定义
@@ -254,12 +253,16 @@ def simulate_mxfp4_flash_attention(
     block_sparse_mask=None,
     always_update=False,
     useQMM=False,
+    return_lse=False,
+    inner_precise=5,
 ):
     if Q_q_uint8.dim() == 4:
         B, N, S_q, _ = Q_q_uint8.shape
         d = Q_q_uint8.shape[-1] * 2
         N_kv = K_q_uint8.shape[1]
         O_out_all = torch.zeros((B, N, S_q, d), device=Q_q_uint8.device)
+        if return_lse:
+            lse_out_all = torch.empty((B, N, S_q, 1), device=Q_q_uint8.device)
         for b in range(B):
             for n in range(N):
                 n_kv = n * N_kv // N
@@ -273,7 +276,7 @@ def simulate_mxfp4_flash_attention(
                 else:
                     mask_bn = None
 
-                O_out_all[b, n] = simulate_mxfp4_flash_attention_sd(
+                result = simulate_mxfp4_flash_attention_sd(
                     Q_q_uint8[b, n],
                     Q_scale[b, n],
                     K_q_uint8[b, n_kv],
@@ -284,8 +287,14 @@ def simulate_mxfp4_flash_attention(
                     block_sparse_mask=mask_bn,
                     always_update=always_update,
                     useQMM=useQMM,
+                    inner_precise=inner_precise,
+                    return_lse=return_lse,
                 )
-        return O_out_all
+                if return_lse:
+                    O_out_all[b, n], lse_out_all[b, n] = result
+                else:
+                    O_out_all[b, n] = result
+        return (O_out_all, lse_out_all) if return_lse else O_out_all
     else:
         return simulate_mxfp4_flash_attention_sd(
             Q_q_uint8,
@@ -298,6 +307,8 @@ def simulate_mxfp4_flash_attention(
             block_sparse_mask=block_sparse_mask,
             always_update=always_update,
             useQMM=useQMM,
+            inner_precise=inner_precise,
+            return_lse=return_lse,
         )
 
 
@@ -312,7 +323,14 @@ def simulate_mxfp4_flash_attention_sd(
     block_sparse_mask=None,
     always_update=False,
     useQMM=False,
+    return_lse=False,
+    inner_precise=5,
 ):
+    if useQMM:
+        import torch_npu
+
+    if inner_precise not in (4, 5):
+        raise ValueError('MXFP4 inner_precise must be 4 or 5')
     # 获取伪量化的结果
     Q_q = unpack_uint8_to_fp4e2m1_fp32(Q_q_uint8, Q_scale, block_size=32)
     K_q = unpack_uint8_to_fp4e2m1_fp32(K_q_uint8, K_scale, block_size=32)
@@ -336,6 +354,8 @@ def simulate_mxfp4_flash_attention_sd(
 
     # 全局输出 HBM
     O_out = torch.zeros((seq_len_q, d), device=V_q.device)
+    if return_lse:
+        lse_out = torch.full((seq_len_q, 1), -torch.inf, device=V_q.device)
 
     # 外层循环：遍历 Q (硬件上这使得 M, L, O 驻留在长度极小的 128 SRAM 中)
     for i in range(0, seq_len_q, Br):
@@ -442,9 +462,18 @@ def simulate_mxfp4_flash_attention_sd(
 
                 M_his = M_new  # 保存状态供 mx_scale 及下个Tile计算
 
-            sub = m_aligned * tLN2 - tLNC
-            P_base = torch.exp(S_ij_blocks - sub)  # 保持half 精度计算
-            P_fp4 = pseudo_quant_fp4_e2m1(P_base).float()
+            if inner_precise == 4:
+                # Half subtraction, fused multiply-add rounded once to half, then masked Maxs.
+                centered = S_ij_blocks - (m_aligned * tLN2).half()
+                affine = (centered.float() * 2.603515625 + 7.8046875).half()
+                encoded = torch.where(affine >= -5.046875, affine.clamp_min(1), 0)
+                codes = encoded.trunc().clamp_max(7).long()
+                P_fp4 = _FP4_E2M1_POSITIVES.to(codes.device)[codes]
+            else:
+                # Match the kernel's FP16 rounding at each step before FP4 quantization.
+                sub = m_aligned.half() * tLN2 - tLNC
+                P_base = torch.exp(S_ij_blocks - sub)
+                P_fp4 = pseudo_quant_fp4_e2m1(P_base).float()
             mx_scale = torch.pow(2.0, (m_aligned - M_his.unsqueeze(1)).float())
 
             P_eff = ((P_fp4) * mx_scale).view(q_chunk_len, -1)
@@ -458,4 +487,7 @@ def simulate_mxfp4_flash_attention_sd(
         O_current *= V_max
         O_out[i : i + q_chunk_len] = O_current / torch.clamp(L_current, min=1e-12)
 
-    return O_out
+        if return_lse:
+            lse_out[i : i + q_chunk_len] = L_current.log() + M_his.float() * LN2 - tLNC.float()
+
+    return (O_out, lse_out) if return_lse else O_out

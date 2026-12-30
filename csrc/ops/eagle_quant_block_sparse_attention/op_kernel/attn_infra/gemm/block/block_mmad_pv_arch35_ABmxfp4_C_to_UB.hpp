@@ -147,6 +147,10 @@ struct BlockMmadTla<MmadAtlasA5BsaPVQMode2, L1TileShape_, L0TileShape_, float4_e
         vPaddingScaleFillParams.dstGap = 0;
         vPaddingScaleFillParams.initValue = MX_SCALE_ONE;
         AscendC::Fill(l1BSFillTensor, vPaddingScaleFillParams);
+        for (uint32_t i = 1; i < l1BBufNum; ++i) {
+            auto scaleSlot = l1BSTensor[i].template ReinterpretCast<uint16_t>();
+            AscendC::Fill(scaleSlot, vPaddingScaleFillParams);
+        }
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventId);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventId);
 

@@ -133,6 +133,7 @@ std::tuple<at::Tensor, at::Tensor> eagle_quant_block_sparse_attention_impl_npu(c
         "eagle_quant_block_sparse_attention: MXFP4 requires query/key/value dtype scales.");
     TORCH_CHECK(!isMxfp4 || value_scale.has_value(), "eagle_quant_block_sparse_attention: MXFP4 requires value_scale.");
     if (isMxfp4) {
+        TORCH_CHECK(q_input_layout == "BNSD", "MXFP4 qmode2 only supports BNSD layout.");
         CheckDequantScaleDtype("query_scale", query_scale);
         CheckDequantScaleDtype("key_scale", key_scale);
         CheckDequantScaleDtype("value_scale", value_scale);

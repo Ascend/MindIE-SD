@@ -15,6 +15,7 @@ from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_atten
     contract,
     dut,
     initialize,
+    input_hashes,
     make_inputs,
     make_source_inputs,
     metadata,
@@ -98,6 +99,7 @@ def main():
         print("DONE one CANN FP8 BSA forward; use msprof op Task Duration(us)", flush=True)
         return
     cpu, parameters = make_inputs(s)
+    print(json.dumps({"input_hashes": input_hashes(cpu)}), flush=True)
     print("START copying encoded inputs to physical NPU", flush=True)
     inputs = to_device(cpu, args.device_id)
     del cpu

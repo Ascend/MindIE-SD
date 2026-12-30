@@ -117,11 +117,11 @@ __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, 
 
 template <class InQKDtype, class InVDtype, class OUTPODType, class SMDtype, class REDtype, Format qFormat,
     Format kvFormat, int quantMode = 0, Epilogue::QMode2SoftmaxAlgo softmaxAlgo = Epilogue::QMode2SoftmaxAlgo::APPROX,
-    std::enable_if_t<quantMode == 2, int> = 0>
+    Epilogue::LseMode lseMode = Epilogue::LseMode::NONE, std::enable_if_t<quantMode == 2, int> = 0>
 __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR mask, GM_ADDR blockTables,
     GM_ADDR query_scale, GM_ADDR key_scale, GM_ADDR value_scale, GM_ADDR query_level0_scale, GM_ADDR key_level0_scale,
     GM_ADDR value_level0_scale, GM_ADDR o, GM_ADDR actualQseqlen, GM_ADDR actualKvseqlen, GM_ADDR blockSparseMask,
-    GM_ADDR workspace, GM_ADDR tiling) {
+    GM_ADDR workspace, GM_ADDR tiling, GM_ADDR lse = nullptr) {
     using ArchTag = Arch::AtlasA5;
     using ElementSparseMask = uint8_t;
     using ElementSparseIdx = int32_t;
@@ -177,7 +177,7 @@ __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, 
     using BlockMmadPV = Gemm::Block::BlockMmadTla<DispatchPolicyPV, L1TileShapePV, L0TileShapePV, ElementP, ElementV,
         ElementOTmp, void, TileCopyPV, TileMmadPV>;
     // rescale O
-    using DispatchPolicyRescaleO = Epilogue::EpilogueAtlasA5BsaQMode2RescaleO;
+    using DispatchPolicyRescaleO = Epilogue::EpilogueAtlasA5BsaQMode2RescaleO<lseMode>;
     using TileCopyRescaleO = Epilogue::Tile::TileCopyRescaleO<ArchTag, ElementO, LayoutO, LayoutOTmp>;
     using EpilogueRescaleO = Epilogue::Block::BlockEpilogue<DispatchPolicyRescaleO, ElementO, ElementOTmp, ElementS,
         TileCopyRescaleO, Arch::PositionL0C>;
@@ -185,8 +185,8 @@ __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, 
     using BsaRegularKernelArch35 = BsaRegularKernelArch35<BsaRegularKernelArch35QMode2, EpilogueMask2Idx, BlockMmadQK,
         EpilogueOnlineSoftmax, BlockMmadPV, EpilogueRescaleO, qFormat, kvFormat>;
     BsaKernelParamsArch35 params{q, k, v, mask, blockTables, query_scale, key_scale, value_scale, query_level0_scale,
-        key_level0_scale, value_level0_scale, actualQseqlen, actualKvseqlen, blockSparseMask, o,
-        nullptr /* softmaxLse */, workspace, tiling};
+        key_level0_scale, value_level0_scale, actualQseqlen, actualKvseqlen, blockSparseMask, o, lse, workspace,
+        tiling};
     BsaRegularKernelArch35 bsaRegularKernelArch35;
     bsaRegularKernelArch35(params);
 }

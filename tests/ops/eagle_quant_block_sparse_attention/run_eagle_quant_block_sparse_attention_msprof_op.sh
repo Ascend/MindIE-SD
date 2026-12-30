@@ -236,6 +236,8 @@ def run_batch(batch, args, plan):
                 str(s["softmax_lse_flag"]),
                 "--msprof-mode",
             ]
+            if s["impl"] == "mxfp4":
+                command += ["--inner-precise", str(s["inner_precise"])]
             if s["prefix"] != "none":
                 command += ["--prefix", s["prefix"]]
             if s["prefix"] == "mixed":

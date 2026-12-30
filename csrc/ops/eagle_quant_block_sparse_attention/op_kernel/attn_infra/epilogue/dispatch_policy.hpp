@@ -76,7 +76,8 @@ template <class Scaling, LseMode LSE_MODE_, LseFormat LSE_FORMAT_, bool Q_IS_TND
     using ArchTag = Arch::AtlasA5;
 };
 
-struct EpilogueAtlasA5BsaQMode2RescaleO {
+template <LseMode LSE_MODE_ = LseMode::NONE> struct EpilogueAtlasA5BsaQMode2RescaleO {
+    static constexpr LseMode LSE_MODE = LSE_MODE_;
     using ArchTag = Arch::AtlasA5;
 };
 

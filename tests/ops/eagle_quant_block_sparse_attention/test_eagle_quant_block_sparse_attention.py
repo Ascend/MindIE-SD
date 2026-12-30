@@ -7,6 +7,7 @@ import math
 import pytest
 import torch
 from tests.ops.device_support import init_test_device, require_support
+from tests.ops.eagle_quant_block_sparse_attention import mxfp4_attention_common as fp4
 from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_attention_accuracy_common import (
     OP,
     _double_cast_reference,
@@ -28,190 +29,8 @@ from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_atten
     scenario,
     to_device,
 )
+from tests.ops.eagle_quant_block_sparse_attention.eqbsa_small_cases import CASES
 from tests.ops.eagle_quant_block_sparse_attention.eqbsa_state import save, small_device_identity
-
-# Twelve random cases, uniform/normal split 6:6; cross-select instead of a product.
-CASES = [
-    scenario(
-        batch_size=1,
-        num_query_heads=2,
-        num_kv_heads=2,
-        query_seq_len=256 + (i % 2),
-        kv_seq_len=256 + (i % 2),
-        head_dim=128 if i < 4 else 64,
-        layout="BNSD" if i % 4 < 2 else "TND",
-        output_dtype="bf16" if i % 2 == 0 else "fp16",
-        distribution="uniform" if i % 2 == 0 else "normal",
-        seed=20260811 + i,
-    )
-    for i in range(8)
-]
-CASES += [
-    scenario(
-        batch_size=2,
-        num_query_heads=4,
-        num_kv_heads=1,
-        query_seq_len=257,
-        kv_seq_len=513,
-        head_dim=128,
-        layout="BNSD" if i < 2 else "TND",
-        output_dtype="fp16" if i % 2 else "bf16",
-        distribution="normal" if i % 2 else "uniform",
-        seed=20260900 + i,
-        **({"query_lengths": [257, 256], "kv_lengths": [513, 512]} if i >= 2 else {}),
-    )
-    for i in range(4)
-]
-# Dense 512/513 keys exercise the fused 512-column softmax and online max rescaling.
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=2,
-        num_kv_heads=1,
-        query_seq_len=256,
-        kv_seq_len=513,
-        head_dim=128,
-        layout=layout,
-        output_dtype="bf16",
-        special=special,
-        distribution="uniform" if layout == "BNSD" else "normal",
-    )
-    for layout in ("BNSD", "TND")
-    for special in ("dense", "zero", "empty", "partial_empty")
-]
-
-# Sparse Q blocks can start inside a 64-token quantization group or straddle its boundary.
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=2,
-        num_kv_heads=1,
-        query_seq_len=q_len,
-        kv_seq_len=385,
-        head_dim=64,
-        layout=layout,
-        output_dtype="fp16",
-        distribution="uniform",
-        special="q_scale_groups",
-        q_block_size=q_block,
-    )
-    for layout in ("BNSD", "TND")
-    for q_block, q_len in ((32, 128), (96, 225), (65, 137))
-]
-
-# Exercise both sides of every AIV split boundary, with real and empty final tiles.
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=2,
-        num_kv_heads=2,
-        query_seq_len=256 + tail,
-        kv_seq_len=513,
-        head_dim=64 if i % 2 == 0 else 128,
-        layout=layout,
-        output_dtype="fp16" if i % 2 == 0 else "bf16",
-        special="empty" if i % 3 == 0 else "dense",
-        distribution="uniform" if layout == "BNSD" else "normal",
-        seed=20261000 + i,
-    )
-    for layout in ("BNSD", "TND")
-    for i, tail in enumerate((1, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128))
-]
-# Four gathered KV tiles wrap the three-slot pipeline and exercise middle rescaling at D=64.
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=2,
-        num_kv_heads=1,
-        query_seq_len=129,
-        kv_seq_len=1537,
-        head_dim=64,
-        layout=layout,
-        output_dtype="bf16",
-        special="dense",
-        distribution="uniform" if layout == "BNSD" else "normal",
-    )
-    for layout in ("BNSD", "TND")
-]
-
-# More than one task per core, with a three-tile period mixing empty and nonempty rows.
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=64,
-        num_kv_heads=1,
-        query_seq_len=257,
-        kv_seq_len=129,
-        head_dim=64,
-        layout=layout,
-        output_dtype="bf16",
-        special="partial_empty",
-        distribution="uniform" if layout == "BNSD" else "normal",
-    )
-    for layout in ("BNSD", "TND")
-]
-
-
-# Padded nRound=512 must mask dequantized logits in both DN32 query blocks.
-# Reuse the failing negative-logit seed; zero logits independently check valid-key counts.
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=2,
-        num_kv_heads=2,
-        query_seq_len=288,
-        kv_seq_len=497 if special == "dense" else 511,
-        head_dim=64 if special == "dense" else 128,
-        layout=layout,
-        output_dtype="fp16" if special == "dense" else "bf16",
-        special=special,
-        distribution="normal",
-        seed=20261002,
-    )
-    for layout in ("BNSD", "TND")
-    for special in ("dense", "zero")
-]
-
-
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=1,
-        num_kv_heads=1,
-        query_seq_len=size,
-        kv_seq_len=size,
-        head_dim=64,
-        special="constant_value",
-    )
-    for size in (256, 257)
-]
-# Exercise all layout/output keys, aligned and ragged blocks, and empty rows for fixed-scale P.
-CASES += [dict(s, precision="mxfp8") for s in CASES if s["special"] != "q_scale_groups"]
-# Identical inputs across modes, both layouts/output types, and LSE off/on.
-CASES += [dict(s, inner_precise=6) for s in CASES[:4]]
-
-
-# Prefix presence must preserve the upstream O identity between LSE modes.
-CASES += [
-    scenario(
-        batch_size=1,
-        num_query_heads=2,
-        num_kv_heads=1,
-        query_seq_len=257,
-        kv_seq_len=513,
-        head_dim=dim,
-        precision="mxfp8",
-        layout=layout,
-        prefix=prefix,
-        eff_rows=mode,
-    )
-    for layout, dim, prefix, mode in [
-        ("BNSD", 64, "full", "preset"),
-        ("BNSD", 128, "mixed", "preset"),
-        ("TND", 64, "mixed", "uniform1-128"),
-        ("TND", 128, "mixed", "q128_kv96"),
-    ]
-]
 
 
 @pytest.fixture(scope="module", name="device")
@@ -826,6 +645,184 @@ def test_mxfp8_block_eff_rows_v_slot_reuse(device, record_property):
     assert torch.count_nonzero(live[:, 0]) == 0, "ping: contribution from an internal KV gap"
     assert torch.count_nonzero(live[:, 1]) == 0, "pong: contribution from the 64-row MX tail"
     torch.testing.assert_close(live[:, 2:], torch.ones_like(live[:, 2:]), rtol=0.01, atol=0)
+
+
+def _check_mxfp4(inputs, mask, algo, expected, record_property):
+    off, _ = fp4.invoke(inputs, algo, 0)
+    on, lse = fp4.invoke(inputs, algo, 1)
+    metrics = fp4.check_outputs(off, on, lse, expected, mask, inputs["output_dtype"])
+    record_property("metrics", metrics)
+    return on.cpu(), lse.cpu()
+
+
+def _fake_inputs(mode, inputs):
+    return {k: mode.from_tensor(v) if isinstance(v, torch.Tensor) else v for k, v in inputs.items()}
+
+
+@pytest.mark.parametrize("algo,flag", [(4, 0), (4, 1), (5, 0), (5, 1)])
+@pytest.mark.parametrize("dim,block", [(64, [128, 128]), (128, [64, 128]), (128, [128, 512])])
+def test_mxfp4_reject_unsupported_shape(device, algo, flag, dim, block):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    packed, mask = fp4.make_case(1, 1, 1, 128, 512, "dense", head_dim=dim)
+    inputs = fp4.device_inputs(packed, mask, torch.bfloat16)
+    inputs["block_shape"] = block
+    inputs["block_sparse_mask"] = torch.ones(1, 1, 128 // block[0], 512 // block[1], dtype=torch.int8, device="npu")
+    with FakeTensorMode() as mode:
+        with pytest.raises(RuntimeError, match="headDim 128" if dim != 128 else "block_shape"):
+            fp4.invoke(_fake_inputs(mode, inputs), algo, flag)
+    torch.npu.synchronize()
+    # Keep expected tiling failures off the asynchronous task queue.
+    with torch.npu.stream(torch.npu.SyncLaunchStream()):
+        with pytest.raises(RuntimeError, match="call aclnnEagleQuantBlockSparseAttention failed"):
+            fp4.invoke(inputs, algo, flag)
+
+
+@pytest.mark.parametrize("flag", [0, 1])
+def test_mxfp4_fake_bnsd(device, flag):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    packed, mask = fp4.make_case(1, 2, 1, 128, 512, "dense")
+    inputs = fp4.device_inputs(packed, mask, torch.bfloat16)
+    real = fp4.invoke(inputs, 4, flag)
+    with FakeTensorMode() as mode:
+        fake = _fake_inputs(mode, inputs)
+        for explicit_block in (True, False):
+            if not explicit_block:
+                del fake["block_shape"]
+            outputs = fp4.invoke(fake, 4, flag)
+            assert [(t.shape, t.dtype) for t in outputs] == [(t.shape, t.dtype) for t in real]
+        with pytest.raises(RuntimeError, match="softmax_lse_flag"):
+            fp4.invoke(fake, 4, 2)
+
+
+@pytest.mark.parametrize("algo", [4, 5])
+@pytest.mark.parametrize("flag", [0, 1])
+def test_mxfp4_reject_tnd(device, algo, flag):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    packed, mask = fp4.make_case(1, 2, 2, 64, 128, "normal")
+    inputs = fp4.device_inputs(packed, mask, torch.float16)
+    fp4.invoke(inputs, algo, flag)
+    torch.npu.synchronize()
+
+    for key in (
+        "query",
+        "key",
+        "value",
+        "query_dtype_scale",
+        "key_dtype_scale",
+        "value_dtype_scale",
+    ):
+        inputs[key] = inputs[key][0].transpose(0, 1).contiguous()
+    with FakeTensorMode() as mode:
+        fake = _fake_inputs(mode, inputs)
+        for q_layout, kv_layout in (("TND", "TND"), ("BNSD", "TND"), ("TND", "BNSD")):
+            with pytest.raises(RuntimeError, match="MXFP4 only supports BNSD"):
+                fp4.invoke(dict(fake, q_input_layout=q_layout, kv_input_layout=kv_layout), algo, flag)
+        with pytest.raises(RuntimeError, match="rank-4"):
+            fp4.invoke(fake, algo, flag)
+    inputs.update(q_input_layout="TND", kv_input_layout="TND")
+    with pytest.raises(RuntimeError, match="MXFP4 qmode2 only supports BNSD layout"):
+        fp4.invoke(inputs, algo, flag)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+@pytest.mark.parametrize("algo", [4, 5])
+@pytest.mark.parametrize("kind", ["normal", "uniform", "scales"])
+def test_mxfp4_main_path(device, kind, algo, dtype, record_property):
+    packed, mask = fp4.make_case(2, 4, 2, 129, 513, kind)
+    inputs = fp4.device_inputs(packed, mask, getattr(torch, dtype))
+    _check_mxfp4(inputs, mask, algo, fp4.reference(packed, mask, algo), record_property)
+
+
+@pytest.mark.parametrize("algo", [4, 5])
+@pytest.mark.parametrize(
+    "kind,sq,sk",
+    [
+        ("rounding", 1, 1),
+        ("zero", 65, 257),
+        ("empty", 63, 257),
+        ("empty", 64, 257),
+        ("empty", 65, 257),
+        ("empty", 193, 257),
+        ("steady", 65, 768),
+        ("update", 65, 768),
+    ],
+)
+def test_mxfp4_boundaries(device, kind, sq, sk, algo, record_property):
+    packed, mask = fp4.make_case(1, 4, 4, sq, sk, kind)
+    inputs = fp4.device_inputs(packed, mask, torch.float16)
+    out, lse = _check_mxfp4(inputs, mask, algo, fp4.reference(packed, mask, algo), record_property)
+    if kind == "zero":
+        for head, count in enumerate((1, 129, 257)):
+            torch.testing.assert_close(
+                lse[:, head], torch.full_like(lse[:, head], math.log(6 * count) - 1.9599609375), atol=5e-3, rtol=1e-4
+            )
+            assert torch.equal(out[:, head], (1 - 2 * (torch.arange(128) % 2)).expand_as(out[:, head]))
+
+
+@pytest.mark.parametrize("algo", [4, 5])
+@pytest.mark.parametrize("sk", [1152, 1280])
+@pytest.mark.parametrize("updating_aiv", [0, 1])
+def test_mxfp4_one_sided_rescale_slot_reuse(device, algo, sk, updating_aiv, record_property):
+    packed, mask, unchanged = fp4.make_one_sided_rescale_case(sk, updating_aiv)
+    inputs = fp4.device_inputs(packed, mask, torch.float16)
+    out, lse = _check_mxfp4(inputs, mask, algo, fp4.reference(packed, mask, algo), record_property)
+
+    # Zero logits give every token the same FP4 weight of 6, including the first 1024.
+    expected_o = (1024 + 2 * (sk - 1024)) / sk
+    expected_lse = math.log(6 * sk) - 1.9599609375
+    torch.testing.assert_close(out[:, :, unchanged], torch.full_like(out[:, :, unchanged], expected_o))
+    torch.testing.assert_close(
+        lse[:, :, unchanged], torch.full_like(lse[:, :, unchanged], expected_lse), atol=5e-3, rtol=1e-4
+    )
+
+
+@pytest.mark.parametrize("algo", [4, 5])
+@pytest.mark.parametrize("sk", [257, 320, 321, 513, 576, 577, 769, 1025, 10753])
+def test_mxfp4_v_scale_tail(device, sk, algo, record_property):
+    # Dense KV reaches all four rotating PV slots, including a wrap and a 10K sequence.
+    packed, mask = fp4.make_case(2, 4, 2, 65, sk, "dense")
+    inputs = fp4.device_inputs(packed, mask, torch.float16)
+    _check_mxfp4(inputs, mask, algo, fp4.reference(packed, mask, algo), record_property)
+
+
+@pytest.mark.parametrize("algo", [4, 5])
+def test_mxfp4_masked_kv_invariance(device, algo, record_property):
+    packed, mask = fp4.make_case(1, 4, 2, 65, 257, "dense")
+    mask[..., 1] = False
+    expected = fp4.reference(packed, mask, algo)
+    inputs = fp4.device_inputs(packed, mask, torch.float16)
+    baseline = _check_mxfp4(inputs, mask, algo, expected, record_property)
+    # Negate both E2M1 nibbles only in the hidden block. Keep all scales and visible bytes fixed.
+    for tensor in (packed[2], packed[4]):
+        tensor[:, :, 128:256].bitwise_xor_(0x88)
+    inputs = fp4.device_inputs(packed, mask, torch.float16)
+    changed = _check_mxfp4(inputs, mask, algo, expected, record_property)
+    for actual, original in zip(changed, baseline):
+        assert fp4.identical(actual, original)
+
+
+def _sparse_table(mask, width):
+    table = torch.full((*mask.shape[:-1], width), -1, dtype=torch.int32)
+    for row, dst in zip(mask.flatten(0, -2), table.flatten(0, -2)):
+        indices = row.nonzero().flatten()
+        dst[: len(indices)] = indices
+    return table
+
+
+@pytest.mark.parametrize("kind,sk", [("table", 513), ("scan", 129 * 128)])
+def test_mxfp4_sparse_table(device, kind, sk, record_property):
+    packed, mask = fp4.make_case(1, 4, 2, 65, sk, kind)
+    inputs = fp4.device_inputs(packed, mask, torch.float16)
+    expected = fp4.reference(packed, mask, 4)
+    original = _check_mxfp4(inputs, mask, 4, expected, record_property)
+    for width in sorted({mask.size(-1), int(mask.sum(-1).max())}):
+        inputs["block_sparse_mask"] = _sparse_table(mask, width).npu()
+        outputs = _check_mxfp4(inputs, mask, 4, expected, record_property)
+        for actual, baseline in zip(outputs, original):
+            assert fp4.identical(actual, baseline), f"{kind} table width={width}"
 
 
 def test_int8_probability_modes_reject_non_int8_key(device):

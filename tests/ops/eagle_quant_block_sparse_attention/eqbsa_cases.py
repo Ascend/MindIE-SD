@@ -4,8 +4,9 @@
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from itertools import product
+from pathlib import Path
 
 from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_attention_accuracy_common import (
     PRODUCTION,
@@ -15,12 +16,16 @@ from tests.ops.eagle_quant_block_sparse_attention.eagle_quant_block_sparse_atten
     validate,
 )
 from tests.ops.eagle_quant_block_sparse_attention.eqbsa_state import read
-from tests.ops.eagle_quant_block_sparse_attention.performance_config import MIXED_EFF_ROWS, attention_warmup
+from tests.ops.eagle_quant_block_sparse_attention.performance_config import (
+    MIXED_EFF_ROWS,
+    attention_warmup,
+)
 
 KERNELS = {
     "cann_fp8_bsa": "BlockSparseAttention",
     "eqbsa": "EagleQuantBlockSparseAttention",
     "mxfp8": "EagleQuantBlockSparseAttention",
+    "mxfp4": "EagleQuantBlockSparseAttention",
 }
 CANN_BLOCK_Q, CANN_BLOCK_KV = 128, 256
 DEFAULT_TEST_COUNT = 3  # Independent captures per scenario on Ascend 950.
@@ -33,7 +38,7 @@ def cann_supported(plan):
 def impl_list(value):
     impls = [v.strip() for v in value.split(",")]
     if len(set(impls)) != len(impls) or any(impl not in KERNELS for impl in impls):
-        raise argparse.ArgumentTypeError("expected distinct implementations from cann_fp8_bsa, eqbsa, mxfp8")
+        raise argparse.ArgumentTypeError("expected distinct implementations from cann_fp8_bsa, eqbsa, mxfp8, mxfp4")
     return impls
 
 
@@ -64,21 +69,47 @@ def selections(plan, perf=False):
     # Keep both upstream LSE paths, and exercise each distinct prefix distribution once.
     requested_flag = plan.get("softmax_lse_flag")
     template = [("none", "preset", 0, "uniform"), ("none", "preset", 1, "normal")]
-    impls = (
-        plan.get("impls", ["eqbsa"])
-        if perf
-        else (
-            ["eqbsa", "mxfp8"]
-            if plan.get("precision") is None
-            else ["mxfp8" if plan["precision"] == "mxfp8" else "eqbsa"]
-        )
-    )
+    if perf:
+        impls = plan.get("impls", ["eqbsa"])
+    elif plan.get("precision"):
+        impls = ["eqbsa" if plan["precision"] == "int8" else plan["precision"]]
+    else:
+        impls = ["eqbsa", "mxfp8", "mxfp4"]
     result = []
     for impl in impls:
+        if impl == "mxfp4":
+            if (
+                plan["layout"] != "BNSD"
+                or plan["head_dim"] != 128
+                or plan.get("prefix") not in (None, "none")
+                or plan.get("eff_rows")
+            ):
+                continue
+            algorithms = [plan["inner_precise"]] if plan.get("inner_precise") else [4, 5]
+            distributions = [plan["distribution"]] if plan.get("distribution") else ["normal", "uniform"]
+            flags = (0, 1) if requested_flag is None else (requested_flag,)
+            for algo, distribution, flag in product(algorithms, distributions, flags):
+                result.append(
+                    scenario(
+                        **base,
+                        impl=impl,
+                        precision=impl,
+                        prefix="none",
+                        eff_rows="preset",
+                        inner_precise=algo,
+                        distribution=distribution,
+                        softmax_lse_flag=flag,
+                    )
+                )
+            continue
         scenes = template if impl != "cann_fp8_bsa" else template[:1]
         if impl == "mxfp8":
             modes = (plan["eff_rows"],) if plan.get("eff_rows") else MIXED_EFF_ROWS
-            scenes = [*scenes, ("full", "preset", 0, "uniform"), *(("mixed", mode, 0, "normal") for mode in modes)]
+            scenes = [
+                *scenes,
+                ("full", "preset", 0, "uniform"),
+                *(("mixed", mode, 0, "normal") for mode in modes),
+            ]
         for prefix, mode, flag, distribution in scenes:
             if plan.get("prefix") not in (None, prefix) or (plan.get("eff_rows") and prefix != "mixed"):
                 continue
@@ -111,12 +142,17 @@ def parser(kind):
     defaults = dict(PRODUCTION, softmax_lse_flag=None, distribution="normal" if kind != "accuracy" else None)
     p = argparse.ArgumentParser(
         allow_abbrev=False,
-        description=f"EQBSA {kind}: mode 4 (default) uses INT8 Q/K + FP8 V, or MXFP8 Q/K/V + P multiplier 448 and cube P scale 1",
+        description=f"EQBSA {kind}: INT8, MXFP8 or MXFP4 (APPROX/EXP, BNSD D=128)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    defaults.update(prefix=None, eff_rows=None)
+    defaults.update(prefix=None, eff_rows=None, inner_precise=None)
+    p.add_argument("--inner-precise", type=int, choices=(4, 5), help="MXFP4 only: 4 APPROX or 5 EXP")
     p.add_argument("--prefix", choices=("none", "full", "mixed"), help="Filter by MXFP8 block prefixes")
-    p.add_argument("--eff-rows", choices=(*MIXED_EFF_ROWS, "preset"), help="Select one mixed Q/KV prefix distribution")
+    p.add_argument(
+        "--eff-rows",
+        choices=(*MIXED_EFF_ROWS, "preset"),
+        help="Select one mixed Q/KV prefix distribution",
+    )
     for key, default in PRODUCTION.items():
         opts = (
             {"type": int}
@@ -131,26 +167,43 @@ def parser(kind):
         help="EQBSA LSE mode; default: 0 for one forward, both 0 and 1 in a batch",
     )
     if kind == "accuracy":
-        p.add_argument("--precision", choices=("int8", "mxfp8"), help="EQBSA input precision; default: INT8 and MXFP8")
+        p.add_argument(
+            "--precision",
+            choices=("int8", "mxfp8", "mxfp4"),
+            help="EQBSA input precision; default: all compatible precisions",
+        )
         defaults.update(precision=None)
         p.add_argument(
             "--distribution",
             choices=("normal", "uniform"),
             help="override the input distribution for the selected scenes",
         )
-        p.add_argument("--device-id", type=int, nargs="+", help="distinct physical cards; default: auto-select one")
-        p.add_argument("--mode", choices=("all", "accuracy", "stress"), help="default: all accuracy, then all stress")
+        p.add_argument(
+            "--device-id",
+            type=int,
+            nargs="+",
+            help="distinct physical cards; default: auto-select one",
+        )
+        p.add_argument(
+            "--mode",
+            choices=("all", "accuracy", "stress"),
+            help="default: all accuracy, then all stress",
+        )
         p.add_argument("--stress-runs", type=int, help="default: 1000, baseline excluded")
         defaults.update(mode="all", stress_runs=1000)
     else:
         p.add_argument("--device-id", type=int, help="one physical card only")
         if kind == "perf":
             selection = p.add_mutually_exclusive_group()
-            selection.add_argument("--precision", choices=("int8", "mxfp8"), help="select only this EQBSA precision")
+            selection.add_argument(
+                "--precision",
+                choices=("int8", "mxfp8", "mxfp4"),
+                help="select only this EQBSA precision",
+            )
             selection.add_argument(
                 "--impls",
                 type=impl_list,
-                help="ordered CSV; default: cann_fp8_bsa,eqbsa,mxfp8 for B1/BNSD/BF16, otherwise eqbsa,mxfp8",
+                help="ordered CSV; default: all compatible workloads",
             )
             p.add_argument(
                 "--test-count",
@@ -158,17 +211,32 @@ def parser(kind):
                 help=f"default: {DEFAULT_TEST_COUNT} independent captures per scene on Ascend 950",
             )
             p.add_argument(
-                "--warm-up", "--warmup", type=int, help="by sqrt(Q*KV): <20000:20, <30000:10, <50000:2, otherwise:1"
+                "--warm-up",
+                "--warmup",
+                type=int,
+                help="by sqrt(Q*KV): <20000:20, <30000:10, <50000:2, otherwise:1",
             )
             defaults.update(test_count=DEFAULT_TEST_COUNT, warm_up=None, impls=list(KERNELS))
         else:
             p.add_argument("--impl", choices=tuple(KERNELS), help="single target workload; default: eqbsa")
             defaults.update(impls=["eqbsa"], softmax_lse_flag=0, single_forward=True)
-            p.add_argument("--msprof-mode", action="store_true", help="one target call, also the default behavior")
+            p.add_argument(
+                "--msprof-mode",
+                action="store_true",
+                help="one target call, also the default behavior",
+            )
     if kind != "profile":
-        p.add_argument("--resume", help="restore immutable batch and committed results; omitted values use old plan")
+        p.add_argument(
+            "--resume",
+            help="restore immutable batch and committed results; omitted values use old plan",
+        )
         p.add_argument("--output-dir", "--output", help="new, previously unused batch directory")
-    p.add_argument("--dry-run", "--list-cases", action="store_true", help="preview without NPU access or result files")
+    p.add_argument(
+        "--dry-run",
+        "--list-cases",
+        action="store_true",
+        help="preview without NPU access or result files",
+    )
     lines = ["Available complete scene tuples:"]
     examples = selections(defaults, perf=kind != "accuracy")
     for s in examples:
@@ -179,6 +247,8 @@ def parser(kind):
             selector += f" --precision {s['precision']} --distribution {s['distribution']}"
         else:
             selector += f" --{'impls' if kind == 'perf' else 'impl'} {s['impl']}"
+        if s["impl"] == "mxfp4":
+            selector += f" --inner-precise {s['inner_precise']}"
         if s["impl"] == "mxfp8":
             selector += f" --prefix {s['prefix']}"
             if s["prefix"] == "mixed":
@@ -210,7 +280,7 @@ def parse(kind, argv=None):
     saved = read(Path(resume) / "plan.json")["parameters"] if resume else None
     plan = dict(saved or defaults)
     if kind == "perf" and args.precision:
-        args.impls = ["mxfp8" if args.precision == "mxfp8" else "eqbsa"]
+        args.impls = ["eqbsa" if args.precision == "int8" else args.precision]
     for key in defaults:
         value = getattr(args, key, None)
         if value is not None:
@@ -237,7 +307,28 @@ def parse(kind, argv=None):
     if kind == "profile" and args.impl:
         plan["impls"] = [args.impl]
     if kind == "perf" and not resume and args.impls is None and not cann_supported(plan):
-        plan["impls"] = ["eqbsa", "mxfp8"]
+        plan["impls"] = ["eqbsa", "mxfp8", "mxfp4"]
+    if plan.get("inner_precise") is not None:
+        if kind == "accuracy":
+            if plan.get("precision") not in (None, "mxfp4"):
+                p.error("--inner-precise requires MXFP4")
+            plan["precision"] = "mxfp4"
+        else:
+            if (saved or getattr(args, "impls", None) or getattr(args, "impl", None)) and plan["impls"] != ["mxfp4"]:
+                p.error("--inner-precise requires MXFP4")
+            plan["impls"] = ["mxfp4"]
+    if plan.get("precision") == "mxfp4" or "mxfp4" in plan.get("impls", []):
+        if plan["layout"] != "BNSD" or plan["head_dim"] != 128:
+            if (
+                plan.get("precision") == "mxfp4"
+                or getattr(args, "impls", None)
+                or getattr(args, "impl", None)
+                or plan.get("inner_precise")
+            ):
+                p.error("MXFP4 requires BNSD and head-dim 128")
+            plan["impls"].remove("mxfp4")
+    if kind == "profile" and plan["impls"] == ["mxfp4"] and plan["inner_precise"] is None:
+        plan["inner_precise"] = 4
     if "cann_fp8_bsa" in plan.get("impls", []):
         if not cann_supported(plan):
             p.error("cann_fp8_bsa requires batch-size 1, BNSD layout and bf16 output")

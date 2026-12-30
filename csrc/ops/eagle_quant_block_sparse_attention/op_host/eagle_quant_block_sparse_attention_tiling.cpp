@@ -232,6 +232,10 @@ ge::graphStatus BSATiling::CheckQKVDtype(gert::TilingContext *bsaContext) {
     }
 
     if (dataType_ == ge::DT_FLOAT4_E2M1) {
+        if (qInputLayout_ != RFAQInputLayout::BNSD_Q || kvCacheLayout_ != RFAKvCacheLayout::BNSD) {
+            OP_LOGE(bsaContext->GetNodeName(), "MXFP4 qmode2 only supports BNSD layout.");
+            return ge::GRAPH_FAILED;
+        }
         if (kDataType != ge::DT_FLOAT4_E2M1 || vDataType_ != ge::DT_FLOAT4_E2M1) {
             OP_LOGE(bsaContext->GetNodeName(), "MXFP4 mode requires query/key/value to all use float4_e2m1.");
             return ge::GRAPH_FAILED;
@@ -308,7 +312,10 @@ ge::graphStatus BSATiling::CheckQKVDimVal(
             kHeads, vHeads, kvHeads_);
         return ge::GRAPH_FAILED;
     }
-    // temporary regulations of D
+    if (dataType_ == ge::DT_FLOAT4_E2M1 && embeddingSize_ != VALID_EMBEDDING_SIZE_128) {
+        OP_LOGE(bsaContext->GetNodeName(), "MXFP4 requires headDim 128, but got %u.", embeddingSize_);
+        return ge::GRAPH_FAILED;
+    }
     if ((embeddingSize_ != VALID_EMBEDDING_SIZE_128) && (embeddingSize_ != VALID_EMBEDDING_SIZE_64)) {
         OP_LOGE(bsaContext->GetNodeName(), "The supported headDim so far is 64 or 128, but got %u.", embeddingSize_);
         return ge::GRAPH_FAILED;
@@ -491,7 +498,11 @@ ge::graphStatus BSATiling::CheckSparsePattern(gert::TilingContext *bsaContext, c
             blockShapeX_, blockShapeY_);
         return ge::GRAPH_FAILED;
     }
-    // temporary regulation of blockShapeY
+    if (dataType_ == ge::DT_FLOAT4_E2M1 && (blockShapeX_ != defaultShape || blockShapeY_ != defaultShape)) {
+        OP_LOGE(bsaContext->GetNodeName(), "MXFP4 requires BlockShape [128, 128], but got [%ld, %ld].", blockShapeX_,
+            blockShapeY_);
+        return ge::GRAPH_FAILED;
+    }
     if (blockShapeY_ % defaultShape != 0) {
         OP_LOGE(bsaContext->GetNodeName(),
             "BlockShape elem1 must be a multiple of 128 so far, "

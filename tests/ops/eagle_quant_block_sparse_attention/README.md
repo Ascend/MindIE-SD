@@ -1,4 +1,46 @@
-# EQBSA INT8 和 MXFP8 测试
+# EQBSA 测试
+
+## MXFP4 BNSD
+
+本轮精度和稳定性结果见[测试报告](eagle_quant_block_sparse_attention_test_report.md)。
+
+从仓库根目录运行。CPU 用例无需 NPU。真机用例需要 Ascend 950、CANN、torch_npu 和对应版本的 MindIE-SD 算子包。
+示例假定未设置 `ASCEND_RT_VISIBLE_DEVICES`，使用 6 号卡。仅 pytest 入口支持按可见设备的逻辑编号选择设备。
+
+```bash
+python -m pytest -q --test-mode=CPU tests/UT/ops_reference/test_eagle_quant_block_sparse_attention_small_shape.py
+MINDIE_TEST_DEVICE_ID=6 python -m pytest -q --test-mode=NPU \
+    tests/ops/eagle_quant_block_sparse_attention/test_eagle_quant_block_sparse_attention.py \
+    -k 'mxfp4'
+D=tests/ops/eagle_quant_block_sparse_attention
+bash "$D/run_eagle_quant_block_sparse_attention_prod_accuracy.sh" --precision mxfp4 --device-id 6
+bash "$D/run_eagle_quant_block_sparse_attention_msprof_op.sh" --precision mxfp4 --device-id 6 \
+    --test-count 20 --warm-up 2
+```
+
+- CPU 独立校验零 logits 下 1、129、257 个可见 KV 的 O 和 LSE，以及全掩码输出。
+  固定 QK 点积为 -412，验证 APPROX 和 EXP 的 FP4 权重分别为 4 和 6。另检查 V Scale 每 32 个 Token 一组、相邻两组配对及尾组补齐。
+- NPU 小用例复用本目录的设备选择和断点续跑。覆盖 FP16/BF16 输出、GQA、历史最大值更新、全掩码行及稀疏索引表。
+  `test_mxfp4_v_scale_tail` 使用稠密输入，覆盖四个 PV 缓冲区、1/64/65 个 Token 的尾块及 Sk=10753。
+  `test_mxfp4_masked_kv_invariance` 只翻转被屏蔽块中 K/V 的符号位，要求 O 和 LSE 逐字节不变。
+  可按 pytest 节点名回放单例，例如 `-k 'mxfp4_v_scale_tail and 513'`。
+- 小用例由 `mxfp4_attention_common.py` 构造，seed 为 42。均匀分布为 U[-5,5]，正态分布对 Q/K/V 分别抽取
+  μ~U[-5,5]、σ~U[0.1,2]，先转 BF16，再量化为 MXFP4。Golden 使用同一份量化输入。
+- 小用例两种模式都检查 LSE 开关前后 O 逐字节一致，且 O 全部有限。O 相对目标类型的参考值误差超过
+  `0.001 + 0.001 × |Golden|` 的比例不得超过 0.1%。LSE 为 FP32，atol=0.005、rtol=0.0001。
+  全掩码行要求 O=0、LSE=-Inf。关闭 LSE 时不读取其内容。
+- MXFP4 仅支持 Q、KV 均为 BNSD、D=128、稀疏块 [128,128]。Q/K/V 每字节存放两个 E2M1 值，末维为 64。
+  真机与注册的 FakeTensor 入口均覆盖 D=64、块 [64,128]、[128,512] 和 TND 拒绝用例。
+- 生产测试默认 Q=[1,32,2304,128]、K/V=[1,4,30757,128]，输出 BF16，seed=20260811。
+  精度入口将 normal、uniform 两种分布与 APPROX、EXP 和 LSE 关、开组合为 8 个场景。
+  用 `--distribution normal`、`--inner-precise 4`（APPROX）或 `5`（EXP）、`--softmax-lse-flag 0` 或 `1` 筛选。
+  大尺寸 Golden 在同卡解码实际量化输入，按 32 个元素计算 P 的 E2M1 权重，再分别计算 O 和 LSE。
+  两者的逐元素阈值均按 FP4 记录，atol=rtol=0.5，最大误差下限为 1。大尺寸硬门禁见下文。
+  每组另做 1000 轮固定输入逐位压测。性能入口仅使用 normal，共 4 个场景，以 msprof op 的 Task Duration 为准。
+- 两个入口每次自动新建批次目录。指定 `--output-dir` 时路径必须尚不存在，续跑用 `--resume 原批次目录`。
+  改变算法、分布或 LSE 开关时请新建批次。可加 `--dry-run` 预览。
+
+## INT8 和 MXFP8 测试
 
 测试直接调用注册算子 `torch.ops.mindiesd.eagle_quant_block_sparse_attention`。
 需要 Linux、Ascend 950、与当前源码匹配的 CANN / torch_npu / MindIE-SD 构建。
@@ -30,9 +72,9 @@ INT8 Q/K 搭配 FP8 E4M3 V 时，`inner_precise` 选择 Softmax 权重 P 的编�
   两种布局各覆盖 3 组稀疏 Q 块高与 Q 长度组合，即 (32,128)、(96,225)、(65,137)。
   偶数量化组的 Q 源数据乘以 1/8，分别检验从组内起步、跨组和尾行的 O 与 LSE。
 - 大 shape：Q=[1,32,2304,128]，K/V=[1,4,30757,128]，BNSD，O=BF16。
-  默认精度及压测覆盖 9 条场景。INT8 和 MXFP8 各有两条无前缀对照，分别使用 LSE=0 的 uniform 输入和 LSE=1 的 normal 输入。
+  默认精度及压测覆盖 17 条场景，含上述 8 条 MXFP4 场景。INT8 和 MXFP8 各有两条无前缀对照，分别使用 LSE=0 的 uniform 输入和 LSE=1 的 normal 输入。
   MXFP8 另有 full（uniform 输入）和四种 mixed 前缀（normal 输入），默认均关闭 LSE。
-  默认性能采集相同的 9 条路径以及 CANN FP8 BSA，输入均为 normal。
+  默认性能采集 INT8、MXFP8 的 9 条路径、MXFP4 的 4 条路径以及 CANN FP8 BSA，输入均为 normal。
 - EQBSA 默认稀疏块为 [128,128]，scale_value=1/sqrt(D)。INT8 的 Q scale 寻址回归使用上述三种块高。
   Q/K 每 64 token 做对称 absmax/127、RNE INT8 编码；V 按通道 absmax/448、
   RNE FP8 E4M3 编码，以 INT8 位模式存储。三个 scale 均为 FP32。
@@ -182,7 +224,7 @@ NPU 小形状用例覆盖 INT8 和 MXFP8 的常量 V 场景。Q、K 全零，V �
 
 ## 性能口径
 
-默认生产 shape 采集十条路径，使用相同 seed、BF16 原始 Q/K/V 和起始稀疏 mask。
+默认生产 shape 采集 14 条路径，使用相同 seed、BF16 原始 Q/K/V 和起始稀疏 mask。
 EQBSA 的开、关两路使用相同的编码输入，目标 kernel 为 `EagleQuantBlockSparseAttention`。
 CANN 基线适用于 B=1、BNSD、BF16 输出，复用原有的旋转、FP8 量化及 `BlockSparseAttention` 路径。
 它将相邻两列 [128,128] 稀疏块取并集，生成 [128,256] 的 mask。默认 shape 的 241 列变为

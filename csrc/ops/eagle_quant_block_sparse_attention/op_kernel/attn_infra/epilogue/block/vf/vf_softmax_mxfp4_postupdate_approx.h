@@ -273,10 +273,9 @@ __simd_callee__ inline void softmax_mx_callee(__ubuf__ uint8_t *mxDest, __ubuf__
     // 出于硬件效率，若 Block 中任意一列触发了 K - M >= 100，则该 Block 的所有列均更新 M_new = max(M, K)。
     LoadAlign(v_update, global_max_cur);
     Max(v_update, v_old_max, v_update, preg_all_16bit); // large, 得到新的历史最大值 M_new
-    Sub(v_expdiff, v_old_max, v_update,
-        preg_all_16bit); // 计算 M_old - M_new，用于 FlashAttention 后续缩放先前输出 (expdiff)
-
     Select(vTmp0, v_update, v_old_max, preg_update);
+    // The peer AIV can trigger rescaling even when this AIV keeps its old maximum.
+    Sub(v_expdiff, v_old_max, vTmp0, preg_all_16bit);
     Adds(vTmp0, vTmp0, (T)-127, preg_all_16bit);
 
     uint32_t zRowNum = halfRows; //  = ROWS / 32 * 16;
@@ -299,17 +298,17 @@ __simd_callee__ inline void softmax_mx_callee(__ubuf__ uint8_t *mxDest, __ubuf__
     }
 
     StoreAlign<T, MicroAPI::StoreDist::DIST_NORM>(global_max_his, v_update, preg_update);
-    StoreAlign<T, MicroAPI::StoreDist::DIST_NORM>(expdiff, v_expdiff, preg_update);
+    StoreAlign<T, MicroAPI::StoreDist::DIST_NORM>(expdiff, v_expdiff, preg_all_16bit);
 }
 
 template <typename T, typename T2, uint16_t VL_HALF = 128>
 __simd_vf__ inline void softmax_fused_vf(__ubuf__ T2 *pDest, __ubuf__ T *clip_ptr, __ubuf__ T *src,
     __ubuf__ T *localGroupMax, __ubuf__ T *globalMaxCur, __ubuf__ T *globalMaxHis, __ubuf__ uint8_t *idxGroupPtr,
-    __ubuf__ uint8_t *mxDest, __ubuf__ T *expDiff, uint16_t isFirst, uint32_t forceUpdate, uint16_t halfRows, half clip,
-    uint32_t qtail) {
+    __ubuf__ uint8_t *mxDest, __ubuf__ T *expDiff, uint32_t forceUpdate, uint16_t halfRows, half clip, uint32_t qtail) {
     using namespace MicroAPI;
-    MaskReg preg_update; // ! isfirst == true, algo will always output all_zero mask
-    __ubuf__ T *fp4GlobalMax = isFirst ? globalMaxHis : globalMaxCur;
+    MaskReg preg_update;
+    // Produce Cur first; the MX stage initializes His through the first-tile forceUpdate.
+    __ubuf__ T *fp4GlobalMax = globalMaxCur;
 
     softmax_fp4_callee<T, T2, VL_HALF>(pDest, clip_ptr, src, localGroupMax, fp4GlobalMax, globalMaxHis, idxGroupPtr,
         preg_update, halfRows, clip, qtail);
@@ -528,9 +527,9 @@ __simd_vf__ inline void softmax_indexed_fused_64x256_vf(__ubuf__ T2 *pDest, __ub
 
     Max(halfReg[UPDATE], halfReg[GLOBAL_K], halfReg[HISTORY], pregAll16); // M_new = max(M, M_old)
     Select(halfReg[MX_BASE], halfReg[UPDATE], halfReg[HISTORY], pregUpdate); // if First, prgUpdate=1
+    // Refresh the slot with zero for an unchanged maximum before applying the E8M0 bias.
+    Sub(halfReg[EXP_DIFF], halfReg[HISTORY], halfReg[MX_BASE], pregAll16);
     Adds(halfReg[MX_BASE], halfReg[MX_BASE], static_cast<T>(-127), pregAll16);
-
-    Sub(halfReg[EXP_DIFF], halfReg[HISTORY], halfReg[UPDATE], pregAll16); // if update  M_old - M_new + 127
 
     __ubuf__ uint8_t *mxDestHigh = mxDest + HALF_ROWS / 2U - HALF_ROWS * 4U;
 
@@ -553,7 +552,7 @@ __simd_vf__ inline void softmax_indexed_fused_64x256_vf(__ubuf__ T2 *pDest, __ub
 #undef EMIT_MX_PAIR
 
     StoreAlign<T, StoreDist::DIST_NORM>(globalMaxHis, halfReg[UPDATE], pregUpdate); // if first also Store global His
-    StoreAlign<T, StoreDist::DIST_NORM>(expDiff, halfReg[EXP_DIFF], pregUpdate);
+    StoreAlign<T, StoreDist::DIST_NORM>(expDiff, halfReg[EXP_DIFF], pregAll16);
 }
 
 // 预埋静态索引数组，专用于给 Gather 指令提供重排映射（打散恢复为连续 logits^T 排布）：
@@ -607,7 +606,7 @@ __aicore__ inline void SoftmaxCallVFDeferredRaw(__ubuf__ T2 *pDest, __ubuf__ T *
     constexpr uint16_t VL_HALF = 128;
     forceUpdate = isFirst ? 1U : forceUpdate;
     softmax_fused_vf<T, T2, VL_HALF>(pDest, tmp, src, localGroupMax, globalMaxCur, globalMaxHis, idxGroupPtr, mxDest,
-        expDiff, isFirst, forceUpdate, n / 2, static_cast<half>(clip), qtail);
+        expDiff, forceUpdate, n / 2, static_cast<half>(clip), qtail);
 }
 
 template <typename T, typename T2>
