@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | [vLLM-Omni](./infer_vllm.md) | 单机 8 卡（A5、A2/A3） | 提供 A5 和 A2/A3 两套容器配置、通用 BF16 启动命令、A5 量化配置及文本、首帧图像和参考视频输入示例 |
 | [SGLang](./infer_sglang.md) | 单机 8 张 Ascend 950 | 提供 MXFP8 分层卸载、MXFP8 与 MXFP4 混合精度、MXFP8 全常驻三种启动配置及文本、首帧图像和多模态参考输入示例 |
-| LightX2V | 待补充 | 指南将单独提交 |
+| [LightX2V](./infer_lightx2v.md) | 单机 8 卡（Atlas 850） | 提供 LightX2V 源码安装与 8 卡推理服务启动流程、在线 W8A8 MXFP8 量化与 80% 稀疏 EQBSA 注意力配置，以及文本生成音视频请求示例 |
 
 ## 部署前确认
 
