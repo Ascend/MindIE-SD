@@ -101,14 +101,18 @@ class ParallelState:
                     "the process group reports (world=%d, rank=%d) but this call says (world=%d, "
                     "rank=%d)" % (gw, gr, world, rank)
                 )
-        ctx = (id(group) if group is not None else None, int(world), int(rank), str(device))
-        if self.context is None:
-            self.context = ctx
-        elif self.context != ctx:
+        return self._check_resolved_context(world, rank, device, bind=True)
+
+    def _check_resolved_context(self, world, rank, device, *, bind):
+        """Check a live topology already resolved from this state's group."""
+        ctx = (id(self.group) if self.group is not None else None, int(world), int(rank), str(device))
+        if self.context is not None and self.context != ctx:
             raise RuntimeError(
                 "this ParallelState was bound to %r and is now used in %r; construct one state per "
                 "live context" % (self.context, ctx)
             )
+        if bind and self.context is None:
+            self.context = ctx
         return ctx
 
     def chain(self, reorder_mapping, *, build, precision="mix", sparse_type="rf_v3", pre_rearranged=False):

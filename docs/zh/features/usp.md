@@ -259,6 +259,52 @@ output = usp_attention(
   codec，并在 collective 后恢复 FA 输入 dtype。
 - 当前不支持真正的 Ring Attention、逐跳 K/V P2P 和 partial output/LSE 合并。
 
+## 稠密 Ulysses 的原生 MXFP8 注意力
+
+`mindiesd.parallel.distributed_mxfp8_attention` 在纯 Ulysses 组内为等长分片执行非因果自注意力。
+调用方传入已有进程组，为同一组和设备复用一个串行 `ParallelState`。各卡使用相同的 SDK 构建、分片形状和配置。
+
+两种通信方式均要求 Ascend 950 系列产品。每个 rank 须选择输入所在的 NPU，并确保 CANN 算子包和
+TorchNPU 支持动态 MX 量化及 TND 模式的 MXFP8 FIA V2。已验证的环境为 Ascend 950DT、CANN 9.2.0
+和 torch_npu 2.10.0.post7。探测只检查设备和算子入口，不运行内核，调用方须确认版本兼容。
+
+默认的 `quantized_comm=False` 分别交换原精度 Q、K、V，再量化并执行 TND FIA（模式 6/6/8）。
+设为 `True` 时，本地量化后将 E4M3 载荷和 E8M0 缩放打包为一次 All-to-All，接收端直接用于 FIA。
+若 V 的 32 个 token 分组跨卡，发送前仅对跨卡块做一次 FP32 MAX All-Reduce。
+两种路径均用原精度交换输出，返回与本地 Q 同形、同类型的张量。
+
+```python
+from mindiesd.parallel import (
+    ParallelState,
+    distributed_mxfp8_attention,
+    supports_mxfp8_usp_reuse,
+)
+
+state = ParallelState(group=ulysses_group, quantized_comm=True)
+local_ok = supports_mxfp8_usp_reuse(q, k, v, state=state)
+```
+
+`local_ok` 只反映本卡的复用条件。框架须在所有 rank 上统一判断后再调用。
+若任一卡不支持复用，所有 rank 一起退回框架原路径。仅当所有卡均支持稠密 MXFP8 计算时，才可改用 `quantized_comm=False`。
+不要按本卡结果独立切换。量化通信不可用时接口会拒绝请求。通信失败后禁止重放，丢弃已失败的状态。
+
+```python
+output = distributed_mxfp8_attention(
+    q, k, v, state=state, q_rot=q_rot, k_rot=k_rot,
+    scale=softmax_scale, fia_head_chunk_size=4,
+)
+```
+
+- Q/K/V 是同设备、同形、同类型的 BF16 或 FP16 BSND 张量，按组内 rank 顺序连续切分序列。
+  所有 token 有效，至少两卡，头数能被组大小整除，头维是 64 的倍数。
+- 复用要求每卡序列长度是 64 的倍数，或批次为 1 且每卡至少 128 个 token。图捕获或编译期间不可复用。
+- `q_rot` 和 `k_rot` 是可选的同设备 D × D 旋转矩阵，在量化前各应用一次。
+  `scale` 默认为 D 的负二分之一次方。`fia_head_chunk_size` 是可选正整数，仅限制交换后每次 FIA 的本地头数，允许尾块。
+- 不支持掩码、CP、通信重叠或按头优先布局发送。
+
+成功调用后，`state.last_call_stats` 直接记录 `precision`、`quantized_comm`、`a2a_calls` 和 `allreduce`。
+通信次数计入 `a2a_total` 和 `allreduce_total`。稠密路径不使用稀疏流水线，不更新其链和融合阶段计数。
+
 ## RF-v2 / RF-v3：CP × Ulysses 稀疏注意力
 
 `mindiesd.parallel.distributed_sparse_attention` 是独立于普通 FA USP 的稀疏接口（共享SDK接口由Core PR #910提供，CP消费另需#912），序列world可为8/16/32，Ulysses size为4或8，CP size=序列world/Ulysses size。U8的连续rank组对应CP size为1/2/4，KV组为同head owner的[r]、[r,r+8]或[r,r+8,r+16,r+24]。H3的56个heads在每个U8 owner上分7个chunk，无需整除序列world。
@@ -295,7 +341,7 @@ Q/K/V等形为[1,S_local,H,128]，H可被Ulysses size整除；used_len是全局�
 
 KV-AllGather/Q边界交换原样传递量化报文，跨rank块共享scale，BSA直接消费报文和scale；反向All-to-All用输入dtype。所有分路按量化前Q/K均值构造RainFusion mask，进行全局K排名及保护区域保留；`stats["plan"]["mask_algorithm"]`为rainfusion，`stats["mask"]`保留旧执行标签。
 
-公开入口为distributed_sparse_attention和ParallelState；进程组仅传State，执行器不接受group/cp_group。可选world/rank校验State的Ulysses组；其余参数按精度/数值、稀疏、输入几何/RF行序、诊断分区。旧布局/建组helper保留惰性兼容。State.quantized_comm默认False，BF16通信后在消费端量化；True保留量化通信。该布尔值在State生命周期内固定，所有rank必须一致；precision仍决定BSA。
+稀疏注意力的公开入口为distributed_sparse_attention和ParallelState；进程组仅传State，执行器不接受group/cp_group。可选world/rank校验State的Ulysses组；其余参数按精度/数值、稀疏、输入几何/RF行序、诊断分区。旧布局/建组helper保留惰性兼容。State.quantized_comm默认False，BF16通信后在消费端量化；True保留量化通信。该布尔值在State生命周期内固定，所有rank必须一致；precision仍决定BSA。
 
 四条分路均支持纯Ulysses与CP，优化由以下选项控制。设备验收与功能支持分别记录，CPU不能替代NPU验收。
 
@@ -319,5 +365,6 @@ CP通信流先提交全部正向Q/K/V All-to-All，再提交KV-AllGather及必�
 
 | 文档版本 | 发布日期 | 修改说明 |
 | --- | --- | --- |
+| 03 | 2026-12-23 | 新增稠密 Ulysses 的原生 MXFP8 计算和可选量化通信。 |
 | 02 | 2026-11-23 | 主要参数：补全类型与约束；术语：定义与引用；稀疏并行：CP/MXFP8接入说明。 |
 | 01 | 2026-09-03 | 第一次正式发布。 |

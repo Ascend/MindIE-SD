@@ -12,6 +12,7 @@
 
 # pylint: disable=redefined-outer-name,no-member,no-name-in-module
 
+import importlib
 import sys
 import types
 import math
@@ -45,6 +46,8 @@ def rf_plan(monkeypatch):
 
 @pytest.fixture
 def layer_boundary(monkeypatch):
+    # Load dense exports before replacing the sparse modules and torch_npu.
+    importlib.import_module("mindiesd.layers.flash_attn")
     sparse = types.ModuleType("mindiesd.layers.flash_attn.sparse_flash_attn")
     sparse.A5_V3_INNER_PRECISE = 4
     rf_v2 = types.ModuleType("mindiesd.layers.flash_attn.sparse_flash_attn_rf_v2")

@@ -15,6 +15,11 @@ from __future__ import annotations
 import torch
 import torch_npu
 
+from mindiesd.layers.flash_attn.fused_infer_attention_score import (
+    _mxfp8_attention_forward as mxfp8_attention_forward,
+    _prequantized_mxfp8_fia as prequantized_mxfp8_fia,
+)
+from mindiesd.layers.flash_attn.quant_flash_attn import _validate_rotation as validate_rotation
 from mindiesd.layers.flash_attn.sparse_flash_attn import A5_V3_INNER_PRECISE as A5_INNER_PRECISE
 
 from mindiesd.layers.flash_attn.sparse_flash_attn_rf_v2 import (  # noqa: F401
@@ -34,6 +39,10 @@ from mindiesd.layers.flash_attn.sparse_flash_attn_rf_v3 import (
 from .config import QUANT_BLOCK
 
 __all__ = [
+    "require_dense_mxfp8_runtime",
+    "mxfp8_attention_forward",
+    "prequantized_mxfp8_fia",
+    "validate_rotation",
     "avgpool",
     "do_multi_span_tensor_rearrange_pooling",
     "get_multi_span_blockwise_mask",
@@ -60,6 +69,19 @@ _DEVICE_OP_DEFAULTS = {
     "output_dtype": torch.bfloat16,
     "softmax_lse_flag": 0,
 }
+
+
+def require_dense_mxfp8_runtime(device):
+    """Check local prerequisites without launching kernels or issuing collectives."""
+    if device.type != "npu":
+        raise ValueError("dense MXFP8 requires NPU tensors")
+    if not is_a5_device():
+        raise RuntimeError("dense MXFP8 requires Ascend 950")
+    if not hasattr(torch_npu, "float8_e8m0fnu") or not hasattr(torch, "float8_e8m0fnu"):
+        raise RuntimeError("dense MXFP8 requires E8M0 scale support")
+    ops = ("npu_dynamic_mx_quant", "npu_fused_infer_attention_score_v2")
+    if not all(callable(getattr(torch_npu, name, None)) for name in ops):
+        raise RuntimeError("dense MXFP8 requires TorchNPU dynamic MX quantization and FIA V2")
 
 
 def bf16_block_sparse_attention(

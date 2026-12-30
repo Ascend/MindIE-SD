@@ -15,6 +15,7 @@
 import importlib
 import logging
 import sys
+from unittest.mock import patch
 from types import SimpleNamespace
 
 import pytest
@@ -389,3 +390,183 @@ def test_default_bf16_wire_consumes_after_four_transfers_per_chunk(producer, mon
     assert output.shape == (1, 68, 4, 2) and len(calls) == 2
     assert stats["tally"]["allreduce"] == 0 and stats["tally"]["a2a_calls"] == 8
     assert all(event[1].dtype == torch.bfloat16 for event in producer.events)
+
+
+@pytest.mark.parametrize(
+    "batch,tokens,heads,width,dtype,capturing,expected",
+    [
+        (2, 64, 4, 64, torch.bfloat16, False, True),
+        (1, 137, 6, 128, torch.float16, False, True),
+        (1, 160, 6, 128, torch.float16, False, True),
+        (2, 137, 6, 128, torch.float16, False, False),
+        (1, 127, 6, 128, torch.float16, False, False),
+        (1, 128, 3, 128, torch.float16, False, False),
+        (1, 128, 4, 96, torch.float16, False, False),
+        (1, 128, 4, 128, torch.float32, False, False),
+        (1, 128, 4, 128, torch.float16, True, False),
+    ],
+)
+def test_mxfp8_reuse_capability_is_local(
+    producer, dense_runtime, batch, tokens, heads, width, dtype, capturing, expected
+):
+    from mindiesd.parallel import ParallelState, supports_mxfp8_usp_reuse
+
+    state = ParallelState(group=producer.group, quantized_comm=True)
+    x = torch.ones(batch, tokens, heads, width, dtype=dtype)
+    with patch("torch.npu.is_current_stream_capturing", return_value=capturing):
+        assert supports_mxfp8_usp_reuse(x, x, x, state=state) is expected
+    assert state.context is None and not producer.events
+
+
+@pytest.mark.parametrize(
+    "state_options,kwargs,error",
+    [
+        ({"overlap_comm": True}, {}, "serial"),
+        ({"cp_group": object()}, {}, "serial"),
+        ({"head_major_qkv": True}, {}, "serial"),
+        ({"quantized_comm": True}, {}, "reuse"),
+        ({}, {"q_rot": torch.ones(63, 64)}, "q_rot"),
+        ({}, {"k_rot": "bad"}, "k_rot"),
+        ({}, {"scale": True}, "scale"),
+        ({}, {"scale": "0.5"}, "scale"),
+        ({}, {"fia_head_chunk_size": True}, "fia_head_chunk_size"),
+        ({}, {"scale": float("nan")}, "scale"),
+        ({}, {"fia_head_chunk_size": -1}, "fia_head_chunk_size"),
+        ({}, {"fia_head_chunk_size": 1.5}, "fia_head_chunk_size"),
+    ],
+)
+def test_dense_invalid_options_before_exchange(producer, dense_runtime, state_options, kwargs, error):
+    from mindiesd.parallel import ParallelState, distributed_mxfp8_attention
+
+    state = ParallelState(group=producer.group, **state_options)
+    x = torch.ones(1, 127, 4, 64, dtype=torch.float16)
+    with pytest.raises(ValueError, match=error):
+        distributed_mxfp8_attention(x, x, x, state=state, **kwargs)
+    assert not producer.events
+
+
+def test_dense_failed_state_never_replays_collectives(producer, dense_runtime):
+    from mindiesd.parallel import ParallelState, distributed_mxfp8_attention
+
+    state = ParallelState(group=producer.group)
+    x = torch.ones(1, 128, 4, 64, dtype=torch.bfloat16)
+    with (
+        patch("torch.npu.current_stream"),
+        patch("torch.distributed.all_to_all_single", side_effect=RuntimeError("exchange failed")) as exchange,
+    ):
+        for error in ("exchange failed", "failed execution"):
+            with pytest.raises(RuntimeError, match=error):
+                distributed_mxfp8_attention(x, x, x, state=state)
+        exchange.assert_called_once()
+
+
+def test_dense_probe_declines_stale_or_failed_state(producer, dense_runtime):
+    from mindiesd.parallel import ParallelState, supports_mxfp8_usp_reuse
+
+    state = ParallelState(group=producer.group, quantized_comm=True)
+    x = torch.ones(1, 128, 4, 64, dtype=torch.float16)
+    with patch("torch.npu.is_current_stream_capturing", return_value=False):
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=None)
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=ParallelState(group=producer.group))
+        other = ParallelState(group=producer.group, quantized_comm=True)
+        other.bind_or_check(group=producer.group, world=2, rank=0, device=torch.device("meta"))
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=other)
+        assert not supports_mxfp8_usp_reuse(x, x[:, :, :1], x, state=state)
+        assert supports_mxfp8_usp_reuse(x, x, x, state=state)
+        assert state.context is None
+        state.bind_or_check(group=producer.group, world=2, rank=0, device=x.device)
+        producer.group.rank = 1
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=state)
+        producer.group.rank = 0
+        state._fail_execution()
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=state)
+    assert not producer.events
+
+
+def test_dense_rejects_non_npu_before_binding(producer):
+    from mindiesd.parallel import ParallelState, distributed_mxfp8_attention, supports_mxfp8_usp_reuse
+
+    x = torch.ones(1, 128, 4, 64, dtype=torch.float16)
+    with pytest.raises(TypeError, match="ParallelState"):
+        distributed_mxfp8_attention(x, x, x, state=None)
+    for packed in (False, True):
+        state = ParallelState(group=producer.group, quantized_comm=packed)
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=state)
+        with pytest.raises(ValueError, match="NPU"):
+            distributed_mxfp8_attention(x, x, x, state=state)
+        assert state.context is None and not producer.events
+
+
+@pytest.fixture
+def dense_runtime():
+    with patch("mindiesd.parallel._layers.require_dense_mxfp8_runtime") as runtime:
+        yield runtime
+
+
+@pytest.mark.parametrize("world,rank", [(1, 0), (2, -1), (2, 2)])
+def test_dense_invalid_group(producer, world, rank):
+    from mindiesd.parallel import ParallelState, distributed_mxfp8_attention
+
+    x = torch.ones(1, 128, 4, 64, dtype=torch.float16)
+    producer.group.world, producer.group.rank = world, rank
+    with pytest.raises(ValueError, match="world"):
+        distributed_mxfp8_attention(x, x, x, state=ParallelState(group=producer.group))
+    assert not producer.events
+
+
+def test_dense_invalid_inputs(producer):
+    from mindiesd.parallel import ParallelState, distributed_mxfp8_attention
+
+    x = torch.ones(1, 128, 4, 64, dtype=torch.float16)
+    with pytest.raises(ValueError, match="explicit"):
+        distributed_mxfp8_attention(x, x, x, state=ParallelState())
+    state = ParallelState(group=producer.group)
+    empty = x[:, :0]
+    for args in ((None, x, x), (x, x[0], x), (x, x.bfloat16(), x), (x, x, x.to("meta")), (empty, empty, empty)):
+        with pytest.raises(ValueError, match="BSND"):
+            distributed_mxfp8_attention(*args, state=state)
+    assert state.context is None and not producer.events
+
+
+def test_dense_probe_declines_unsafe_capture(producer, dense_runtime):
+    from mindiesd.parallel import ParallelState, supports_mxfp8_usp_reuse
+
+    state = ParallelState(group=producer.group, quantized_comm=True)
+    x = torch.ones(1, 128, 4, 64, dtype=torch.float16)
+    with (
+        patch("torch.compiler.is_compiling", return_value=True),
+        patch("torch.npu.is_current_stream_capturing") as capture,
+    ):
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=state)
+        capture.assert_not_called()
+    with patch("torch.npu.is_current_stream_capturing", side_effect=RuntimeError):
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=state)
+    with patch("torch.npu.is_current_stream_capturing", None):
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=state)
+    assert state.context is None and not producer.events
+
+
+def test_dense_runtime_requirements(producer, monkeypatch):
+    from mindiesd.parallel import ParallelState, _layers, distributed_mxfp8_attention, supports_mxfp8_usp_reuse
+
+    device = SimpleNamespace(type="npu")
+    monkeypatch.setattr(_layers, "is_a5_device", lambda: False)
+    with pytest.raises(RuntimeError, match="950"):
+        _layers.require_dense_mxfp8_runtime(device)
+    monkeypatch.setattr(_layers, "is_a5_device", lambda: True)
+    _layers.require_dense_mxfp8_runtime(device)
+    with monkeypatch.context() as missing:
+        missing.delattr(torch, "float8_e8m0fnu")
+        with pytest.raises(RuntimeError, match="E8M0"):
+            _layers.require_dense_mxfp8_runtime(device)
+    monkeypatch.setattr(_layers.torch_npu, "npu_fused_infer_attention_score_v2", None)
+    with pytest.raises(RuntimeError, match="FIA"):
+        _layers.require_dense_mxfp8_runtime(device)
+
+    state = ParallelState(group=producer.group, quantized_comm=True)
+    x = torch.ones(1, 128, 4, 64, dtype=torch.float16)
+    with patch.object(_layers, "require_dense_mxfp8_runtime", side_effect=RuntimeError("unsupported")):
+        assert not supports_mxfp8_usp_reuse(x, x, x, state=state)
+        with pytest.raises(RuntimeError, match="unsupported"):
+            distributed_mxfp8_attention(x, x, x, state=state)
+    assert state.context is None and not producer.events

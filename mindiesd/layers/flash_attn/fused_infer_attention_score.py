@@ -231,15 +231,31 @@ def _mxfp8_attention_forward(query, key, value, *, layout, scale, pre_tokens, ne
     q_seq_lens = [q_len * (i + 1) for i in range(batch)]
     kv_seq_lens = [kv_len * (i + 1) for i in range(batch)]
 
-    q, q_scale = torch_npu.npu_dynamic_mx_quant(query, dst_type=torch.float8_e4m3fn, axis=-1)
-    k, k_scale = torch_npu.npu_dynamic_mx_quant(key, dst_type=torch.float8_e4m3fn, axis=-1)
-    v, v_scale = torch_npu.npu_dynamic_mx_quant(value, dst_type=torch.float8_e4m3fn, axis=0)
+    output = _prequantized_mxfp8_fia(
+        torch_npu.npu_dynamic_mx_quant(query, dst_type=torch.float8_e4m3fn, axis=-1),
+        torch_npu.npu_dynamic_mx_quant(key, dst_type=torch.float8_e4m3fn, axis=-1),
+        torch_npu.npu_dynamic_mx_quant(value, dst_type=torch.float8_e4m3fn, axis=0),
+        q_seq_lens=q_seq_lens,
+        kv_seq_lens=kv_seq_lens,
+        scale=scale,
+        pre_tokens=pre_tokens,
+        next_tokens=next_tokens,
+        out_dtype=query.dtype,
+    )
+    output = output.reshape(batch, q_len, q_heads, head_dim)
+    return output.permute(0, 2, 1, 3) if layout == "BNSD" else output
 
+
+def _prequantized_mxfp8_fia(query, key, value, *, q_seq_lens, kv_seq_lens, scale, pre_tokens, next_tokens, out_dtype):
+    """Run Dense FIA on TND (E4M3 payload, E8M0 scale) pairs."""
+    q, q_scale = query
+    k, k_scale = key
+    v, v_scale = value
     # MXFP8 full quantization (modes 6/6/8) requires TND in the CANN FIA contract.
     fa_kwargs = {
         "input_layout": "TND",
-        "num_query_heads": q_heads,
-        "num_key_value_heads": kv_heads,
+        "num_query_heads": q.shape[1],
+        "num_key_value_heads": k.shape[1],
         "softmax_scale": scale,
         "actual_seq_qlen": q_seq_lens,
         "actual_seq_kvlen": kv_seq_lens,
@@ -258,9 +274,7 @@ def _mxfp8_attention_forward(query, key, value, *, layout, scale, pre_tokens, ne
         "dequant_scale_query_dtype": torch_npu.float8_e8m0fnu,
         "dequant_scale_key_dtype": torch_npu.float8_e8m0fnu,
         "dequant_scale_value_dtype": torch_npu.float8_e8m0fnu,
-        "out_dtype": query.dtype,
+        "out_dtype": out_dtype,
     }
     # The MindIE FIA wrapper does not accept TND; retain the TorchNPU entry point.
-    output = torch_npu.npu_fused_infer_attention_score_v2(q, k, v, **fa_kwargs)[0]
-    output = output.reshape(batch, q_len, q_heads, head_dim)
-    return output.permute(0, 2, 1, 3) if layout == "BNSD" else output
+    return torch_npu.npu_fused_infer_attention_score_v2(q, k, v, **fa_kwargs)[0]

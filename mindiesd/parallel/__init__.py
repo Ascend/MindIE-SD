@@ -11,10 +11,13 @@
 
 # pylint: disable=cyclic-import  # public package exports entries that import private pipeline modules
 
+from .distributed_mxfp8_attention import distributed_mxfp8_attention, supports_mxfp8_usp_reuse
 from .distributed_sparse_attention import distributed_sparse_attention
 from .state import ParallelState
 
 __all__ = [
+    "distributed_mxfp8_attention",
+    "supports_mxfp8_usp_reuse",
     "distributed_sparse_attention",
     "ParallelState",
 ]

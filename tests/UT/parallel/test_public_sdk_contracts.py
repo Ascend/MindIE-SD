@@ -117,7 +117,11 @@ def test_parallel_public_package_and_root_exports_are_explicit(monkeypatch, requ
         REPO_ROOT / "mindiesd/parallel/__init__.py",
         monkeypatch,
     )
+    assert callable(public.distributed_mxfp8_attention)
+    assert callable(public.supports_mxfp8_usp_reuse)
     assert public.__all__ == [
+        "distributed_mxfp8_attention",
+        "supports_mxfp8_usp_reuse",
         "distributed_sparse_attention",
         "ParallelState",
     ]

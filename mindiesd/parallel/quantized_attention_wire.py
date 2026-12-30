@@ -8,7 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 # SPDX-License-Identifier: Apache-2.0
-"""Prepare RF-ordered BSA scales and transmit the quantized Q/K/V rows once."""
+"""Prepare quantized Q/K/V for RF-ordered BSA and contiguous dense Ulysses shards."""
 
 import math
 
@@ -24,6 +24,12 @@ MX_BLOCK = 32
 def _reduce(value, group, op, counts):
     dist.all_reduce(value, op=op, group=group)
     counts["allreduce"] += 1
+
+
+def sync_mx_v_maxima(maxima, group, dtype, counts):
+    """Agree on FP32 per-channel maxima for globally indexed V blocks before native quantization."""
+    _reduce(maxima, group, dist.ReduceOp.MAX, counts)
+    return maxima.to(dtype)
 
 
 def _rf_tiles(value, positions, block_size, geometry=None):
@@ -102,8 +108,7 @@ def _mx_packets(q, k, v, positions, used, group, counts, geometry=None, scale_on
     if positions.numel():
         owned, row, tile = _rf_tiles(v, positions, MX_BLOCK, geometry)
         maxima.index_copy_(0, owned, tile.abs().amax(dim=1).float())
-    _reduce(maxima, group, dist.ReduceOp.MAX, counts)
-    maxima = maxima.to(v.dtype)
+    maxima = sync_mx_v_maxima(maxima, group, v.dtype, counts)
     if scale_only and maxima.dtype == torch.bfloat16:
         scales = _bf16_maximum_scale_bytes(maxima)
     else:
@@ -247,3 +252,101 @@ def run_quantized_bsa(precision, tensors, scales, head, window, options):
         actual_seq_lengths=[q_len],
         actual_seq_lengths_kv=[kv_len],
     )
+
+
+def _align_v(value, rank, size, group, counts):
+    """Put each shard on global 32-token boundaries and force the shared scale of split blocks."""
+    tokens, heads, width = value.shape
+    if tokens % MX_BLOCK == 0:
+        return value, 0
+
+    # Each cut is unique because non-aligned shards have at least 128 tokens.
+    cuts = [i for i in range(1, size) if i * tokens % MX_BLOCK]
+    maxima = value.new_zeros((len(cuts), heads, width), dtype=torch.float32)
+    prefix = rank * tokens % MX_BLOCK
+    tail = (rank + 1) * tokens % MX_BLOCK
+    if prefix:
+        maxima[cuts.index(rank)] = value[: MX_BLOCK - prefix].abs().amax(0)
+    if tail and rank + 1 < size:
+        maxima[cuts.index(rank + 1)] = value[-tail:].abs().amax(0)
+    shared = sync_mx_v_maxima(maxima, group, value.dtype, counts)
+
+    # RainFusion's missing-row rule, without its sparse reorder or paged KV.
+    # Only rows belonging to this shard enter the packet.
+    padded = torch.nn.functional.pad(value, (0, 0, 0, 0, prefix, -tail % MX_BLOCK))
+    if prefix:
+        padded[:prefix] = shared[cuts.index(rank)]
+    if tail and rank + 1 < size:
+        padded[prefix + tokens :] = shared[cuts.index(rank + 1)]
+    return padded, prefix
+
+
+def _blocks(tokens):
+    return math.ceil(tokens / MX_BLOCK)
+
+
+def _owned_v_scales(scales, prefix, tokens):
+    # Only the rank owning the first token sends each scale. Reserve equal packet sizes.
+    rows = scales.view(torch.uint8).movedim(-1, 1).flatten(0, 1)
+    owned = rows[_blocks(prefix) : _blocks(prefix + tokens)]
+    missing = _blocks(tokens) - owned.shape[0]
+    return torch.nn.functional.pad(owned, (0, 0, 0, 0, 0, missing)) if missing else owned
+
+
+def _restore_v_scales(received, tokens, dtype):
+    rows = torch.cat([shard[: _blocks((i + 1) * tokens) - _blocks(i * tokens)] for i, shard in enumerate(received)])
+    if rows.shape[0] % 2:
+        rows = torch.nn.functional.pad(rows, (0, 0, 0, 0, 0, 1))
+    return rows.unflatten(0, (-1, 2)).movedim(1, -1).contiguous().view(dtype)
+
+
+def _pack_mxfp8_qkv(q, k, v, group, size, rank, counts):
+    """Keep source fields and packet views local so they expire before the exchange."""
+    from ._native_mxfp8 import quantize_mx
+
+    batch, tokens, heads, _ = q.shape
+    local_heads = heads // size
+    padded, prefix = _align_v(v.flatten(0, 1).contiguous(), rank, size, group, counts)
+    q8, qs = quantize_mx(q.flatten(0, 1).contiguous(), axis=-1)
+    k8, ks = quantize_mx(k.flatten(0, 1).contiguous(), axis=-1)
+    v8, vs = quantize_mx(padded, axis=0)
+    del padded
+    v8 = v8[prefix : prefix + batch * tokens]
+    # Multi-batch shards always have complete scale pairs.
+    paired = tokens % 64 == 0
+    fields = (q8, qs, k8, ks, v8, vs if paired else _owned_v_scales(vs, prefix, tokens))
+    lengths = [x.numel() // size for x in fields]
+    packet = torch.empty((size, sum(lengths)), device=q.device, dtype=torch.uint8)
+    for field, section in zip(fields, packet.split(lengths, dim=1)):
+        source = field.view(torch.uint8).unflatten(1, (size, local_heads)).transpose(0, 1)
+        section.view_as(source).copy_(source)
+    # V scale rows may be packed as bytes, but the FIA consumer needs their native dtype.
+    return packet, lengths, [(x.shape[2:], x.dtype) for x in (q8, qs, k8, ks, v8, vs)]
+
+
+def exchange_mxfp8_qkv(q, k, v, group, size, rank, *, head_chunk_size, counts):
+    """Return FIA-ready Q/K head chunks and the full V pair in global token order."""
+    batch, tokens, heads, width = q.shape
+    local_heads = heads // size
+    packet, lengths, specs = _pack_mxfp8_qkv(q, k, v, group, size, rank, counts)
+    received = torch.empty_like(packet)
+    dist.all_to_all_single(received, packet, group=group)
+    counts["a2a_calls"] += 1
+    del packet
+    sections = received.split(lengths, dim=1)
+
+    def restore(index, chunk=None):
+        shape, dtype = specs[index]
+        field = sections[index].view(size, batch, -1, local_heads, *shape).transpose(0, 1)
+        # Split the strided receive fields before copying. Materialize all chunks here
+        # so no view of the receive packet survives into FIA.
+        parts = field.split(chunk, dim=3) if chunk and chunk < local_heads else (field,)
+        return tuple(x.contiguous().flatten(0, 2).view(dtype) for x in parts)
+
+    qk = zip(*(restore(i, head_chunk_size) for i in range(4)), strict=True)
+    (v8,) = restore(4)
+    if tokens % 64 == 0:
+        (vs,) = restore(5)
+    else:
+        vs = _restore_v_scales(sections[5].view(size, -1, local_heads, width), tokens, specs[5][1])
+    return qk, (v8, vs)

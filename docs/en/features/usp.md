@@ -249,6 +249,61 @@ Catch specific USP errors only when the caller has an explicit recovery policy; 
 - Direct FA-quant reuse currently applies to FP8 E4M3 KV-AllGather with `backend="quant_fa"` when each rank's post-Ulysses K/V sequence is aligned to `kv_block_size`. Other shapes, MXFP8, and native FA use the communication codec and restore the FA input dtype after the collective.
 - True Ring Attention, per-hop K/V P2P, and partial output/LSE merging are not supported.
 
+## Native MXFP8 attention for dense Ulysses
+
+`mindiesd.parallel.distributed_mxfp8_attention` runs noncausal self-attention on equal sequence shards.
+Supply an existing Ulysses group and reuse one serial `ParallelState` per group and device.
+All ranks must use the same SDK build, shard geometry and settings.
+
+Both exchange modes require Ascend 950 series devices. On each rank, select the input NPU and ensure that
+the CANN operator package and TorchNPU support dynamic MX quantization and TND MXFP8 FIA V2.
+A tested configuration is Ascend 950DT with CANN 9.2.0 and torch_npu 2.10.0.post7.
+The probe checks the device and operator entry points without running kernels. Callers must verify compatibility.
+
+With the default `quantized_comm=False`, three original-precision exchanges precede quantization and TND FIA
+(modes 6/6/8). With `True`, ranks quantize locally and exchange E4M3 payloads and E8M0 scales in a single
+All-to-All for direct use by FIA. If a 32-token V block spans ranks, one FP32 MAX All-Reduce covers only the
+split blocks before packing. Both paths return the output in a final original-precision exchange, preserving
+the local Q shape and dtype.
+
+```python
+from mindiesd.parallel import (
+    ParallelState,
+    distributed_mxfp8_attention,
+    supports_mxfp8_usp_reuse,
+)
+
+state = ParallelState(group=ulysses_group, quantized_comm=True)
+local_ok = supports_mxfp8_usp_reuse(q, k, v, state=state)
+```
+
+The probe checks local eligibility only. The framework must reach group agreement before calling.
+If any rank declines, all ranks can use the framework's original path. Switch to `quantized_comm=False`
+only if every rank supports dense MXFP8 computation.
+Never branch on `local_ok` alone. The entry rejects unsupported quantized exchanges.
+Discard failed states and never replay a failed collective.
+
+```python
+output = distributed_mxfp8_attention(
+    q, k, v, state=state, q_rot=q_rot, k_rot=k_rot,
+    scale=softmax_scale, fia_head_chunk_size=4,
+)
+```
+
+- Q/K/V must be colocated BF16 or FP16 BSND tensors of identical shape and dtype.
+  All tokens are valid. Supply consecutive shards in group order across at least two ranks.
+  The head count must be divisible by group size and the head dimension D by 64.
+- Reuse requires a local sequence length divisible by 64 or a single batch with at least 128 local tokens.
+  Reuse is disabled during graph capture or compilation.
+- Optional D × D matrices `q_rot` and `k_rot` on the input device rotate Q and K once before quantization.
+  `scale` defaults to the inverse square root of D. Optional positive `fia_head_chunk_size` limits local heads
+  per FIA call after exchange, including a final partial chunk.
+- Masks, CP, communication overlap and head-major sends are unsupported.
+
+After a successful call, `state.last_call_stats` contains `precision`, `quantized_comm`, `a2a_calls` and
+`allreduce` at the top level. Calls contribute to `a2a_total` and `allreduce_total`. Dense attention
+does not use the sparse pipeline, so its chain and fused stage counters stay unchanged.
+
 ## RF-v2 / RF-v3: CP × Ulysses Sparse Attention
 
 `mindiesd.parallel.distributed_sparse_attention` is separate from ordinary FA USP; its shared SDK contract is provided by Core PR #910, and CP consumers additionally require #912. Sequence worlds 8/16/32 use Ulysses size 4 or 8, with CP size=sequence world/Ulysses size. Contiguous U8 rank groups have CP sizes 1/2/4 and matching-head KV groups [r], [r,r+8] or [r,r+8,r+16,r+24]. H3's 56 heads form seven chunks per U8 owner, without requiring divisibility by the sequence world.
@@ -285,7 +340,7 @@ Omit bsa_backend or use None for table-based selection. Only fp16 requires FP16 
 
 KV-AllGather/Q-edge exchange transmits packets unchanged, using shared scales for cross-rank blocks; BSA consumes packets/scales directly. Reverse All-to-All uses input dtype. All paths construct RainFusion masks from pre-quantization Q/K pools, global K ranking and protected regions. `stats["plan"]["mask_algorithm"]` is rainfusion; `stats["mask"]` retains its historical execution label.
 
-The public entry points are distributed_sparse_attention and ParallelState. Communicators go only in State; execution rejects group/cp_group. Optional world/rank check its Ulysses group; other arguments are grouped by precision/numerical policy, sparsity, geometry/RF order and diagnostics. Legacy layout/group helpers remain lazy compatibility imports. State.quantized_comm defaults to False (BF16 communication followed by consumer quantization); True retains quantized communication. The boolean is fixed for the state lifetime and must agree across ranks; precision still selects the BSA.
+The sparse attention entry points are distributed_sparse_attention and ParallelState. Communicators go only in State; execution rejects group/cp_group. Optional world/rank check its Ulysses group; other arguments are grouped by precision/numerical policy, sparsity, geometry/RF order and diagnostics. Legacy layout/group helpers remain lazy compatibility imports. State.quantized_comm defaults to False (BF16 communication followed by consumer quantization); True retains quantized communication. The boolean is fixed for the state lifetime and must agree across ranks; precision still selects the BSA.
 
 All four paths support pure Ulysses and CP with the following options. Device acceptance is recorded separately; CPU checks do not establish NPU acceptance.
 
@@ -309,5 +364,6 @@ All CP phases use global geometry for edge participation, including padding-only
 
 | Document version | Publication date | Changes |
 | --- | --- | --- |
+| 03 | 2026-12-23 | Added native dense MXFP8 Ulysses attention and optional quantized exchange. |
 | 02 | 2026-11-23 | Main Parameters: types and constraints; Terminology: definitions and references; Sparse Attention: CP/MXFP8 integration. |
 | 01 | 2026-09-03 | Initial formal publication. |
