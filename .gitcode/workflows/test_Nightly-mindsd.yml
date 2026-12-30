@@ -1,6 +1,8 @@
-name: test_Nightly-MindIE-SD
+name: Nightly-CI-Component-pipeline_MindIE-SD
 
 on:
+  schedule:
+    - cron: '0 5 * * *'
   workflow_dispatch:
     inputs:
       branch:
@@ -27,7 +29,7 @@ on:
         description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
         type: string
         required: false
-        default: "nightly-20261125-574fb73"
+        default: "nightly-20261204-4e007c8"
       testcase_repo:
         required: false
         type: string
@@ -58,18 +60,16 @@ on:
         description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
         type: string
         required: false
-        default: "nightly-20261125-574fb73"
+        default: "nightly-20261204-4e007c8"
       testcase_repo:
         required: false
         type: string
         default: "Ascend/pytest-infra"
-  # schedule:
-  #   - cron: '0 8 * * *'
 env:
   # ========== Image SWR info (kept in sync with the buildkit build output) ==========
   NIGHTLY_IMAGE: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie"
   # The A2/arm64 business image is additionally published under this smoke-test tag
-  NIGHTLY_IMAGE_TAG: "latest_test"
+  NIGHTLY_IMAGE_TAG: "latest"
   SD_BRANCH: ${{ inputs.branch != '' && inputs.branch || atomgit.ref_name }}
   SD_RELEASE_TYPE: ${{ inputs.release_type }}
   SD_PACKAGE_NAME: ${{ inputs.package_name }}
@@ -102,7 +102,7 @@ stages:
         name: Test_nightly_smoke
         uses: .gitcode/workflows/.test_nightly_smoke.yml
         with:
-          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest_test"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindie:latest"
           testcase_config_file: "resources/pytest_mindie_sd.ini"
           artifact_name_prefix: "A2-"
           testcase_repo: "${{ inputs.testcase_repo }}"

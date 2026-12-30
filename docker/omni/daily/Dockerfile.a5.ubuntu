@@ -21,29 +21,47 @@ FROM ${OMNI_BASE_IMAGE} AS omni-base
 FROM omni-base AS mindiesd-builder
 
 ARG MINDIESD_VERSION
+ARG RELEASE_TYPE=daily
+ARG PACKAGE_NAME=3.3.0
+ARG OBS_ENDPOINT=obs.cn-north-4.myhuaweicloud.com
+ARG OBS_BUCKET=mindie
+ARG OBS_BRANCH=dev
 
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        cmake build-essential && \
+        cmake build-essential wget && \
     rm -rf /var/lib/apt/lists/*
-
-COPY . /tmp/MindIE-SD
 
 # Some build farm nodes disable AVX via the Gather Data Sampling (GDS)
 # mitigation while GnuTLS still reports it as available, which makes
 # git-remote-https die of signal 4 (SIGILL) when the wheel build pulls
 # ops-tensor. The override is exported inside this RUN only, so it stays out
 # of the image config. See issue #513.
-RUN export GNUTLS_CPUID_OVERRIDE=0x1 && \
-    cd /tmp/MindIE-SD && \
-    PYTHON_BIN=$(command -v python3.12 || command -v python3) && \
-    "${PYTHON_BIN}" -c "import sys; assert sys.version_info[:2] == (3, 12), 'Python 3.12 required, got %s' % sys.version" && \
-    "${PYTHON_BIN}" -m pip install --no-cache-dir build wheel packaging && \
-    . "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit/latest}/set_env.sh" && \
-    MINDIE_SD_VERSION_OVERRIDE="${MINDIESD_VERSION}" \
-        "${PYTHON_BIN}" -m build --wheel --no-isolation && \
-    mkdir -p /tmp/wheelhouse && \
-    cp dist/mindiesd-*.whl /tmp/wheelhouse/
+RUN set -eu; \
+    RELEASE_TYPE="${RELEASE_TYPE:-daily}"; \
+    case "${RELEASE_TYPE}" in *'$'*|*'{'*|*'}'*) RELEASE_TYPE=daily ;; esac; \
+    PACKAGE_NAME="${PACKAGE_NAME:-3.3.0}"; \
+    case "${PACKAGE_NAME}" in *'$'*|*'{'*|*'}'*|'') PACKAGE_NAME=3.3.0 ;; esac; \
+    OBS_BRANCH="${OBS_BRANCH:-dev}"; \
+    case "${OBS_BRANCH}" in *'$'*|*'{'*|*'}'*|'') OBS_BRANCH=dev ;; esac; \
+    mkdir -p /tmp/wheelhouse; \
+        OBS_ROOT_URL="https://${OBS_BUCKET}.${OBS_ENDPOINT}/artifact/gitcode"; \
+        OBS_BUILD_NUMBER="$(wget -q -O - "${OBS_ROOT_URL}/mindiesd_vllm_omni/_stamp/wheel-build-number.txt" | tr -d '\r\n')"; \
+        if ! printf '%s\n' "${OBS_BUILD_NUMBER}" | grep -Eq '^[0-9]{8}\.[0-9]+$'; then echo "invalid wheel build number: ${OBS_BUILD_NUMBER}" >&2; exit 1; fi; \
+        wheel_timestamp="${OBS_BUILD_NUMBER//./}"; \
+        case "${RELEASE_TYPE}" in \
+          release|formal) \
+            wheel_name="mindiesd-${PACKAGE_NAME}-cp312-cp312-linux_$(uname -m).whl"; \
+            wheel_dir="release"; \
+            ;; \
+          *) \
+            wheel_name="mindiesd-${PACKAGE_NAME}.dev${wheel_timestamp}-cp312-cp312-linux_$(uname -m).whl"; \
+            wheel_dir="daily"; \
+            ;; \
+        esac; \
+        wheel_url="${OBS_ROOT_URL}/MindIE-SD/${OBS_BRANCH}/${wheel_dir}/${OBS_BUILD_NUMBER}/abi1/${wheel_name}"; \
+        echo "Selected OBS wheel: ${wheel_url}"; \
+        wget -q -O "/tmp/wheelhouse/${wheel_name}" "${wheel_url}"
 
 # --------------------------------------------------------------------------
 # Runtime stage
@@ -140,11 +158,22 @@ RUN if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>
 COPY docker/omni/scripts/banner.sh /usr/local/bin/banner.sh
 RUN chmod +x /usr/local/bin/banner.sh
 
+RUN PYTHON_BIN="$(command -v python3.12)" && \
+    ln -sf "${PYTHON_BIN}" /usr/local/bin/python3 && \
+    ln -sf "${PYTHON_BIN}" /usr/local/bin/python && \
+    printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/python3 -m pip "$@"' > /usr/local/bin/pip && \
+    cp /usr/local/bin/pip /usr/local/bin/pip3 && \
+    chmod +x /usr/local/bin/pip /usr/local/bin/pip3 && \
+    if TORCHRUN_BIN="$(command -v torchrun)"; then ln -sf "${TORCHRUN_BIN}" /usr/local/bin/torchrun; fi && \
+    /usr/local/bin/python3 -m pip --version
 # --------------------------------------------------------------------------
 # Entrypoint & CMD
-#   Base image sets ENTRYPOINT [] (empty) and CMD ["/bin/bash"].
-#   We override ENTRYPOINT with banner.sh; the banner script uses
-#   exec "$@" to chain into CMD, so the original behavior is preserved.
 # --------------------------------------------------------------------------
-ENTRYPOINT ["/usr/local/bin/banner.sh"]
+RUN printf '%s\n' \
+        '#!/bin/bash' \
+        '/bin/bash /usr/local/bin/banner.sh /bin/true' \
+        'exec "$@"' \
+        > /usr/local/bin/entrypoint.sh && \
+    chmod +x /usr/local/bin/entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["/bin/bash"]

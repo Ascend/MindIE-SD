@@ -7,7 +7,7 @@ name: test_Nightly-MindIE-SD-buildkit
 #   After both wheel jobs succeed, six lanes run independently: build/push, export, and obs-upload.
 #   All six lanes run concurrently without a per-device dependency chain. Each lane retries its
 #   BuildKit invocation up to three times because the shared remote service can disconnect transiently.
-# Each lane builds docker/omni/daily_test/Dockerfile.<device>.ubuntu with the repository root as build context.
+# Each lane builds docker/omni/daily/Dockerfile.<device>.ubuntu with the repository root as build context.
 # Those images are pushed and archived to OBS unchanged. Only A2/A5 arm64 get separate SSH-enabled
 # smoke images, built from the pushed image and published under the smoke-test tags.
 #   Wheel acquisition is controlled by the selected branch's Dockerfile; wheels are downloaded over
@@ -24,7 +24,7 @@ name: test_Nightly-MindIE-SD-buildkit
 #                                                      => HARBOR_IMAGE/HARBOR_TAG below
 #   crane pull + gzip + OBS upload (tar.gz)             => BuildKit v2.1.1 OUTPUT_MODE=both pushes to SWR, exports a
 #                                                          docker-loadable tar.gz and uploads it with manifest.json to
-#                                                          obs://mindie/artifact/gitcode/mindiesd_vllm_omni_test/<branch>/<ts>/.
+#                                                          obs://mindie/artifact/gitcode/mindiesd_vllm_omni/<branch>/<ts>/.
 #                                                          OBS_AK / OBS_SK come from repository variables.
 #   A2/A5 smoke tags                                  => separate SSH-enabled derivative images; OBS archives remain
 #                                                          the original images without SSH.
@@ -65,7 +65,7 @@ on:
         description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
         type: string
         required: false
-        default: "nightly-20261125-574fb73"
+        default: "nightly-20261204-4e007c8"
   workflow_call:
     inputs:
       branch:
@@ -92,7 +92,7 @@ on:
         description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
         type: string
         required: false
-        default: "nightly-20261125-574fb73"
+        default: "nightly-20261204-4e007c8"
 permissions:
   project: read
   repository: read
@@ -111,7 +111,7 @@ env:
 
 jobs:
   # Shared timestamp for the OBS folders: taken once when the pipeline starts, so all
-  # six images land under the same obs://.../mindiesd_vllm_omni_test/<branch>/<ts>/ directory.
+  # six images land under the same obs://.../mindiesd_vllm_omni/<branch>/<ts>/ directory.
   # The platform has no `needs` context (its documented contexts are atomgit/env/vars/job/jobs/steps/
   # runner/secrets/strategy/matrix/inputs), so ${{ needs.stamp.outputs.ts }} is always empty.
   # Workaround: stamp publishes the start time to a fixed latest.txt OBS object. A fixed key avoids
@@ -142,7 +142,10 @@ jobs:
           tar -xzf "${obsutil_dir}/obsutil.tar.gz" -C "${obsutil_dir}"
           install -m 755 "$(find "${obsutil_dir}" -maxdepth 2 -type f -name obsutil | head -n 1)" /usr/local/bin/obsutil
           obsutil config -i="${OBS_AK}" -k="${OBS_SK}" -e="obs.cn-north-4.myhuaweicloud.com"
-          OBS_DAILY_PREFIX="obs://mindie/artifact/gitcode/MindIE-SD_test/dev/daily/"
+          BRANCH="${SD_BRANCH:-}"
+          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
+          BRANCH="${BRANCH//\//-}"
+          OBS_DAILY_PREFIX="obs://mindie/artifact/gitcode/MindIE-SD/${BRANCH}/daily/"
           BUILD_DATE="$(date -u -d '+8 hours' +%Y%m%d)"
           LAST_BUILD="$(obsutil ls "${OBS_DAILY_PREFIX}" -s | sed -n "s#^${OBS_DAILY_PREFIX}\(${BUILD_DATE}\.[0-9][0-9]*\)/.*\$#\1#p" | sort -t . -k2,2n -u | tail -n 1)"
           LAST_SEQUENCE=0
@@ -163,7 +166,7 @@ jobs:
           access-key: "${{ secrets.MINDIE_OBS_AK }}"
           secret-key: "${{ secrets.MINDIE_OBS_SK }}"
           artifact-path: "stamp/latest.txt"
-          object-prefix: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp"
+          object-prefix: "artifact/gitcode/mindiesd_vllm_omni/_stamp"
           if-no-files-found: error
 
       - name: publish shared wheel build number to OBS
@@ -174,7 +177,7 @@ jobs:
           access-key: "${{ secrets.MINDIE_OBS_AK }}"
           secret-key: "${{ secrets.MINDIE_OBS_SK }}"
           artifact-path: "stamp/wheel-build-number.txt"
-          object-prefix: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp"
+          object-prefix: "artifact/gitcode/mindiesd_vllm_omni/_stamp"
           if-no-files-found: error
 
   # Build the two architecture-specific cp312 ABI1 wheels before any image lane starts.
@@ -197,7 +200,7 @@ jobs:
         uses: checkout
         with:
           repository: https://gitcode.com/Ascend/MindIE-SD.git
-          ref: dev
+          ref: ${{ inputs.branch }}
 
       - name: download shared wheel build number
         uses: obs-download
@@ -206,7 +209,7 @@ jobs:
           bucket: "mindie"
           access-key: "${{ secrets.MINDIE_OBS_AK }}"
           secret-key: "${{ secrets.MINDIE_OBS_SK }}"
-          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/wheel-build-number.txt"
+          key: "artifact/gitcode/mindiesd_vllm_omni/_stamp/wheel-build-number.txt"
           path: "stamp/"
 
       - name: Build_wheel_x86
@@ -259,7 +262,10 @@ jobs:
                   output.write(f"{key}={value}\n")
           PY
           echo "Built ${wheel}"
-          echo "object_prefix=artifact/gitcode/MindIE-SD_test/dev/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
+          BRANCH="${SD_BRANCH:-}"
+          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
+          BRANCH="${BRANCH//\//-}"
+          echo "object_prefix=artifact/gitcode/MindIE-SD/${BRANCH}/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
 
       - name: upload x86 wheel to OBS
         uses: obs-upload
@@ -289,7 +295,7 @@ jobs:
         uses: checkout
         with:
           repository: https://gitcode.com/Ascend/MindIE-SD.git
-          ref: dev
+          ref: ${{ inputs.branch }}
 
       - name: download shared wheel build number
         uses: obs-download
@@ -298,7 +304,7 @@ jobs:
           bucket: "mindie"
           access-key: "${{ secrets.MINDIE_OBS_AK }}"
           secret-key: "${{ secrets.MINDIE_OBS_SK }}"
-          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/wheel-build-number.txt"
+          key: "artifact/gitcode/mindiesd_vllm_omni/_stamp/wheel-build-number.txt"
           path: "stamp/"
 
       - name: Build_wheel_arm
@@ -351,7 +357,10 @@ jobs:
                   output.write(f"{key}={value}\n")
           PY
           echo "Built ${wheel}"
-          echo "object_prefix=artifact/gitcode/MindIE-SD_test/dev/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
+          BRANCH="${SD_BRANCH:-}"
+          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
+          BRANCH="${BRANCH//\//-}"
+          echo "object_prefix=artifact/gitcode/MindIE-SD/${BRANCH}/daily/${BUILDNUMBER}/abi1" >> "${ATOMGIT_OUTPUT}"
 
       - name: upload arm wheel to OBS
         uses: obs-upload
@@ -386,7 +395,7 @@ jobs:
         uses: checkout
         with:
           repository: https://gitcode.com/Ascend/MindIE-SD.git
-          ref: dev
+          ref: ${{ inputs.branch }}
 
       - name: assemble build metadata
         run: |
@@ -398,7 +407,7 @@ jobs:
           base_image_prefix = "quay.io/ascend/vllm-omni"
 
           def resolve_base_image(device):
-              dockerfile = f"docker/omni/daily_test/Dockerfile.{device}.ubuntu"
+              dockerfile = f"docker/omni/daily/Dockerfile.{device}.ubuntu"
               with open(dockerfile, encoding="utf-8") as source:
                   for line in source:
                       match = re.match(r"^ARG\s+OMNI_BASE_IMAGE=(\S+)", line)
@@ -441,13 +450,13 @@ jobs:
                   {
                       "arch": "amd64",
                       "repoUrl": "https://gitcode.com/Ascend/MindIE-SD.git",
-                      "repoBranch": "dev",
+                      "repoBranch" : os.environ[ "SD_INPUT_BRANCH" ],
                       "commitId": os.environ["AMD64_COMMIT_ID"],
                   },
                   {
                       "arch": "arm64",
                       "repoUrl": "https://gitcode.com/Ascend/MindIE-SD.git",
-                      "repoBranch": "dev",
+                      "repoBranch" : os.environ[ "SD_INPUT_BRANCH" ],
                       "commitId": os.environ["ARM64_COMMIT_ID"],
                   }
               ],
@@ -554,7 +563,7 @@ jobs:
           bucket: "mindie"
           access-key: "${{ secrets.MINDIE_OBS_AK }}"
           secret-key: "${{ secrets.MINDIE_OBS_SK }}"
-          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/latest.txt"
+          key: "artifact/gitcode/mindiesd_vllm_omni/_stamp/latest.txt"
           path: "stamp/"
 
       - name: build image, push SWR and upload OBS
@@ -568,12 +577,18 @@ jobs:
             *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
           esac
 
+          # Derive the source branch once; it drives base image extraction, the
+          # Dockerfile URL and the wheel's OBS_BRANCH so upload/download agree.
+          BRANCH="${SD_BRANCH:-}"
+          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
+          BRANCH="${BRANCH//\//-}"
+
           # Derive the base image from the Dockerfile so tag updates need no workflow change.
           source_repo="$(mktemp -d)"
           git init -q "$source_repo"
           git -C "$source_repo" remote add origin https://gitcode.com/ascend/MindIE-SD.git
           git -C "$source_repo" fetch -q --depth 1 origin dev
-          SOURCE_BASE_IMAGE="$(git -C "$source_repo" show "FETCH_HEAD:docker/omni/daily_test/Dockerfile.${DEVICE}.ubuntu" | sed -n 's/^ARG[[:space:]]\+OMNI_BASE_IMAGE=//p' | head -n 1)"
+          SOURCE_BASE_IMAGE="$(git -C "$source_repo" show "FETCH_HEAD:docker/omni/daily/Dockerfile.${DEVICE}.ubuntu" | sed -n 's/^ARG[[:space:]]\+OMNI_BASE_IMAGE=//p' | head -n 1)"
           case "$SOURCE_BASE_IMAGE" in
             quay.io/ascend/vllm-omni:*) ;;
             *) echo "unsupported or missing OMNI_BASE_IMAGE: ${SOURCE_BASE_IMAGE:-<empty>}" >&2; exit 1 ;;
@@ -590,7 +605,7 @@ jobs:
           # Keep the actual obsutil upload error; v2.1.1 hides it by default.
           sed -i 's#"$bin" cp "$file" "obs://${obs_bucket}/${key}" -f >/dev/null 2>&1#"$bin" cp "$file" "obs://${obs_bucket}/${key}" -f#' "$script"
 
-          export DOCKERFILE_URL="https://gitcode.com/Ascend/MindIE-SD/blob/dev/docker/omni/daily_test/Dockerfile.${DEVICE}.ubuntu"
+          export DOCKERFILE_URL="https://gitcode.com/Ascend/MindIE-SD/blob/${BRANCH}/docker/omni/daily/Dockerfile.${DEVICE}.ubuntu"
           export BUILD_CONTEXT="."
           export TARGET_PLATFORMS
           export HARBOR_REGISTRY="swr.cn-north-4.myhuaweicloud.com"
@@ -603,13 +618,10 @@ jobs:
             TS="$(tr -d ' \r\n' < stamp/latest.txt)"
           fi
           case "$TS" in ''|*'{'*) TS="$(date -u -d '+8 hours' +%Y%m%dT%H%M%S)"; echo "WARNING: OBS stamp pointer unavailable, using this job's clock" ;; esac
-          BRANCH="${SD_BRANCH:-}"
-          case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
-          BRANCH="${BRANCH//\//-}"
           export OUTPUT_MODE="both"
           export OBS_ENDPOINT="https://obs.cn-north-4.myhuaweicloud.com"
           export OBS_BUCKET="mindie"
-          export OBS_PATH="artifact/gitcode/mindiesd_vllm_omni_test/${BRANCH}/${TS}"
+          export OBS_PATH="artifact/gitcode/mindiesd_vllm_omni/${BRANCH}/${TS}"
           export OBS_ARTIFACT_NAME="mindiesd-v3.2.0-${DEVICE}-ubuntu22.04-py3.12"
           export OBS_COMPRESS="1"
           printf -v BUILD_ARGS '%s\n' \
@@ -618,7 +630,8 @@ jobs:
             "RELEASE_TYPE=daily" \
             "PACKAGE_NAME=3.3.0" \
             "OBS_ENDPOINT=obs.cn-north-4.myhuaweicloud.com" \
-            "OBS_BUCKET=mindie"
+            "OBS_BUCKET=mindie" \
+            "OBS_BRANCH=${BRANCH}"
           export BUILD_ARGS
           echo "DEBUG: HARBOR=${HARBOR_REGISTRY}/${HARBOR_IMAGE}:${HARBOR_TAG}"
           echo "DEBUG: DOCKERFILE_URL=${DOCKERFILE_URL} PLATFORM=${TARGET_PLATFORMS}"
@@ -645,7 +658,7 @@ jobs:
           case "${DEVICE}/${ARCH}" in
             a2/arm64)
               SMOKE_BASE_IMAGE="${HARBOR_REGISTRY}/${HARBOR_IMAGE}:v3.2.0-a2-ubuntu22.04-py3.12-arm64"
-              SMOKE_IMAGE="atlas-ci/mindie:latest_test"
+              SMOKE_IMAGE="atlas-ci/mindie:latest"
               ;;
             a5/arm64)
               SMOKE_BASE_IMAGE="${HARBOR_REGISTRY}/${HARBOR_IMAGE}:v3.2.0-a5-ubuntu22.04-py3.12-arm64"
@@ -735,7 +748,7 @@ jobs:
           bucket: "mindie"
           access-key: "${{ secrets.MINDIE_OBS_AK }}"
           secret-key: "${{ secrets.MINDIE_OBS_SK }}"
-          key: "artifact/gitcode/mindiesd_vllm_omni_test/_stamp/latest.txt"
+          key: "artifact/gitcode/mindiesd_vllm_omni/_stamp/latest.txt"
           path: "stamp/"
 
       - name: publish image tar OBS links
@@ -766,7 +779,7 @@ jobs:
           BRANCH="${SD_BRANCH:-}"
           case "$BRANCH" in ''|*'$'*|*'{'*|*'}'*) BRANCH="${ATOMGIT_REF_NAME:-dev}" ;; esac
           BRANCH="${BRANCH//\//-}"
-          PREFIX="artifact/gitcode/mindiesd_vllm_omni_test/${BRANCH}/${TS}"
+          PREFIX="artifact/gitcode/mindiesd_vllm_omni/${BRANCH}/${TS}"
 
           {
             printf '### Image tar packages\n\n| 名称 | obs | Download |\n| --- | --- | --- |\n'
