@@ -61,11 +61,6 @@ on:
         type: string
         required: false
         default: "3.3.0"
-      wheel_builder_image_tag:
-        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
-        type: string
-        required: false
-        default: "nightly-20261204-4e007c8"
   workflow_call:
     inputs:
       branch:
@@ -88,11 +83,6 @@ on:
         type: string
         required: false
         default: "3.3.0"
-      wheel_builder_image_tag:
-        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
-        type: string
-        required: false
-        default: "nightly-20261204-4e007c8"
 permissions:
   project: read
   repository: read
@@ -193,7 +183,7 @@ jobs:
       object_prefix: ${{ steps.build_wheel.outputs.object_prefix }}
     runs-on: [ self-hosted, mindie, x86, cpu=32 ]
     container:
-      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261204-4e007c8
       options: --user root
     steps:
       - name: checkout wheel source
@@ -288,7 +278,7 @@ jobs:
       object_prefix: ${{ steps.build_wheel.outputs.object_prefix }}
     runs-on: [ self-hosted, mindie, arm, cpu=32 ]
     container:
-      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:${{ inputs.wheel_builder_image_tag }}
+      image: swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-omni:nightly-20261204-4e007c8
       options: --user root
     steps:
       - name: checkout wheel source
@@ -389,7 +379,7 @@ jobs:
       SD_INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
       SD_INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
       SD_INPUT_MINDIESD_VERSION: ${{ inputs.mindiesd_version }}
-      SD_INPUT_WHEEL_BUILDER_IMAGE_TAG: ${{ inputs.wheel_builder_image_tag }}
+      SD_INPUT_WHEEL_BUILDER_IMAGE_TAG: nightly-20261204-4e007c8
     steps:
       - name: checkout image Dockerfiles
         uses: checkout

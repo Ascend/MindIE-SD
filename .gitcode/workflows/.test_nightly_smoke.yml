@@ -49,7 +49,7 @@ jobs:
   JOB_test_nightly:
     name: Test_Pytest-MindIE-SD-smoke
     select: selected_by_default
-    runs-on: [ self-hosted, arch=x86, k8s=public ]
+    runs-on: ["self-hosted", "pytest", "nightly", "npu=1"]
     outputs:
       testcase-obs-url: ${{ steps.run-nightly-smoke.outputs.testcase-obs-url }}
       env-log-file: ${{ steps.run-nightly-smoke.outputs.env-log-file }}

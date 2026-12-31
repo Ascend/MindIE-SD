@@ -1,4 +1,4 @@
-name: Nightly-CI-Component-pipeline_MindIE-SD
+name: Nightly-CI-Component-pipeline_mindie_sd
 
 on:
   schedule:
@@ -25,11 +25,6 @@ on:
         type: string
         required: false
         default: "3.3.0"
-      wheel_builder_image_tag:
-        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
-        type: string
-        required: false
-        default: "nightly-20261204-4e007c8"
       testcase_repo:
         required: false
         type: string
@@ -56,11 +51,6 @@ on:
         type: string
         required: false
         default: "3.3.0"
-      wheel_builder_image_tag:
-        description: "Tag of the vLLM-Omni image used to build the x86/ARM cp312 wheels"
-        type: string
-        required: false
-        default: "nightly-20261204-4e007c8"
       testcase_repo:
         required: false
         type: string
@@ -92,7 +82,6 @@ stages:
         uses: .gitcode/workflows/test_Nightly-mindie-sd-buildkit.yml
         with:
           branch: "${{ atomgit.ref_name }}"
-          wheel_builder_image_tag: "${{ inputs.wheel_builder_image_tag }}"
 
   stage_1:
     name: smoke test
