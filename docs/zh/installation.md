@@ -13,7 +13,7 @@ Python 包安装适用于大多数使用场景，但需要手动安装 CANN。�
 * OS: Linux
 * Python: >=3.10
 * Python 依赖: 以仓库根目录 `requirements.txt` 为准
-* CANN: 9.0.0, 9.0.1, 9.1.0
+* CANN: 9.3.0, 9.2.0, 9.1.0
 
 #### CANN 安装
 
@@ -80,9 +80,9 @@ pip install mindiesd
    pip install mindiesd-*.whl
    ```
 
-> **依赖分层说明**
+>[!NOTE] 说明
 >
-> 仓库将依赖按用途拆分，按需安装即可：
+> 仓库将依赖按用途拆分，按需安装即可。
 >
 > * `requirements.txt`：核心编译构建和运行依赖（最小安装）。
 > * `examples/dummy_run/requirements.txt`：`dummy_run` 模型推理示例依赖（diffusers/transformers 等）。
@@ -91,50 +91,33 @@ pip install mindiesd
 
 ## 镜像安装（vLLM-Omni）
 
-除 Python 包安装外，还提供集成 **vLLM-Omni + MindIE SD** 的 Docker 镜像。MindIE SD 3.2.0 提供以下三个产品版本：
+除 Python 包安装外，还提供集成 **vLLM-Omni + MindIE SD** 的 Docker 镜像，覆盖以下三个产品版本：
 
-| 适用产品 | 镜像 Tag | 基础镜像 |
-|--|--|--|
-| Atlas 800I A2推理服务器 | `v3.2.0-cann9.1.0-torch_npu2.10.0.post4-910b-ubuntu22.04-py3.12` | `quay.io/ascend/vllm-omni:v0.32.0` |
-| Atlas 800I A3超节点服务器 | `v3.2.0-cann9.1.0-torch_npu2.10.0.post4-a3-ubuntu22.04-py3.12` | `quay.io/ascend/vllm-omni:v0.32.0-a3` |
-| Ascend 950PR&950DT系列产品 | `v3.2.0-cann9.1.0-torch_npu2.10.0.post4-950-ubuntu22.04-py3.12` | `quay.io/ascend/vllm-omni:v0.32.0-a5` |
+| 适用产品 | Dockerfile |
+| -- | -- |
+| Atlas 800I A2推理服务器 | `Dockerfile.a2.ubuntu` |
+| Atlas 800I A3超节点服务器 | `Dockerfile.a3.ubuntu` |
+| Ascend 950PR&950DT系列产品 | `Dockerfile.a5.ubuntu` |
+
+各版本具体镜像 Tag 及对应基础镜像以 [Supported Tags](../../docker/supported_tags.md) 为准。
 
 **获取镜像（二选一）：**
 
 * 从 [MindIE 镜像仓库](https://www.hiascend.com/developer/ascendhub/detail/7c3b1b7c5151469a98ac08b868dab45f) 拉取已构建好的 `mindiesd` 镜像。
 * 本地构建：克隆仓库并切换到 `dev` 分支，进入 `docker/omni` 目录后，使用对应产品的 Dockerfile 构建。当前基础镜像仅提供 `linux/amd64`。
 
-  <!-- npu="910b" id2 -->
-
   ```bash
-  # Atlas 800I A2推理服务器
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
-  docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-910b-ubuntu22.04-py3.12 -f Dockerfile.a2.ubuntu .
+  # 请将 <TAG> 和 <DOCKERFILE> 替换为实际取值
+  docker build --platform linux/amd64 -t mindiesd:<TAG> -f <DOCKERFILE> .
   ```
 
-  <!-- end id2 -->
+  >[!NOTE] 说明
+  > 1. `<DOCKERFILE>` 按产品取值：
+  >    * Atlas 800I A2推理服务器取 `Dockerfile.a2.ubuntu`；
+  >    * Atlas 800I A3超节点服务器取 `Dockerfile.a3.ubuntu`；
+  >    * Ascend 950PR&950DT系列产品取 `Dockerfile.a5.ubuntu`。
+  > 2. `<TAG>` 按产品取值，完整镜像 Tag 清单见 [Supported Tags](../../docker/supported_tags.md)。
 
-  <!-- npu="A3" id1 -->
-
-  ```bash
-  # Atlas 800I A3超节点服务器
-  git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
-  git checkout dev && cd docker/omni
-  docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-a3-ubuntu22.04-py3.12 -f Dockerfile.a3.ubuntu .
-  ```
-
-  <!-- end id1 -->
-
-  <!-- npu="950" id3 -->
-
-  ```bash
-  # Ascend 950PR&950DT系列产品
-  git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
-  git checkout dev && cd docker/omni
-  docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-950-ubuntu22.04-py3.12 -f Dockerfile.a5.ubuntu .
-  ```
-
-  <!-- end id3 -->
-
-镜像的运行参数、硬件要求与二次开发等详细说明，请参考 [vLLM-Omni镜像说明](../../docker/omni/OVERVIEW.zh.md)。完整镜像 Tag 清单见 [Supported Tags](../../docker/supported_tags.md)。
+镜像的运行参数、硬件要求与二次开发等详细说明，请参考 [vLLM-Omni镜像说明](../../docker/omni/OVERVIEW.zh.md)。

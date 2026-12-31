@@ -13,7 +13,7 @@ Python package installation suits most use cases but requires installing CANN ma
 * OS: Linux
 * Python: >=3.10
 * Python dependencies: see `requirements.txt` at the repository root
-* CANN: 9.0.0, 9.0.1, 9.1.0
+* CANN: 9.3.0, 9.2.0, 9.1.0
 
 #### CANN Installation
 
@@ -82,9 +82,9 @@ Follow these steps to install MindIE SD from source:
    pip install mindiesd-*.whl
    ```
 
-> **Dependency Layering**
+>[!NOTE] Note
 >
-> Dependencies are split by purpose in the repository; install the ones you need:
+> Dependencies are split by purpose in the repository; install the ones you need.
 >
 > * `requirements.txt`: core runtime dependencies (minimal install).
 > * `examples/dummy_run/requirements.txt`: dependencies for the `dummy_run` model inference example (diffusers/transformers/etc.).
@@ -93,50 +93,33 @@ Follow these steps to install MindIE SD from source:
 
 ## Image Installation (vLLM-Omni)
 
-The Docker image combines **vLLM-Omni + MindIE SD**. MindIE SD 3.2.0 provides three product variants:
+The Docker image combines **vLLM-Omni + MindIE SD** and supports the following three product variants:
 
-| Supported Product | Image Tag | Base Image |
-| --- | --- | --- |
-| Atlas 800I A2 inference server | `v3.2.0-cann9.1.0-torch_npu2.10.0.post4-910b-ubuntu22.04-py3.12` | `quay.io/ascend/vllm-omni:v0.32.0` |
-| Atlas 800I A3 SuperPoD Server | `v3.2.0-cann9.1.0-torch_npu2.10.0.post4-a3-ubuntu22.04-py3.12` | `quay.io/ascend/vllm-omni:v0.32.0-a3` |
-| 950PR&950DT products | `v3.2.0-cann9.1.0-torch_npu2.10.0.post4-950-ubuntu22.04-py3.12` | `quay.io/ascend/vllm-omni:v0.32.0-a5` |
+| Supported Product | Dockerfile |
+| --- | --- |
+| Atlas 800I A2 inference server | `Dockerfile.a2.ubuntu` |
+| Atlas 800I A3 SuperPoD Server | `Dockerfile.a3.ubuntu` |
+| 950PR&950DT products | `Dockerfile.a5.ubuntu` |
+
+For the image Tag and base image of each variant, see [Supported Tags](../../docker/supported_tags.md).
 
 **Getting the image (choose one):**
 
 * Pull a prebuilt `mindiesd` image from the [MindIE image repository](https://www.hiascend.com/developer/ascendhub/detail/7c3b1b7c5151469a98ac08b868dab45f).
 * Local build: clone the repository and switch to the `dev` branch, enter the `docker/omni` directory, then build with the Dockerfile for the corresponding product. The current base images provide `linux/amd64` only.
 
-  <!-- npu="910b" id1 -->
-
   ```bash
-  # Atlas 800I A2 inference server
   git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
   git checkout dev && cd docker/omni
-  docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-910b-ubuntu22.04-py3.12 -f Dockerfile.a2.ubuntu .
+  # Replace <TAG> and <DOCKERFILE> with actual values
+  docker build --platform linux/amd64 -t mindiesd:<TAG> -f <DOCKERFILE> .
   ```
 
-  <!-- end id1 -->
+  >[!NOTE] Note
+  > 1. `<DOCKERFILE>` by product:
+  >    * Atlas 800I A2 inference server: `Dockerfile.a2.ubuntu`;
+  >    * Atlas 800I A3 SuperPoD Server: `Dockerfile.a3.ubuntu`;
+  >    * 950PR&950DT products: `Dockerfile.a5.ubuntu`.
+  > 2. `<TAG>` by product, the full image Tag list is in [Supported Tags](../../docker/supported_tags.md).
 
-  <!-- npu="A3" id2 -->
-
-  ```bash
-  # Atlas 800I A3 SuperPoD Server
-  git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
-  git checkout dev && cd docker/omni
-  docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-a3-ubuntu22.04-py3.12 -f Dockerfile.a3.ubuntu .
-  ```
-
-  <!-- end id2 -->
-
-  <!-- npu="950" id3 -->
-
-  ```bash
-  # 950PR&950DT products
-  git clone https://gitcode.com/Ascend/MindIE-SD.git && cd MindIE-SD
-  git checkout dev && cd docker/omni
-  docker build --platform linux/amd64 -t mindiesd:v3.2.0-cann9.1.0-torch_npu2.10.0.post4-950-ubuntu22.04-py3.12 -f Dockerfile.a5.ubuntu .
-  ```
-
-  <!-- end id3 -->
-
-See the [vLLM-Omni image overview](../../docker/omni/OVERVIEW.md) for runtime options and hardware requirements. The full image Tag list is in [Supported Tags](../../docker/supported_tags.md).
+See the [vLLM-Omni image overview](../../docker/omni/OVERVIEW.md) for runtime options and hardware requirements.
