@@ -30,17 +30,29 @@ score.fp32.bin and row_sum.fp32.bin are shared by both modes.
 
 import argparse
 import math
-import os
 from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 import torch_npu
-import mindiesd
+import mindiesd  # noqa: F401  pylint: disable=unused-import
 
 
 QUANT_BLOCK_SIZE = 64
 DEVICE_ID = 0
+
+
+def load_raw(path: Path, dtype: torch.dtype, expected_elems: int) -> torch.Tensor:
+    """Read a raw dump and verify it holds exactly the expected element count.
+
+    A short, stale or empty dump would otherwise surface much later as an opaque
+    reshape error that says nothing about the file that caused it.
+    """
+    data = path.read_bytes()
+    expected_bytes = expected_elems * dtype.itemsize
+    if len(data) != expected_bytes:
+        raise ValueError(f"{path.name} holds {len(data)} bytes, expected {expected_bytes} ({expected_elems} x {dtype})")
+    return torch.frombuffer(bytearray(data), dtype=dtype).clone()
 
 
 @torch.no_grad()
@@ -116,10 +128,9 @@ def squared_relu_intermediates_cpu(
 
     valid_key_rows = min((key_blocks - 1) * reduce_size, key_strided.shape[2])
     if valid_key_rows <= 0:
-        return (
-            torch.empty((batch_size, query_heads, query_blocks, 0, reduce_size), dtype=torch.float32),
-            torch.zeros((batch_size, query_heads, query_blocks, reduce_size), dtype=torch.float32),
-        )
+        empty_score = torch.empty((batch_size, query_heads, query_blocks, 0, reduce_size), dtype=torch.float32)
+        empty_row_sum = torch.zeros((batch_size, query_heads, query_blocks, reduce_size), dtype=torch.float32)
+        return empty_score, empty_row_sum
     key_chunk = key_strided[:, :, :valid_key_rows, :]
     scored_key_blocks = valid_key_rows // reduce_size
     score_out = torch.zeros(
@@ -139,7 +150,8 @@ def squared_relu_intermediates_cpu(
             scores = scores * dequant_scale
         scores = scores * scale
         scores = F.relu(scores + 1).square()
-        scores = scores.view(batch_size, query_heads, row_end - row_start, -1, reduce_size).sum(dim=-1)
+        scores = scores.view(batch_size, query_heads, row_end - row_start, -1, reduce_size)
+        scores = scores.sum(dim=-1)
         query_row_pad = (-scores.shape[2]) % reduce_size
         if query_row_pad:
             scores = F.pad(scores, (0, 0, 0, query_row_pad))
@@ -191,7 +203,8 @@ def ada_relu2_block_estimate_full(
     k_scale: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run block estimation and all following normalization/TopK/mask operators."""
-    scale_kwargs = {} if q_scale is None and k_scale is None else {"q_scale": q_scale, "k_scale": k_scale}
+    omit_scales = q_scale is None and k_scale is None
+    scale_kwargs = {} if omit_scales else {"q_scale": q_scale, "k_scale": k_scale}
     score, row_sum = torch.ops.mindiesd.ada_relu2_block_estimate(
         query=query,
         key=key,
@@ -310,8 +323,10 @@ def check_intermediates(
     torch.testing.assert_close(actual_row_sum, golden_row_sum, rtol=2e-3, atol=2e-3)
     print(f"score_shape={tuple(actual_score.shape)}")
     print(f"row_sum_shape={tuple(actual_row_sum.shape)}")
-    print(f"score_max_abs_diff={(score_diff.max().item() if score_diff.numel() else 0.0):.8e}")
-    print(f"row_sum_max_abs_diff={row_sum_diff.max().item():.8e}")
+    score_max = score_diff.max().item() if score_diff.numel() else 0.0
+    row_sum_max = row_sum_diff.max().item() if row_sum_diff.numel() else 0.0
+    print(f"score_max_abs_diff={score_max:.8e}")
+    print(f"row_sum_max_abs_diff={row_sum_max:.8e}")
     print("PRECISION=PASS")
 
 
@@ -319,37 +334,49 @@ def run_saved_simulation(args: argparse.Namespace) -> None:
     result_dir = Path(args.sim_result_dir)
     input_dtype = torch.int8 if args.qmode == 1 else torch.bfloat16
     input_suffix = "int8" if args.qmode == 1 else "bf16"
-    query = torch.frombuffer((result_dir / f"query.{input_suffix}.bin").read_bytes(), dtype=input_dtype).clone()
-    key = torch.frombuffer((result_dir / f"key.{input_suffix}.bin").read_bytes(), dtype=input_dtype).clone()
+    query_elems = args.batch * args.query_heads * args.query_seq_len * args.head_dim
+    key_elems = args.batch * args.key_heads * args.key_seq_len * args.head_dim
+    query = load_raw(result_dir / f"query.{input_suffix}.bin", input_dtype, query_elems)
+    key = load_raw(result_dir / f"key.{input_suffix}.bin", input_dtype, key_elems)
     query = query.view(args.batch, args.query_heads, args.query_seq_len, args.head_dim)
     key = key.view(args.batch, args.key_heads, args.key_seq_len, args.head_dim)
     q_scale = k_scale = None
     if args.qmode == 1:
-        q_scale = torch.frombuffer((result_dir / "q_scale.fp32.bin").read_bytes(), dtype=torch.float32).clone()
-        k_scale = torch.frombuffer((result_dir / "k_scale.fp32.bin").read_bytes(), dtype=torch.float32).clone()
-        q_scale = q_scale.view(args.batch, args.query_heads, math.ceil(args.query_seq_len / QUANT_BLOCK_SIZE))
-        k_scale = k_scale.view(args.batch, args.key_heads, math.ceil(args.key_seq_len / QUANT_BLOCK_SIZE))
+        query_scale_blocks = math.ceil(args.query_seq_len / QUANT_BLOCK_SIZE)
+        key_scale_blocks = math.ceil(args.key_seq_len / QUANT_BLOCK_SIZE)
+        q_scale = load_raw(
+            result_dir / "q_scale.fp32.bin",
+            torch.float32,
+            args.batch * args.query_heads * query_scale_blocks,
+        )
+        k_scale = load_raw(
+            result_dir / "k_scale.fp32.bin",
+            torch.float32,
+            args.batch * args.key_heads * key_scale_blocks,
+        )
+        q_scale = q_scale.view(args.batch, args.query_heads, query_scale_blocks)
+        k_scale = k_scale.view(args.batch, args.key_heads, key_scale_blocks)
     query_blocks = math.ceil(args.query_seq_len / args.sparse_size)
-    scored_key_blocks = max(math.ceil(args.key_seq_len / args.sparse_size) - 1, 0)
+    key_blocks = math.ceil(args.key_seq_len / args.sparse_size)
+    scored_key_blocks = max(key_blocks - 1, 0)
     reduce_size = args.sparse_size // args.stride
-    score_bytes = (result_dir / "score.fp32.bin").read_bytes()
-    actual_score = (
-        torch.frombuffer(score_bytes, dtype=torch.float32).clone()
-        if score_bytes
-        else torch.empty(0, dtype=torch.float32)
+    actual_score = load_raw(
+        result_dir / "score.fp32.bin",
+        torch.float32,
+        args.batch * args.query_heads * query_blocks * scored_key_blocks * reduce_size,
     )
-    actual_row_sum = torch.frombuffer((result_dir / "row_sum.fp32.bin").read_bytes(), dtype=torch.float32).clone()
+    actual_row_sum = load_raw(
+        result_dir / "row_sum.fp32.bin",
+        torch.float32,
+        args.batch * args.query_heads * query_blocks * reduce_size,
+    )
     actual_score = actual_score.view(args.batch, args.query_heads, query_blocks, scored_key_blocks, reduce_size)
     actual_row_sum = actual_row_sum.view(args.batch, args.query_heads, query_blocks, reduce_size)
     golden_score, golden_row_sum = squared_relu_intermediates_cpu(
         query, key, args.sparse_size, args.stride, q_scale, k_scale
     )
-    actual_mask = sparse_mask_from_intermediates(
-        actual_score, actual_row_sum, math.ceil(args.key_seq_len / args.sparse_size), args.force_sparse
-    )
-    golden_mask = sparse_mask_from_intermediates(
-        golden_score, golden_row_sum, math.ceil(args.key_seq_len / args.sparse_size), args.force_sparse
-    )
+    actual_mask = sparse_mask_from_intermediates(actual_score, actual_row_sum, key_blocks, args.force_sparse)
+    golden_mask = sparse_mask_from_intermediates(golden_score, golden_row_sum, key_blocks, args.force_sparse)
     check_mask(actual_mask, golden_mask)
     check_intermediates(actual_score, actual_row_sum, golden_score, golden_row_sum)
 
@@ -390,8 +417,6 @@ def main() -> None:
     if args.sim_result_dir:
         run_saved_simulation(args)
         return
-    if torch_npu is None:
-        raise RuntimeError("torch_npu is required for live NPU validation")
 
     if not args.skip_set_device:
         torch_npu.npu.set_device(args.device_id)
